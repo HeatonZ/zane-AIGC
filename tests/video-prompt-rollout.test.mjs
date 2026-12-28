@@ -1,7 +1,7 @@
 import { describe, test, expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { assertVideoPromptChanges, runVideoPromptRollout, parseRolloutArgs } from './video-prompt-rollout.mjs';
-import { transformVideoPromptSnapshot } from './video-prompt-text.mjs';
+import { assertVideoPromptChanges, runVideoPromptRollout, parseRolloutArgs } from '../scripts/video-prompt-rollout.mjs';
+import { transformVideoPromptSnapshot } from '../scripts/video-prompt-text.mjs';
 
 const source = JSON.parse(readFileSync(new URL('../examples/scenes/video-prompt-source.json', import.meta.url), 'utf8'));
 const sceneId = source.scene.id;

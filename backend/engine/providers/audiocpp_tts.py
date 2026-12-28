@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 import time
 from typing import Any
@@ -19,6 +20,7 @@ from backend.engine.archived_media import resolve_media_files
 from backend.engine.contracts import GpuMode, ProviderContext, ProviderOutcome
 
 from .common import _MUSIC_BACKENDS, _media_value, _provider_failure, _safe_provider_message
+from .music import MusicProvider
 from .video_postproc import run_process
 
 
@@ -169,7 +171,9 @@ class AudioCppTtsProvider:
                     argv.extend(["--seed", str(seed)])
                 argv.extend(["--out", str(temp_output), "--out-format", "pcm16", "--metrics"])
                 try:
-                    returncode, _stdout, stderr = await run_process(
+                    core_mod = sys.modules.get("backend.engine.providers.core")
+                    runner = getattr(core_mod, "run_process", run_process) if core_mod is not None else run_process
+                    returncode, _stdout, stderr = await runner(
                         argv, cwd=exe_path.parent, timeout_seconds=settings["timeoutSeconds"], cancel_event=ctx.cancel_event,
                     )
                 except ApiError as err:

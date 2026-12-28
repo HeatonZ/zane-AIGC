@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, test } from "bun:test";
 
-import { checkWorktreeSetup } from "./check-worktree-setup.mjs";
+import { checkWorktreeSetup } from "../scripts/check-worktree-setup.mjs";
 
 const roots = [];
 afterEach(() => {
@@ -108,7 +108,7 @@ test("setup 脚本对正确 junction 幂等成功，对错误目标/冲突目录
   const { main, worktree, modules } = fixture();
   mkdirSync(path.join(main, "scripts"), { recursive: true });
   const script = path.join(main, "scripts", "setup-worktree.ps1");
-  copyFileSync(path.join(import.meta.dir, "setup-worktree.ps1"), script);
+  copyFileSync(path.resolve(import.meta.dir, "..", "scripts", "setup-worktree.ps1"), script);
   const run = () =>
     spawnSync(
       "powershell.exe",

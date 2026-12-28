@@ -353,7 +353,7 @@ class ServiceCancelContractTests(_RealWorkerCase):
     async def test_existing_cancel_finalize_contract_still_holds(self):
         completed = subprocess.run(
             [str(PYTHON), "-B", "-m", "unittest",
-             "scripts.test_backend_package_run_cancel_generation."
+             "tests.test_backend_package_run_cancel_generation."
              "ServiceCancelTests.test_local_http_cancel_timeout_returns_running_not_preemptive_finalize"],
             cwd=ROOT, capture_output=True, text=True, timeout=60,
         )

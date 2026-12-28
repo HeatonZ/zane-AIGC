@@ -1,12 +1,12 @@
 import { describe, test, expect } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import * as videoPromptText from './video-prompt-text.mjs';
+import * as videoPromptText from '../scripts/video-prompt-text.mjs';
 import {
   danglingReferences,
   transformVideoPromptSnapshot,
   VIDEO_REWRITE_PROMPT_TEMPLATE,
   VIDEO_REWRITE_SYSTEM,
-} from './video-prompt-text.mjs';
+} from '../scripts/video-prompt-text.mjs';
 
 const baseline = JSON.parse(readFileSync(new URL('../examples/scenes/video-prompt-source.json', import.meta.url), 'utf8'));
 const published = JSON.parse(readFileSync(new URL('../examples/scenes/video-prompt-text.json', import.meta.url), 'utf8'));

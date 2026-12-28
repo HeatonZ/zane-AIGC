@@ -6,7 +6,7 @@ import { afterEach, test } from "bun:test";
 
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
-import { checkDocsStructure } from "./check-docs-structure.mjs";
+import { checkDocsStructure } from "../scripts/check-docs-structure.mjs";
 
 function fixture() {
   const root = mkdtempSync(path.join(tmpdir(), "docs-structure-"));

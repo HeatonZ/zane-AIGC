@@ -10,7 +10,7 @@ import unittest
 from uuid import uuid4
 from unittest.mock import patch
 
-from scripts.test_backend_tela_serve import TelaProviderServeTests, _FakeServeManager
+from tests.test_backend_tela_serve import TelaProviderServeTests, _FakeServeManager
 
 
 class H3NoneTests(unittest.IsolatedAsyncioTestCase):

@@ -157,7 +157,7 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
     async def test_private_file_authenticates_only_its_own_scope_at_real_mcp(self):
         import json
         from backend.domains.packages import episode_credentials as ec
-        from scripts.test_episode_private_keys import R, W, private_fixture
+        from tests.test_episode_private_keys import R, W, private_fixture
         with private_fixture() as path, patch.dict("os.environ", {ec.MODE:"windows-private"}):
             self.assertEqual((await self.rpc("tools/list")).status_code, 403)
             path.write_text(json.dumps({"ops":W, "read":R}), encoding="ascii")

@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const python = process.env.ZANE_PYTHON ?? "python3";
-const result = spawnSync(python, ["-B", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py", "-v"], {
+const result = spawnSync(python, ["-B", "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"], {
   cwd: root,
   stdio: "inherit",
   env: process.env,

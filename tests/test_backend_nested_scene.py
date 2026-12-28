@@ -206,7 +206,7 @@ class NestedH3AudioTests(unittest.IsolatedAsyncioTestCase):
 
     async def h3_provider(self, data: bytes):
         from backend.domains.settings.repo import MemorySettingsRepo
-        from scripts.test_backend_tela_serve import _FakeServeManager
+        from tests.test_backend_tela_serve import _FakeServeManager
         models = self.root / "models"
         for folder, name in (("diffusion_models", "minimax-h3-ref2va-nvfp4.safetensors"),
                              ("text_encoders", "text.safetensors"), ("vae", "video.safetensors"),
@@ -285,7 +285,7 @@ class NestedH3AudioTests(unittest.IsolatedAsyncioTestCase):
         import json
         from backend.engine.http_client import SafeHttpClient
         from backend.engine.tela_serve import _TelaProcessLease
-        from scripts.test_backend_tela_serve import _FakeProcess
+        from tests.test_backend_tela_serve import _FakeProcess
         data = self.silent_video()
         payloads, methods = [], []
         def handle(request):

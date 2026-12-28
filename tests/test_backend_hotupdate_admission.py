@@ -30,7 +30,7 @@ from backend.hotupdate.admission import AdmissionGate, WriterProofRejected
 from backend.hotupdate.control import create_control_app
 from backend.hotupdate.host import RuntimeHost
 from backend.js_worker.client import BunJsWorkerClient
-from scripts.test_package_stability import _FakeWorker, _make_package_dir
+from tests.test_package_stability import _FakeWorker, _make_package_dir
 
 
 _SOURCE_SHA = "a" * 40

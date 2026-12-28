@@ -9,17 +9,17 @@ ROOT = Path(__file__).resolve().parents[1]
 EVIDENCE = ROOT / ".superpowers" / "sdd" / "2026-12-27-h3-external-audiocpp"
 CASES = [
     ("provider-gate", "backend/engine/providers/core.py", "            if h3_video:\n                if active_inputs.get", "            if False and h3_video:\n                if active_inputs.get",
-     [sys.executable, "-m", "unittest", "scripts.test_h3_external_audio.H3NoneTests.test_default_final_serialized_payload_none_and_replay", "-q"]),
+     [sys.executable, "-m", "unittest", "tests.test_h3_external_audio.H3NoneTests.test_default_final_serialized_payload_none_and_replay", "-q"]),
     ("dub-transmission", "backend/domains/packages/runtime.py", "                dub_tracks=dub_specs,\n", "",
-     [sys.executable, "-m", "unittest", "scripts.test_segment_external_mix.ExternalMixTests.test_real_dub_tracks_non_silent_onset_and_tail", "-q"]),
+     [sys.executable, "-m", "unittest", "tests.test_segment_external_mix.ExternalMixTests.test_real_dub_tracks_non_silent_onset_and_tail", "-q"]),
     ("restore-timbre-reference", "scene-packages/drama_studio/lib/actions/produce.mjs", '  sceneInputs.audio = "none";\n', '  sceneInputs.audio = "none";\n  sceneInputs.audio_references = voiceRefEntries.map(e => e.ref);\n',
      ["bun", "test", "scene-packages/drama_studio/test/external-audio.test.mjs", "--test-name-pattern", "default external"]),
     ("allow-long-track", "backend/domains/packages/segment_audio.py", '    if before > target and policy != "atempo":', '    if False and before > target and policy != "atempo":',
-     [sys.executable, "-m", "unittest", "scripts.test_segment_external_mix.ExternalMixTests.test_long_before_h3_rejected_and_atempo_explicit", "-q"]),
+     [sys.executable, "-m", "unittest", "tests.test_segment_external_mix.ExternalMixTests.test_long_before_h3_rejected_and_atempo_explicit", "-q"]),
     ("skip-source", "backend/domains/packages/segment_audio.py", '        if (receipt.get("provider") != "core.audiocpp_tts"', '        if False and (receipt.get("provider") != "core.audiocpp_tts"',
-     [sys.executable, "-m", "unittest", "scripts.test_segment_external_mix.ExternalMixTests.test_client_source_is_not_authentication", "-q"]),
+     [sys.executable, "-m", "unittest", "tests.test_segment_external_mix.ExternalMixTests.test_client_source_is_not_authentication", "-q"]),
     ("skip-cancel-transmission", "backend/domains/packages/runtime.py", '                cmd, cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS, cancel_event=cancel,', '                cmd, cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,',
-     [sys.executable, "-m", "unittest", "scripts.test_segment_external_mix.ExternalMixTests.test_episode_ffmpeg_receives_this_execution_cancel_signal", "-q"]),
+     [sys.executable, "-m", "unittest", "tests.test_segment_external_mix.ExternalMixTests.test_episode_ffmpeg_receives_this_execution_cancel_signal", "-q"]),
 ]
 
 

@@ -123,7 +123,7 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["audioReceipt"]["rawAudioStreamCount"], 0)
 
     async def test_non_h3_provider_receipt_flows_into_real_external_mix(self):
-        from scripts.test_h3_external_audio import H3NoneTests
+        from tests.test_h3_external_audio import H3NoneTests
         case = H3NoneTests()
         case.setUp()
         self.addCleanup(case.doCleanups)

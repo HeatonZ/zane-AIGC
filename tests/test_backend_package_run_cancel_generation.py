@@ -23,7 +23,7 @@ from backend.domains.packages.service import CodePackageService
 from backend.engine.queue import MemoryRunStore
 from backend.engine.scheduler import ResourceScheduler
 from backend.runtime.build import GenerationBuildContext, build_services
-from scripts.test_package_stability import _make_package_dir
+from tests.test_package_stability import _make_package_dir
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION = ROOT / "backend" / "migrations" / "0007_package_run_cancel_generation.sql"
@@ -436,7 +436,7 @@ class ServiceCancelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.credit.get_balance_summary("u1"))[0], 10000)
 
     async def test_active_guard_receives_request_but_unknown_or_dead_guard_is_protected(self):
-        from scripts.test_backend_hotupdate_admission import _TxnFixture
+        from tests.test_backend_hotupdate_admission import _TxnFixture
 
         gate = AdmissionGate(_TxnFixture())
         a = self.service(admission_gate=gate)
