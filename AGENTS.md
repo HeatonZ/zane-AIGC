@@ -18,7 +18,7 @@
    powershell -ExecutionPolicy Bypass -File scripts/setup-worktree.ps1 -Path .worktrees/<name> -Branch <branch>
    ```
    脚本会拉取 `origin/main` 并建 `node_modules` junction；禁止手工 `git worktree add` 绕过（会被 `worktree:check` 拦截）。
-2. **实现与自测**：直接编码并补针对性测试（不强制先写 `docs/superpowers/plans/` 计划文档，也不必为小改动先开空 Draft PR；跨模块大改动需要对齐时再开 Draft PR）。
+2. **实现与自测**：直接编码并补针对性测试（不强制先写 `docs/superpowers/plans/` 计划文档）；每个 PR 都先开 Draft，自测和 lint 通过、升好版之后再把 Draft 标为 Ready 并合并。
 3. **合并前升版**：每个 PR 仅升级 `package.json` 的顶层 `version`（热更新用于标识版本；不要改或提交 `package-lock.json` / `bun.lock`）。
 4. **提 PR 与直接合并**：PR 描述简明写清「改动内容、验证命令与结果、风险/未验证项」。**不设独立 AI Review，也不做变异测试**；本地 lint 与对应测试通过后直接 squash-merge 到 `main`，确认合入后删除源分支并清理 worktree（清理前确认工作树干净、无未合入提交）。
 
