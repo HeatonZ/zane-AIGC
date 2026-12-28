@@ -6,15 +6,22 @@ import unittest
 
 from backend.core.errors import ApiError
 from backend.core.security import Principal
+from backend.domains.packages.extensions import get_default_extension_registry
 from backend.domains.packages.input_validation import (
     resolve_action_required_keys,
     validate_package_inputs,
     validate_package_result,
 )
+from backend.domains.packages.models import StartPackageRunRequest
 from backend.domains.packages.repo import MemoryPackageRepo
 from backend.domains.packages.service import CodePackageService
 
 PACKAGES_ROOT = Path(__file__).resolve().parents[1] / "scene-packages"
+
+
+def _policy_for(package_id: str):
+    contract = get_default_extension_registry().for_package(package_id)
+    return contract.input_compatibility if contract is not None else None
 
 
 class PackageInputValidationTests(unittest.TestCase):
@@ -69,20 +76,23 @@ class PackageInputValidationTests(unittest.TestCase):
 
     def test_narrow_legacy_conversion_is_explicit(self) -> None:
         fields = [{"key": "target_seconds", "type": "number", "minimum": 1, "maximum": 30}]
-        self.assertEqual(validate_package_inputs("drama_studio", fields, {"target_seconds": "4"}),
+        policy = _policy_for("drama_studio")
+        self.assertEqual(validate_package_inputs("drama_studio", fields, {"target_seconds": "4"}, policy=policy),
                          {"target_seconds": 4})
         with self.assertRaises(ApiError):
-            validate_package_inputs("drama_studio", fields, {"target_seconds": " 4 "})
+            validate_package_inputs("drama_studio", fields, {"target_seconds": " 4 "}, policy=policy)
         self._invalid({"mode": "fast", "amount": "2s"}, "inputs.amount", "number", "string")
 
     def test_generic_numeric_strings_are_not_coerced(self) -> None:
         self._invalid({"mode": "fast", "amount": "2"}, "inputs.amount", "number", "string")
         for package, key in [("test_pkg", "target_seconds"), ("drama_studio", "amount")]:
             with self.subTest(package=package, key=key), self.assertRaises(ApiError):
-                validate_package_inputs(package, [{"key": key, "type": "number"}], {key: "4"})
+                validate_package_inputs(package, [{"key": key, "type": "number"}], {key: "4"},
+                                        policy=_policy_for(package))
         with self.assertRaises(ApiError):
             validate_package_inputs("drama_studio", [{"key": "config", "type": "object", "properties": {
-                "target_seconds": {"type": "number"}}}], {"config": {"target_seconds": "4"}})
+                "target_seconds": {"type": "number"}}}], {"config": {"target_seconds": "4"}},
+                policy=_policy_for("drama_studio"))
 
     def test_optional_explicit_null_and_blank_are_not_missing(self) -> None:
         for kind in ["number", "integer", "boolean", "object", "array", "json", "select", "image_list"]:
@@ -101,15 +111,18 @@ class PackageInputValidationTests(unittest.TestCase):
 
     def test_json_strings_only_on_verified_dialogue_input(self) -> None:
         field = [{"key": "dialogue", "type": "json", "maxItems": 1}]
-        self.assertEqual(validate_package_inputs("drama_studio", field, {"dialogue": "[]"}), {"dialogue": "[]"})
+        drama_policy = _policy_for("drama_studio")
+        self.assertEqual(validate_package_inputs("drama_studio", field, {"dialogue": "[]"}, policy=drama_policy),
+                         {"dialogue": "[]"})
         for package, key in [("test_pkg", "dialogue"), ("drama_studio", "unverified")]:
             with self.subTest(package=package, key=key), self.assertRaises(ApiError):
-                validate_package_inputs(package, [{"key": key, "type": "json"}], {key: "[]"})
+                validate_package_inputs(package, [{"key": key, "type": "json"}], {key: "[]"},
+                                        policy=_policy_for(package))
         with self.assertRaises(ApiError):
-            validate_package_inputs("drama_studio", field, {"dialogue": "[1,2]"})
+            validate_package_inputs("drama_studio", field, {"dialogue": "[1,2]"}, policy=drama_policy)
         with self.assertRaises(ApiError):
             validate_package_inputs("drama_studio", [{"key": "cfg", "type": "object", "properties": {
-                "dialogue": {"type": "json"}}}], {"cfg": {"dialogue": "[]"}})
+                "dialogue": {"type": "json"}}}], {"cfg": {"dialogue": "[]"}}, policy=drama_policy)
 
     def test_untyped_fields_keep_values_and_apply_declared_constraints(self) -> None:
         fields = [{"key": "v"}]
@@ -152,17 +165,20 @@ class PackageInputValidationTests(unittest.TestCase):
     def test_ratio_shorthand_requires_allowlist_and_unique_exact_token(self) -> None:
         for package, key in [("drama_studio", "ratio"), ("story_video", "ratio"), ("story_video", "cover_ratio")]:
             fields = [{"key": key, "type": "select", "options": ["16:9 (Widescreen)", "9:16 (Portrait)"]}]
+            policy = _policy_for(package)
             with self.subTest(package=package, key=key):
-                self.assertEqual(validate_package_inputs(package, fields, {key: "16:9"}), {key: "16:9 (Widescreen)"})
+                self.assertEqual(validate_package_inputs(package, fields, {key: "16:9"}, policy=policy),
+                                 {key: "16:9 (Widescreen)"})
                 for value in ["16", "16:", "16:90", " 16:9", "unknown"]:
                     with self.subTest(value=value), self.assertRaises(ApiError):
-                        validate_package_inputs(package, fields, {key: value})
+                        validate_package_inputs(package, fields, {key: value}, policy=policy)
         for package, key in [("test_pkg", "ratio"), ("drama_studio", "cover_ratio")]:
             with self.subTest(package=package, key=key), self.assertRaises(ApiError):
-                validate_package_inputs(package, [{"key": key, "type": "select", "options": ["16:9 (Wide)"]}], {key: "16:9"})
+                validate_package_inputs(package, [{"key": key, "type": "select", "options": ["16:9 (Wide)"]}],
+                                        {key: "16:9"}, policy=_policy_for(package))
         with self.assertRaises(ApiError):
             validate_package_inputs("story_video", [{"key": "ratio", "type": "select", "options": [
-                "16:9 (A)", "16:9 (B)"]}], {"ratio": "16:9"})
+                "16:9 (A)", "16:9 (B)"]}], {"ratio": "16:9"}, policy=_policy_for("story_video"))
 
     def test_outputs_never_use_input_coercions(self) -> None:
         for kind, value in [("number", "4"), ("json", "[]"), ("number", None), ("number", " "),
@@ -197,6 +213,87 @@ class PackageInputValidationTests(unittest.TestCase):
         self.assertEqual(caught.exception.details["fieldPath"], "result")
 
 
+class InputCompatibilityPolicyUnitTests(unittest.TestCase):
+    """The platform validator only interprets the policy it is given."""
+
+    def test_empty_policy_has_no_conversions(self) -> None:
+        from backend.domains.packages.extensions.contract import InputCompatibilityPolicy
+
+        empty = InputCompatibilityPolicy()
+        for key, field, value in [
+            ("target_seconds", {"key": "target_seconds", "type": "number"}, "4"),
+            ("dialogue", {"key": "dialogue", "type": "json"}, "[]"),
+            ("ratio", {"key": "ratio", "type": "select", "options": ["16:9 (Widescreen)"]}, "16:9"),
+        ]:
+            with self.subTest(key=key), self.assertRaises(ApiError) as caught:
+                validate_package_inputs("plain_pkg", [field], {key: value}, policy=empty)
+            self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
+
+    def test_custom_policy_drives_only_declared_field_conversions(self) -> None:
+        from backend.domains.packages.extensions.contract import InputCompatibilityPolicy
+
+        policy = InputCompatibilityPolicy(
+            numeric_text_fields=frozenset({"n"}),
+            json_text_fields=frozenset({"j"}),
+            ratio_fields=frozenset({"r"}),
+        )
+        self.assertEqual(
+            validate_package_inputs("custom", [{"key": "n", "type": "number"}], {"n": "4"}, policy=policy),
+            {"n": 4},
+        )
+        self.assertEqual(
+            validate_package_inputs("custom", [{"key": "j", "type": "json", "maxItems": 1}], {"j": "[]"}, policy=policy),
+            {"j": "[]"},
+        )
+        with self.assertRaises(ApiError) as caught:
+            validate_package_inputs("custom", [{"key": "j", "type": "json", "maxItems": 1}], {"j": "[1,2]"}, policy=policy)
+        self.assertEqual(caught.exception.details["fieldPath"], "inputs.j")
+        self.assertEqual(
+            validate_package_inputs(
+                "custom", [{"key": "r", "type": "select", "options": ["16:9 (Wide)"]}], {"r": "16:9"}, policy=policy
+            ),
+            {"r": "16:9 (Wide)"},
+        )
+        for key, field, value in [
+            ("amount", {"key": "amount", "type": "number"}, "4"),
+            ("n", {"key": "n", "type": "number"}, " 4 "),
+        ]:
+            with self.subTest(key=key, value=value), self.assertRaises(ApiError):
+                validate_package_inputs("custom", [field], {key: value}, policy=policy)
+        with self.assertRaises(ApiError):
+            validate_package_inputs(
+                "custom",
+                [{"key": "cfg", "type": "object", "properties": {"n": {"type": "number"}}}],
+                {"cfg": {"n": "4"}},
+                policy=policy,
+            )
+
+    def test_policy_drives_default_action_and_aliases_while_unknown_still_fails(self) -> None:
+        from types import SimpleNamespace
+
+        from backend.domains.packages.extensions.contract import InputCompatibilityPolicy
+
+        package = SimpleNamespace(
+            packageId="custom_pkg",
+            inputs=[{"key": "x", "required": True}],
+            mcp={"actions": [{"action": "go", "inputFields": ["x"], "requiredFields": ["x"]}]},
+            presentation={},
+        )
+        policy = InputCompatibilityPolicy(default_action="go", action_aliases={"legacy": "go"})
+        self.assertEqual(resolve_action_required_keys(package, None, policy=policy), ("x",))
+        self.assertEqual(resolve_action_required_keys(package, "go", policy=policy), ("x",))
+        self.assertEqual(resolve_action_required_keys(package, "legacy", policy=policy), ("x",))
+        empty = InputCompatibilityPolicy()
+        self.assertEqual(resolve_action_required_keys(package, "go", policy=empty), ("x",))
+        for action in (None, "legacy"):
+            with self.subTest(action=action), self.assertRaises(ApiError) as caught:
+                resolve_action_required_keys(package, action, policy=empty)
+            self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
+        with self.assertRaises(ApiError) as caught:
+            resolve_action_required_keys(package, "not_declared", policy=policy)
+        self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
+
+
 class ActionScopedRequiredKeysTests(unittest.IsolatedAsyncioTestCase):
     """`required` is form-level; the action catalog decides which fields this call must send."""
 
@@ -209,45 +306,52 @@ class ActionScopedRequiredKeysTests(unittest.IsolatedAsyncioTestCase):
         # drama_studio marks series/ratio/mp required as form fields, but assemble_episode
         # never accepts ratio/mp; only the columns the action declares can be required.
         summ = self.packages["drama_studio"]
-        self.assertEqual(resolve_action_required_keys(summ, "assemble_episode"), ("series", "episode_no"))
-        self.assertNotIn("ratio", resolve_action_required_keys(summ, "assemble_episode"))
-        self.assertEqual(resolve_action_required_keys(summ, "delete_series"), ("series",))
-        self.assertEqual(resolve_action_required_keys(summ, "manage_assets"), ("series",))
+        policy = _policy_for("drama_studio")
+        self.assertEqual(resolve_action_required_keys(summ, "assemble_episode", policy=policy), ("series", "episode_no"))
+        self.assertNotIn("ratio", resolve_action_required_keys(summ, "assemble_episode", policy=policy))
+        self.assertEqual(resolve_action_required_keys(summ, "delete_series", policy=policy), ("series",))
+        self.assertEqual(resolve_action_required_keys(summ, "manage_assets", policy=policy), ("series",))
         # Unknown catalog actions must not bypass pre-admission required validation.
         with self.assertRaises(ApiError) as caught:
-            resolve_action_required_keys(summ, "not_a_declared_action")
+            resolve_action_required_keys(summ, "not_a_declared_action", policy=policy)
         self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
-        self.assertEqual(resolve_action_required_keys(summ, None), ("series", "episode_no", "segment"))
-        self.assertEqual(resolve_action_required_keys(summ, "rebuild_episode"), ("series", "episode_no"))
+        self.assertEqual(resolve_action_required_keys(summ, None, policy=policy), ("series", "episode_no", "segment"))
+        self.assertEqual(resolve_action_required_keys(summ, "rebuild_episode", policy=policy), ("series", "episode_no"))
         for action in [[], {"action": "x"}, 3]:
             with self.subTest(action=action):
                 with self.assertRaises(ApiError) as caught:
-                    resolve_action_required_keys(summ, action)  # type: ignore[arg-type]
+                    resolve_action_required_keys(summ, action, policy=policy)  # type: ignore[arg-type]
                 self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
 
     def test_native_aliases_keep_manifest_scope_and_story_default(self) -> None:
         summ = self.packages["drama_studio"]
+        policy = _policy_for("drama_studio")
         for alias, required in [("adapt_source", ("series", "idea")),
                                 ("audit_story", ("series", "episode_no")),
                                 ("design_plan", ("series", "episode_no")),
                                 ("design_visual_assets", ("series", "ratio")),
                                 ("produce_segment", ("series", "episode_no", "segment"))]:
             with self.subTest(alias=alias):
-                self.assertEqual(resolve_action_required_keys(summ, alias), required)
-        self.assertEqual(resolve_action_required_keys(self.packages["story_video"], None), ())
+                self.assertEqual(resolve_action_required_keys(summ, alias, policy=policy), required)
+        self.assertEqual(
+            resolve_action_required_keys(self.packages["story_video"], None, policy=_policy_for("story_video")), ()
+        )
 
     def test_single_action_package_keeps_manifest_required(self) -> None:
-        self.assertEqual(resolve_action_required_keys(self.packages["ai_image"], None), ("prompt",))
+        self.assertEqual(
+            resolve_action_required_keys(self.packages["ai_image"], None, policy=_policy_for("ai_image")), ("prompt",)
+        )
 
     def test_resolver_matches_the_mcp_action_projection_for_every_real_action(self) -> None:
         from backend.contracts.package_mcp_projection import _project_package_actions
 
         checked = 0
         for package_id, summ in self.packages.items():
+            policy = _policy_for(package_id)
             for act in _project_package_actions(summ):
                 with self.subTest(package=package_id, action=act.action, tool=act.tool_name):
                     self.assertEqual(
-                        tuple(resolve_action_required_keys(summ, act.action)),
+                        tuple(resolve_action_required_keys(summ, act.action, policy=policy)),
                         tuple(act.required_fields),
                     )
                     self.assertTrue(set(act.required_fields) <= set(act.allowed_fields))
@@ -259,25 +363,30 @@ class ActionScopedRequiredKeysTests(unittest.IsolatedAsyncioTestCase):
         # constrains brief/director_notes to strings; this object is an invalid external input,
         # not evidence that the real operator emits objects.
         summ = self.packages["drama_studio"]
+        policy = _policy_for("drama_studio")
         payload = {"series": "S", "episode_no": "1", "segment": "1",
                    "brief": {"summary": "雨夜"}, "_operator_retake_refs": {}}
         with self.assertRaises(ApiError) as caught:
             validate_package_inputs("drama_studio", summ.inputs, payload,
-                                    required_keys=resolve_action_required_keys(summ, "run_segment"))
+                                    required_keys=resolve_action_required_keys(summ, "run_segment", policy=policy),
+                                    policy=policy)
         self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
         self.assertEqual(caught.exception.details["fieldPath"], "inputs.brief")
         self.assertEqual(caught.exception.details["actualType"], "object")
 
     def test_action_scoped_validation_accepts_and_rejects_the_same_payloads_as_mcp(self) -> None:
         summ = self.packages["drama_studio"]
-        required = resolve_action_required_keys(summ, "assemble_episode")
+        policy = _policy_for("drama_studio")
+        required = resolve_action_required_keys(summ, "assemble_episode", policy=policy)
         self.assertEqual(
             validate_package_inputs("drama_studio", summ.inputs, {"series": "S", "episode_no": "1",
-                                                                 "auto_subtitles": False}, required_keys=required),
+                                                                 "auto_subtitles": False}, required_keys=required,
+                                    policy=policy),
             {"series": "S", "episode_no": "1", "auto_subtitles": False},
         )
         with self.assertRaises(ApiError) as caught:
-            validate_package_inputs("drama_studio", summ.inputs, {"series": "S"}, required_keys=required)
+            validate_package_inputs("drama_studio", summ.inputs, {"series": "S"}, required_keys=required,
+                                    policy=policy)
         self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
         self.assertEqual(caught.exception.details["fieldPath"], "inputs.episode_no")
         self.assertEqual(caught.exception.details["actualType"], "missing")
@@ -291,6 +400,150 @@ class _RecordingWorker:
     async def invoke(self, method: str, params: dict, *, timeout_seconds: float, callbacks) -> object:
         self.calls.append({"method": method, "params": params})
         return self.payload
+
+
+class InputCompatibilityPolicyServiceTests(unittest.IsolatedAsyncioTestCase):
+    """Policy lookup is per package from the service's injected extension registry."""
+
+    async def asyncSetUp(self) -> None:
+        import tempfile
+
+        from backend.domains.packages.extensions.contract import (
+            ExtensionContract,
+            ExtensionRegistry,
+            InputCompatibilityPolicy,
+        )
+
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="zane_policy_pkg_")))
+        for package_id in ("custom_pkg", "plain_pkg"):
+            package = self.root / package_id
+            package.mkdir()
+            (package / "index.mjs").write_text("export default () => ({run: () => ({})});", encoding="utf-8")
+            (package / "package.json").write_text(json.dumps({"zaneScenePackage": {
+                "entry": "index.mjs",
+                "inputs": [
+                    {"key": "amount", "type": "number"},
+                    {"key": "payload", "type": "json", "maxItems": 1},
+                    {"key": "shape", "type": "select", "options": ["16:9 (Wide)", "9:16 (Tall)"]},
+                ],
+                "mcp": {"enabled": True, "toolName": f"{package_id}_tool", "actions": [
+                    {"action": "go", "toolName": f"{package_id}_go",
+                     "inputFields": ["amount", "payload", "shape"], "requiredFields": ["payload"]},
+                ]},
+            }}), encoding="utf-8")
+        contract = ExtensionContract(
+            package_ids=("custom_pkg",),
+            input_compatibility=InputCompatibilityPolicy(
+                default_action="go",
+                action_aliases={"legacy": "go"},
+                numeric_text_fields=frozenset({"amount"}),
+                json_text_fields=frozenset({"payload"}),
+                ratio_fields=frozenset({"shape"}),
+            ),
+        )
+        self.repo = MemoryPackageRepo()
+        self.worker = _RecordingWorker()
+        self.service = CodePackageService(
+            self.repo, packages_root=self.root, js_worker=self.worker,  # type: ignore[arg-type]
+            extensions=ExtensionRegistry((contract,)),
+        )
+        self.principal = Principal("u-1", "Test", "admin", True)
+
+    async def _start(self, package_id: str, package_run_id: str, *, action: str | None = None,
+                     inputs: dict | None = None):
+        return await self.service.start_run(
+            package_id,
+            StartPackageRunRequest(packageRunId=package_run_id, action=action, inputs=inputs or {}),
+            principal=self.principal,
+            enforce_package_acl=False,
+            enforce_input_contract=True,
+        )
+
+    async def test_custom_third_package_policy_applies_default_alias_and_conversions(self) -> None:
+        result = await self._start("custom_pkg", "custom-default", inputs={
+            "amount": "4", "payload": "[]", "shape": "16:9"})
+        self.assertEqual(result.status, "completed")
+        sent = self.worker.calls[-1]["params"]["inputs"]
+        self.assertEqual(sent["amount"], 4)
+        self.assertEqual(sent["payload"], "[]")
+        self.assertEqual(sent["shape"], "16:9 (Wide)")
+
+        with self.assertRaises(ApiError) as caught:
+            await self._start("custom_pkg", "custom-alias-bad", action="legacy", inputs={"amount": "4"})
+        self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
+        self.assertEqual(caught.exception.details["fieldPath"], "inputs.payload")
+        alias_ok = await self._start("custom_pkg", "custom-alias-ok", action="legacy", inputs={
+            "amount": "4", "payload": "[]"})
+        self.assertEqual(alias_ok.status, "completed")
+        self.assertEqual(self.worker.calls[-1]["params"]["inputs"]["amount"], 4)
+
+        with self.assertRaises(ApiError) as caught:
+            await self._start("custom_pkg", "custom-json-bad", inputs={"payload": "[1,2]"})
+        self.assertEqual(caught.exception.details["fieldPath"], "inputs.payload")
+        with self.assertRaises(ApiError) as caught:
+            await self._start("custom_pkg", "custom-unknown", action="not_declared", inputs={"payload": "[]"})
+        self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
+
+    async def test_plain_package_keeps_empty_policy_without_side_effects(self) -> None:
+        runs_before = set(self.repo._runs)
+        calls_before = len(self.worker.calls)
+        cases = [
+            (None, {"payload": []}),
+            ("legacy", {"payload": []}),
+            ("go", {"payload": "[]"}),
+            ("go", {"payload": [], "amount": "4"}),
+            ("go", {"payload": [], "shape": "16:9"}),
+        ]
+        for index, (action, inputs) in enumerate(cases):
+            with self.subTest(index=index, action=action, inputs=inputs), self.assertRaises(ApiError) as caught:
+                await self._start("plain_pkg", f"plain-bad-{index}", action=action, inputs=inputs)
+            self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
+        self.assertEqual(set(self.repo._runs), runs_before)
+        self.assertEqual(len(self.worker.calls), calls_before)
+        legal = await self._start("plain_pkg", "plain-ok", action="go", inputs={
+            "payload": [], "amount": 4, "shape": "16:9 (Wide)"})
+        self.assertEqual(legal.status, "completed")
+
+
+class EmptyRegistryInputPolicyTests(unittest.IsolatedAsyncioTestCase):
+    """Removing business contracts removes their input compatibility rules."""
+
+    async def asyncSetUp(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionRegistry
+
+        self.repo = MemoryPackageRepo()
+        self.worker = _RecordingWorker()
+        self.service = CodePackageService(
+            self.repo, packages_root=PACKAGES_ROOT, js_worker=self.worker,  # type: ignore[arg-type]
+            extensions=ExtensionRegistry(()),
+        )
+        self.principal = Principal("u-1", "Test", "admin", True)
+
+    async def test_empty_registry_disables_legacy_defaults_aliases_and_conversions(self) -> None:
+        cases = [
+            ("drama-default", "drama_studio", None,
+             {"series": "S", "episode_no": "1", "segment": "1",
+              "target_seconds": "4", "dialogue": "[]", "ratio": "16:9"}, "inputs.action"),
+            ("drama-alias", "drama_studio", "rebuild_episode",
+             {"series": "S", "episode_no": "1"}, "inputs.action"),
+            ("drama-number", "drama_studio", "assemble_episode",
+             {"series": "S", "episode_no": "1", "target_seconds": "4"}, "inputs.target_seconds"),
+            ("story-default", "story_video", None, {"ratio": "16:9"}, "inputs.action"),
+            ("story-ratio", "story_video", "create_story_video", {"ratio": "16:9"}, "inputs.ratio"),
+        ]
+        for rid, package_id, action, inputs, path in cases:
+            with self.subTest(rid=rid), self.assertRaises(ApiError) as caught:
+                await self.service.start_run(
+                    package_id,
+                    StartPackageRunRequest(packageRunId=rid, action=action, inputs=inputs),
+                    principal=self.principal,
+                    enforce_package_acl=False,
+                    enforce_input_contract=True,
+                )
+            self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
+            self.assertEqual(caught.exception.details["fieldPath"], path)
+        self.assertEqual(self.repo._runs, {})
+        self.assertEqual(self.worker.calls, [])
 
 
 class HttpStartRouteContractTests(unittest.IsolatedAsyncioTestCase):
@@ -496,6 +749,98 @@ class HttpStartRouteContractTests(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("details", error)
                 else:
                     self.assertEqual(error["details"], {"fieldPath": "inputs.x", "actualType": "string"})
+
+    async def test_http_package_and_root_mcp_share_policy_conversions(self) -> None:
+        self.principal = Principal("u-1", "Test", "user", True, package_ids=("drama_studio",))
+        inputs = {"series": "S", "episode_no": "1", "segment": "1",
+                  "target_seconds": "4", "dialogue": "[]", "ratio": "16:9"}
+        http_response = await self._start(
+            "drama_studio", {"packageRunId": "policy-http-1", "action": "run_segment", "inputs": inputs})
+        self.assertEqual(http_response.status_code, 200, http_response.text)
+        self.assertEqual(http_response.json()["status"], "completed", http_response.text)
+        http_sent = self.worker.calls[-1]["params"]["inputs"]
+        self.assertEqual(http_sent["target_seconds"], 4)
+        self.assertEqual(http_sent["dialogue"], "[]")
+        self.assertEqual(http_sent["ratio"], "16:9 (Widescreen)")
+
+        rpc = await self.client.post("/mcp/packages/drama_studio", json={
+            "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+            "params": {"name": "produce_segment", "arguments": {**inputs, "clientRequestId": "policy-mcp-1"}}})
+        self.assertEqual(rpc.status_code, 200, rpc.text)
+        self.assertFalse(rpc.json()["result"]["isError"], rpc.text)
+        mcp_sent = self.worker.calls[-1]["params"]["inputs"]
+        self.assertEqual(mcp_sent, http_sent)
+
+        root_rpc = await self.client.post("/mcp", json={
+            "jsonrpc": "2.0", "id": 22, "method": "tools/call",
+            "params": {"name": "produce_segment", "arguments": {**inputs, "clientRequestId": "policy-root-1"}}})
+        self.assertEqual(root_rpc.status_code, 200, root_rpc.text)
+        self.assertFalse(root_rpc.json()["result"]["isError"], root_rpc.text)
+        self.assertEqual(self.worker.calls[-1]["params"]["inputs"], http_sent)
+
+    async def test_story_video_http_and_mcp_use_declared_default_and_ratio_policy(self) -> None:
+        for role in ("user", "admin"):
+            self.principal = Principal("u-1", "Test", role, True, package_ids=("story_video",))
+            url = ("/api/v1/code-packages/story_video/runs" if role == "admin"
+                   else "/api/v1/self/packages/story_video/runs")
+            response = await self.client.post(url, json={
+                "packageRunId": f"story-http-{role}",
+                "inputs": {"ratio": "16:9", "cover_ratio": "9:16"}})
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["status"], "completed", response.text)
+            sent = self.worker.calls[-1]["params"]["inputs"]
+            self.assertEqual(sent["ratio"], "16:9 (Widescreen)")
+            self.assertEqual(sent["cover_ratio"], "9:16 (Portrait Widescreen)")
+
+            rpc = await self.client.post("/mcp/packages/story_video", json={
+                "jsonrpc": "2.0", "id": 31, "method": "tools/call",
+                "params": {"name": "create_story_video", "arguments": {
+                    "ratio": "16:9", "cover_ratio": "9:16", "clientRequestId": f"story-mcp-{role}"}}})
+            self.assertEqual(rpc.status_code, 200, rpc.text)
+            self.assertFalse(rpc.json()["result"]["isError"], rpc.text)
+            mcp_sent = self.worker.calls[-1]["params"]["inputs"]
+            self.assertEqual(mcp_sent["ratio"], "16:9 (Widescreen)")
+            self.assertEqual(mcp_sent["cover_ratio"], "9:16 (Portrait Widescreen)")
+
+        self.principal = Principal("u-1", "Test", "user", True, package_ids=("story_video",))
+        root_rpc = await self.client.post("/mcp", json={
+            "jsonrpc": "2.0", "id": 32, "method": "tools/call",
+            "params": {"name": "create_story_video", "arguments": {
+                "ratio": "16:9", "cover_ratio": "9:16", "clientRequestId": "story-root-1"}}})
+        self.assertEqual(root_rpc.status_code, 200, root_rpc.text)
+        self.assertFalse(root_rpc.json()["result"]["isError"], root_rpc.text)
+        root_sent = self.worker.calls[-1]["params"]["inputs"]
+        self.assertEqual(root_sent["ratio"], "16:9 (Widescreen)")
+        self.assertEqual(root_sent["cover_ratio"], "9:16 (Portrait Widescreen)")
+
+    async def test_http_and_mcp_reject_bad_policy_input_with_same_verdict_and_no_side_effects(self) -> None:
+        self.principal = Principal("u-1", "Test", "user", True, package_ids=("drama_studio",))
+        bad_inputs = {"series": "S", "episode_no": "1", "segment": "1", "target_seconds": " 4 "}
+        http_response = await self._start(
+            "drama_studio", {"packageRunId": "policy-bad-http", "action": "run_segment", "inputs": bad_inputs})
+        self.assertEqual(http_response.status_code, 400, http_response.text)
+        http_payload = http_response.json()
+        self.assertEqual(http_payload["code"], "PACKAGE_INPUT_INVALID")
+        self.assertEqual(http_payload["details"]["fieldPath"], "inputs.target_seconds")
+        self.assertEqual(http_payload["details"]["actualType"], "string")
+        self.assertEqual(self.pkg_repo._runs, {})
+        self.assertEqual(self.worker.calls, [])
+        balance = await self.credit_service.balance("u-1")
+        self.assertEqual(balance.reserved or 0, 0)
+
+        rpc = await self.client.post("/mcp/packages/drama_studio", json={
+            "jsonrpc": "2.0", "id": 33, "method": "tools/call",
+            "params": {"name": "produce_segment", "arguments": {**bad_inputs, "clientRequestId": "policy-bad-mcp"}}})
+        self.assertEqual(rpc.status_code, 200, rpc.text)
+        result = rpc.json()["result"]
+        self.assertTrue(result["isError"], rpc.text)
+        error = result["structuredContent"]["error"]
+        self.assertEqual(error["code"], http_payload["code"])
+        self.assertEqual(error["details"], http_payload["details"])
+        self.assertEqual(self.pkg_repo._runs, {})
+        self.assertEqual(self.worker.calls, [])
+        balance = await self.credit_service.balance("u-1")
+        self.assertEqual(balance.reserved or 0, 0)
 
     async def test_http_and_mcp_report_the_same_verdict_for_the_same_payload(self) -> None:
         bad_inputs = {"series": "S", "episode_no": "1", "auto_subtitles": "no"}

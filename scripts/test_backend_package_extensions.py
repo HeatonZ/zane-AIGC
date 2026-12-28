@@ -20,7 +20,7 @@ BUSINESS_PACKAGE_IDS = {"drama_studio", "drama_episode", "story_video"}
 
 class ExtensionContractTests(unittest.TestCase):
     def test_contract_shape_and_defaults(self) -> None:
-        from backend.domains.packages.extensions.contract import ExtensionContract
+        from backend.domains.packages.extensions.contract import ExtensionContract, InputCompatibilityPolicy
 
         c = ExtensionContract(package_ids=("custom_pkg",))
         self.assertEqual(c.package_ids, ("custom_pkg",))
@@ -31,8 +31,40 @@ class ExtensionContractTests(unittest.TestCase):
         self.assertIsNone(c.export_video_filename)
         self.assertFalse(c.export_strict_video)
         self.assertIsNone(c.presentation_repair)
+        self.assertEqual(c.input_compatibility, InputCompatibilityPolicy())
+        self.assertIsNone(c.input_compatibility.default_action)
+        self.assertEqual(dict(c.input_compatibility.action_aliases), {})
+        self.assertEqual(c.input_compatibility.numeric_text_fields, frozenset())
+        self.assertEqual(c.input_compatibility.json_text_fields, frozenset())
+        self.assertEqual(c.input_compatibility.ratio_fields, frozenset())
         with self.assertRaises(AttributeError):
             c.user_state = True  # frozen
+
+    def test_business_contracts_declare_input_compatibility_policy(self) -> None:
+        from backend.domains.packages.extensions.contract import InputCompatibilityPolicy
+        from backend.domains.packages.extensions import discover_extensions
+
+        reg = discover_extensions()
+        drama = reg.for_package("drama_studio").input_compatibility
+        self.assertEqual(drama.default_action, "run_segment")
+        self.assertEqual(dict(drama.action_aliases), {
+            "rebuild_episode": "assemble_episode",
+            "adapt_source": "adapt_long_text",
+            "audit_story": "review_story",
+            "design_plan": "design_short_video",
+            "generate_assets": "design_visual_assets",
+            "produce_segment": "run_segment",
+        })
+        self.assertEqual(drama.numeric_text_fields, frozenset({"target_seconds"}))
+        self.assertEqual(drama.json_text_fields, frozenset({"dialogue"}))
+        self.assertEqual(drama.ratio_fields, frozenset({"ratio"}))
+        self.assertEqual(reg.for_package("drama_episode").input_compatibility, InputCompatibilityPolicy())
+        story = reg.for_package("story_video").input_compatibility
+        self.assertEqual(story.default_action, "create_story_video")
+        self.assertEqual(dict(story.action_aliases), {})
+        self.assertEqual(story.numeric_text_fields, frozenset())
+        self.assertEqual(story.json_text_fields, frozenset())
+        self.assertEqual(story.ratio_fields, frozenset({"ratio", "cover_ratio"}))
 
     def test_registry_lookup_conflict_and_empty(self) -> None:
         from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
@@ -291,7 +323,7 @@ class ExtensionDiscoveryTests(unittest.TestCase):
 class PlatformAstCleanlinessTests(unittest.TestCase):
     def test_no_business_package_names_in_platform_files(self) -> None:
         backend_root = Path(__file__).resolve().parent.parent / "backend" / "domains" / "packages"
-        for fname in ("service.py", "runtime.py", "creation_fence.py"):
+        for fname in ("service.py", "runtime.py", "creation_fence.py", "input_validation.py"):
             with self.subTest(file=fname):
                 tree = ast.parse((backend_root / fname).read_text(encoding="utf-8"), filename=fname)
                 bad_consts = [
@@ -310,6 +342,26 @@ class PlatformAstCleanlinessTests(unittest.TestCase):
                 self.assertEqual(bad_consts, [])
                 self.assertEqual(bad_names, [])
                 self.assertEqual(bad_attrs, [])
+
+    def test_input_validation_has_no_business_policy_literals(self) -> None:
+        path = Path(__file__).resolve().parent.parent / "backend" / "domains" / "packages" / "input_validation.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename="input_validation.py")
+        literals = {
+            node.value for node in ast.walk(tree)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+        names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        for token in (
+            "drama_studio", "story_video", "drama_episode", "run_segment", "create_story_video",
+            "rebuild_episode", "adapt_source", "audit_story", "design_plan",
+            "generate_assets", "produce_segment", "target_seconds", "dialogue", "cover_ratio",
+        ):
+            self.assertNotIn(token, literals)
+        for name in (
+            "_ACTION_DEFAULTS", "_ACTION_ALIASES", "_NUMERIC_INPUTS",
+            "_JSON_TEXT_INPUTS", "_RATIO_INPUTS",
+        ):
+            self.assertNotIn(name, names)
 
 
 def _make_manifest(package_id: str) -> LoadedPackageManifest:

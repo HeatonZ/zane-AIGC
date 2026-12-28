@@ -73,17 +73,17 @@
 
 **Files:** Create 本计划；Modify `docs/README.md` 加计划入口。
 
-- [ ] `bun run docs:structure:check` 通过；只提交计划与索引，push 分支，创建指向 `main` 的 Draft PR，正文按模板写风险/验收/反例/未验证/测试 SHA。
+- [x] `bun run docs:structure:check` 通过；只提交计划与索引，push 分支，创建指向 `main` 的 Draft PR #364，正文按模板写风险/验收/反例/未验证/测试 SHA。
 
 ### 2. 红测、实现与定向回归
 
 **Files:** Modify `backend/domains/packages/extensions/contract.py`、`extensions/drama.py`、`extensions/story_video.py`、`backend/domains/packages/input_validation.py`、`backend/domains/packages/service.py`；Test `scripts/test_backend_package_input_validation.py`、`scripts/test_backend_package_extensions.py`、`scripts/test_backend_package_mcp_contract_surface.py`。
 
-- [ ] 先写扩展默认空、业务 policy 声明、自定义第三包、空 policy 隔离、根/包 MCP 与 HTTP 转换一致、非法无副作用等红测；运行并记录原实现的真实失败。
-- [ ] 实现 `InputCompatibilityPolicy` 与 `ExtensionContract.input_compatibility` 默认空；把原两包规则迁入 `drama.py`/`story_video.py` 声明；validator 只按传入 policy 解释受控转换与动作默认/别名；service 按包从 `self._extensions` 取 policy 传给两个校验函数；`input_validation.py` 移除全部业务包/字段/动作硬编码并更新 docstring。
-- [ ] 保留 payload 与 validation 值分离；ratio select 唯一精确匹配、数字严格文本、JSON 原文保留、未知 action 拒绝语义不变；不改 manifest/schema/digest/受保护模块。
-- [ ] 更新既有定向测试以显式注入 policy（含 `test_backend_package_mcp_contract_surface.py` 的 service double），保持原断言不降级；平台 AST 清洁测试纳入 `input_validation.py`。
-- [ ] 定向 `unittest` 绿；跑相关包域 suite 与 lint/docs 检查。
+- [x] 先写扩展默认空、业务 policy 声明、自定义第三包、空 policy 隔离、根/包 MCP 与 HTTP 转换一致、非法无副作用等红测；首跑 64 tests，4 failures + 8 errors（新 policy API/行为断言/AST 门禁按预期失败；随后按基线与最终测试复跑记录）。
+- [x] 实现 `InputCompatibilityPolicy` 与 `ExtensionContract.input_compatibility` 默认空；把原两包规则迁入 `drama.py`/`story_video.py` 声明；validator 只按传入 policy 解释受控转换与动作默认/别名；service 按包从 `self._extensions` 取 policy 传给两个校验函数；`input_validation.py` 移除全部业务包/字段/动作硬编码并更新 docstring。
+- [x] 保留 payload 与 validation 值分离；ratio select 唯一精确匹配、数字严格文本、JSON 原文保留、未知 action 拒绝语义不变；不改 manifest/schema/digest/受保护模块。
+- [x] 更新既有定向测试以显式注入 policy（含 `test_backend_package_mcp_contract_surface.py` 的 service double），保持原断言不降级；平台 AST 清洁测试纳入 `input_validation.py`。
+- [x] 定向 `unittest` 绿：validation 40 tests、extensions 24 tests、MCP contract surface 12 tests；包域相关 7 suites 177 tests 全绿。
 
 ### 3. 变异、全量门禁与独立评审
 

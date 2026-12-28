@@ -6,11 +6,12 @@ import importlib.util
 from pathlib import Path
 import sys
 
-from .contract import ExtensionContract, ExtensionRegistry
+from .contract import ExtensionContract, ExtensionRegistry, InputCompatibilityPolicy
 
 __all__ = [
     "ExtensionContract",
     "ExtensionRegistry",
+    "InputCompatibilityPolicy",
     "discover_extensions",
     "get_default_extension_registry",
     "get_legacy_action_labels",
