@@ -105,6 +105,8 @@
 
 - 2026-12-28：[结果确认回迁到业务扩展回调](superpowers/plans/2026-12-28-g-b2-result-proof.md) — 只做 G/B2 结果证明段：平台保留重新授权、权威读取、revision 推进与失败处理，短剧三动作证明迁到 `ExtensionContract.confirm_outcome`；默认空策略/未知动作/未知结果形态 fail-closed。
 
+- 2026-12-28：[Tela 非 H3 显式 none 回执修复](superpowers/plans/2026-12-28-tela-none-receipt.md) — B 级 provider 修复：最终提交 none 的非 H3 视频经真实 ffprobe 后写 none/0 证明；external 校验不放宽，只有 CPU 测试与 Draft PR，不部署或改场景。
+
 - 2026-12-28：[输入兼容 policy 迁入包扩展声明](superpowers/plans/2026-12-28-g-b1-input-compat-policy.md) — 只做 G/B1：平台默认空 `input_compatibility` policy，原短剧/故事白名单、默认动作、别名与字段转换迁到扩展声明；外部 HTTP/MCP/manifest 契约不变，空 policy 与自定义第三包隔离、四入口一致及边界回归。
 
 - 2026-12-28：[业务动作标签迁到 extension contribution](superpowers/plans/2026-12-28-g-action-labels.md) — 只做 G/A2：保留标题算法、旧记录与无 labels helper 兼容回退；默认/自定义标签、各 service fast path 和 MCP digest 等价验证。

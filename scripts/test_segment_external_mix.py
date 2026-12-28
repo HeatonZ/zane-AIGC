@@ -56,7 +56,7 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
             SimpleNamespace(get_package_run=AsyncMock(return_value=self.parent)), data_dir=self.root)
         self.execution = PackageExecution("drama_studio", "parent", SimpleNamespace(user_id="owner"), "owner")
 
-    def source(self, run_id, kind, seconds=1, audio=False, authenticated=True):
+    def source(self, run_id, kind, seconds=1, audio=False, authenticated=True, checkpoint="minimax-h3-cpu-fixture.safetensors"):
         suffix = ".wav" if kind == "audio" else ".mp4"
         path = self.root / "runs" / run_id / "outputs" / "media" / ("clip" + suffix)
         path.parent.mkdir(parents=True)
@@ -77,7 +77,7 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
                 "outputs": [{"key": kind, "type": f"{kind}_list"}]}]},
             outputs=[{"key": "gen", "value": {kind: [url]}}])
         if kind == "video":
-            write_tela_artifact_meta(path, {"provider": "core.tela", "audio": "none", "checkpoint": "minimax-h3-cpu-fixture.safetensors",
+            write_tela_artifact_meta(path, {"provider": "core.tela", "audio": "none", "checkpoint": checkpoint,
                 "filename": path.name, "sha256": sha256(path.read_bytes()).hexdigest()})
         if kind == "audio" and authenticated:
             path.with_suffix(path.suffix + ".audio-source.json").write_text(json.dumps({
@@ -113,6 +113,50 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(max(abs(s) for s in pcm[3 * 48000:]), 5)
         self.assertTrue(original.exists() and raw.exists())
         self.assertFalse(list((self.root / "package-exports" / "parent").glob(".segment-*")))
+
+    async def test_non_h3_silent_receipt_is_accepted_by_external_mix(self):
+        prepared, _ = await self.prepare()
+        url, _ = self.source("video", "video", 3, checkpoint="10Eros_v1.safetensors")
+        result = await self.runtime.write_export({"kind": "segment-audio", "phase": "mix", "ticket": prepared["ticket"],
+            "clips": [{"runId": "video", "files": [url]}]}, self.execution)
+        self.assertEqual(result["audioReceipt"]["h3Children"][0]["model"], "10Eros_v1.safetensors")
+        self.assertEqual(result["audioReceipt"]["rawAudioStreamCount"], 0)
+
+    async def test_non_h3_provider_receipt_flows_into_real_external_mix(self):
+        from scripts.test_h3_external_audio import H3NoneTests
+        case = H3NoneTests()
+        case.setUp()
+        self.addCleanup(case.doCleanups)
+        case.tmp.cleanup()
+        case.root = self.root
+        prepared, _ = await self.prepare()
+        provider, _ = await case.non_h3(case.video())
+        ctx = case._ctx("ref2va", inputs={"frames": 73, "audio": "none"})
+        outcome = await provider.execute(ctx)
+        self.assertEqual(outcome.status, "completed", outcome.error_message)
+        run_id = str(case.run_id)
+        self.runs[run_id] = SimpleNamespace(runId=run_id, status="completed", packageRunId="parent", ownerUserId="owner",
+            workflow={"steps": [{"id": "gen", "capabilityId": "core.tela", "outputs": [{"key": "result", "type": "video_list"}]}]},
+            outputs=[{"key": "gen", "value": outcome.outputs}])
+        video = outcome.outputs["result"]["items"][0]["locator"]["value"]
+        result = await self.runtime.write_export({"kind": "segment-audio", "phase": "mix", "ticket": prepared["ticket"],
+            "clips": [{"runId": run_id, "files": [video]}]}, self.execution)
+        receipt = result["audioReceipt"]
+        self.assertEqual(receipt["rawAudioStreamCount"], 0)
+        self.assertEqual(receipt["mixedAudioStreamCount"], 1)
+        self.assertEqual(receipt["h3Children"][0]["model"], "10Eros_v1.safetensors")
+        self.assertEqual(receipt["h3Children"][0]["rawSha256"], outcome.outputs["meta"]["sha256"])
+
+    async def test_non_h3_generate_without_none_receipt_cannot_enter_external_mix(self):
+        prepared, _ = await self.prepare()
+        url, path = self.source("video", "video", 3, checkpoint="10Eros_v1.safetensors")
+        meta = json.loads(path.with_name(path.name + ".meta.json").read_text())
+        meta.pop("audio")
+        write_tela_artifact_meta(path, meta)
+        with self.assertRaises(ApiError) as error:
+            await self.runtime.write_export({"kind": "segment-audio", "phase": "mix", "ticket": prepared["ticket"],
+                "clips": [{"runId": "video", "files": [url]}]}, self.execution)
+        self.assertEqual(error.exception.code, "H3_RAW_SOURCE_UNVERIFIED")
 
     async def test_lossless_mix_sample_equality_and_aac_correlation(self):
         prepared, original = await self.prepare()

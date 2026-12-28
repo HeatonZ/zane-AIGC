@@ -2050,6 +2050,26 @@ class TelaProvider:
             raise ApiError(502, "H3_RAW_AUDIO_PRESENT", "H3 raw 含原生音轨，禁止交付或回放")
         return count
 
+    @staticmethod
+    async def _verify_tela_silent_video(path: Path, cancel_event: asyncio.Event) -> int:
+        probe = os.environ.get("FFPROBE_PATH") or shutil.which("ffprobe")
+        if not probe:
+            raise ApiError(503, "TELA_RAW_PROBE_UNAVAILABLE", "Tela 显式 audio=none 需要 ffprobe 实测")
+        code, stdout, _stderr = await run_process(
+            [probe, "-v", "error", "-show_streams", "-of", "json", str(path)],
+            cwd=path.parent, timeout_seconds=30, cancel_event=cancel_event,
+        )
+        try:
+            streams = json.loads(stdout).get("streams", []) if code == 0 else []
+        except (ValueError, TypeError):
+            streams = []
+        if not any(s.get("codec_type") == "video" for s in streams):
+            raise ApiError(502, "TELA_RAW_PROBE_FAILED", "无法确认 Tela 视频流")
+        count = sum(s.get("codec_type") == "audio" for s in streams)
+        if count:
+            raise ApiError(502, "TELA_NATIVE_AUDIO_PRESENT", "Tela 显式 audio=none 但输出含原生音轨，禁止交付")
+        return count
+
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
         submitted = False
         started_monotonic = time.monotonic()
@@ -2243,6 +2263,7 @@ class TelaProvider:
                 fields["audio"] = audio if audio is not None else "none"
             if h3_video and fields.get("audio") != "none":
                 raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "H3 最终提交必须 audio=none")
+            silent_video = kind == "video" and fields.get("audio") == "none"
             timeout = min(int(settings.get("timeoutMinutes") or 30), int(active_config.get("timeoutMinutes") or settings.get("timeoutMinutes") or 30)) * 60
             try:
                 await serve.ensure_started(executable=exe, models=models, checkpoint=checkpoint,
@@ -2274,6 +2295,8 @@ class TelaProvider:
                 temporary.write_bytes(data)
                 if h3_video:
                     await self._verify_h3_raw(temporary, ctx.cancel_event)
+                elif silent_video:
+                    await self._verify_tela_silent_video(temporary, ctx.cancel_event)
                 temporary.replace(output_file)
             elapsed_ms = int(round((time.monotonic() - started_monotonic) * 1000))
             artifact_meta: dict[str, Any] = {
@@ -2292,7 +2315,7 @@ class TelaProvider:
                 "elapsedMs": elapsed_ms,
                 "effectiveConfig": effective_config,
                 "requestOptions": options,
-                **({"audio": "none", "audioStreamCount": 0} if h3_video else {}),
+                **({"audio": "none", "audioStreamCount": 0} if silent_video else {}),
                 **({"reproducedFrom": reproduced_from_name} if reproduced_from_name else {}),
             }
             write_tela_artifact_meta(output_file, artifact_meta)
