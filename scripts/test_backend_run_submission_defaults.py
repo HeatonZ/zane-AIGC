@@ -14,8 +14,6 @@ from uuid import UUID, uuid4
 import httpx
 
 from backend.contracts.registry import OperationRegistry
-from backend.domains.compat.models import SubmitOwnSceneCompatRequest, SubmitSceneCompatRequest
-from backend.domains.compat.routes import register_compat_routes
 from backend.domains.runs.models import SubmitRunRequest
 from backend.domains.runs.routes import register_run_routes
 from backend.domains.runs.service import RunService, _apply_input_defaults
@@ -100,7 +98,7 @@ class SubmissionDefaultsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(values, {'explicit': {'nested': ['caller']}})
 
     async def test_http_and_mcp_submit_paths_send_default_model_to_image_provider(self):
-        for tool in ('submit_run', 'submit_own_run', 'submit_scene', 'submit_own_scene'):
+        for tool in ('submit_run', 'submit_own_run'):
             for body_format in ('json', 'multipart'):
                 with self.subTest(tool=tool, body_format=body_format), tempfile.TemporaryDirectory() as directory:
                     run_id, root = str(uuid4()), Path(directory)
@@ -142,21 +140,8 @@ class SubmissionDefaultsTests(unittest.IsolatedAsyncioTestCase):
                         }]}
                         registry = OperationRegistry()
                         register_run_routes(registry, service)
-
-                        async def versions(*args, **kwargs):
-                            return SimpleNamespace(items=[SimpleNamespace(version=3, publicationId='fixed-publication')])
-
-                        async def version(*args, **kwargs):
-                            return SimpleNamespace(snapshot={'workflow': deepcopy(workflow)})
-
-                        scenes = SimpleNamespace(authorize_scene=lambda *_: None, list_versions=versions, get_version=version)
-                        register_compat_routes(registry, scenes, service, release_id='test')
                         context = SimpleNamespace(principal=SimpleNamespace(user_id='tester', role='admin'))
-                        if tool in ('submit_scene', 'submit_own_scene'):
-                            model = SubmitSceneCompatRequest if tool == 'submit_scene' else SubmitOwnSceneCompatRequest
-                            request = model(runId=run_id, sceneId='image_generation', versionId='fixed-publication', inputValues=values)
-                        else:
-                            request = SubmitRunRequest(runId=run_id, workflow=workflow, inputValues=values)
+                        request = SubmitRunRequest(runId=run_id, workflow=workflow, inputValues=values)
                         await registry.get_by_mcp(tool).handler(context, request)
                         claimed = await store.claim_next('default', uuid4(), 30)
                         self.assertIsNotNone(claimed)

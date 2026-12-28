@@ -1,0 +1,211 @@
+"""Local audio.cpp TTS provider."""
+from __future__ import annotations
+from hashlib import sha256
+import subprocess
+from uuid import uuid4
+
+import asyncio
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import time
+from typing import Any
+
+from backend.core.errors import ApiError
+from backend.core.logging import log
+from backend.engine.archived_media import resolve_media_files
+from backend.engine.contracts import GpuMode, ProviderContext, ProviderOutcome
+
+from .common import _MUSIC_BACKENDS, _media_value, _provider_failure, _safe_provider_message
+from .video_postproc import run_process
+
+
+class AudioCppTtsProvider:
+    """Route voice cloning, design, and built-in synthesis through audio.cpp."""
+
+    _MING3_IP_VOICE_IDS = frozenset({"US_Emma", "US_James", "UK_George", "UK_Charlotte"})
+
+    capability_id = "core.audiocpp_tts"
+    gpu_mode: GpuMode = "exclusive"
+    external_receipt_required = False
+
+    def __init__(self, *, settings_repo: Any | None = None, artifacts_root: Path | None = None) -> None:
+        self._settings = settings_repo
+        self._artifacts_root = artifacts_root
+
+    async def validate_config(self, config: dict[str, Any]) -> None:
+        family = config.get("family")
+        if not isinstance(family, str) or family not in {"index_tts2", "ming3_tts"}:
+            raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "family 必须为 index_tts2 或 ming3_tts")
+        language = config.get("language", "zh")
+        if not isinstance(language, str) or not language.strip():
+            raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "language 必须为非空字符串")
+
+    async def _settings_snapshot(self) -> dict[str, Any]:
+        if self._settings is None:
+            raise ApiError(503, "AUDIOCPP_TTS_NOT_CONFIGURED", "audio.cpp TTS 设置仓库未装配")
+        row = await self._settings.get("audiocpp-tts")
+        if row is None or not isinstance(row.value, dict):
+            raise ApiError(409, "AUDIOCPP_TTS_NOT_CONFIGURED", "audio.cpp TTS 尚未配置")
+        raw = row.value
+        # Persisted rows are untrusted host data too: malformed values must never reach spawn.
+        enabled = raw.get("enabled")
+        if not isinstance(enabled, bool):
+            raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
+        if not enabled:
+            raise ApiError(409, "AUDIOCPP_TTS_DISABLED", "audio.cpp TTS 未启用")
+        value = {"enabled": True}
+        for key in ("executablePath", "indexTts2ModelPath", "ming3TtsModelPath", "backend"):
+            text = raw.get(key, "")
+            if not isinstance(text, str):
+                raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
+            value[key] = text
+        value["backend"] = value["backend"].strip().lower()
+        device = raw.get("device", 0)
+        if isinstance(device, bool) or not isinstance(device, int) or not 0 <= device <= 15:
+            raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
+        timeout = raw.get("timeoutSeconds", 900)
+        if isinstance(timeout, bool) or not isinstance(timeout, int) or not 10 <= timeout <= 21600:
+            raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
+        value["device"] = device
+        value["timeoutSeconds"] = timeout
+        return value
+
+    @staticmethod
+    def _validate_wav(path: Path) -> bool:
+        # A RIFF/WAVE signature alone accepts corrupt or truncated output.
+        import wave
+        try:
+            with wave.open(str(path), "rb") as audio:
+                if audio.getcomptype() != "NONE" or audio.getsampwidth() != 2 or audio.getnframes() <= 0:
+                    return False
+                expected = audio.getnframes() * audio.getnchannels() * audio.getsampwidth()
+                actual = 0
+                while chunk := audio.readframes(65536):
+                    actual += len(chunk)
+                return actual == expected
+        except (OSError, EOFError, wave.Error):
+            return False
+
+    async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
+        try:
+            await self.validate_config(ctx.config)
+            settings = await self._settings_snapshot()
+            text = ctx.inputs.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "text 必须为非空字符串（整段台词）")
+            mode = ctx.inputs.get("mode", "auto")
+            if not isinstance(mode, str) or mode not in {"auto", "voice_clone", "voice_design", "custom_voice"}:
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "mode 必须为 auto、voice_clone、voice_design 或 custom_voice")
+            reference_text = ctx.inputs.get("reference_text")
+            voice_description = ctx.inputs.get("voice_description")
+            instruct = ctx.inputs.get("instruct")
+            voice_id = ctx.inputs.get("voice_id")
+            for name, value in (("reference_text", reference_text), ("voice_description", voice_description), ("instruct", instruct), ("voice_id", voice_id)):
+                if value is not None and not isinstance(value, str):
+                    raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", f"{name} 必须为字符串")
+            seed = ctx.inputs.get("seed")
+            if seed is not None and (isinstance(seed, bool) or not isinstance(seed, int) or not 0 <= seed <= 0xFFFFFFFF):
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "seed 必须为 0 到 4294967295 的整数")
+            if self._artifacts_root is None:
+                raise ApiError(503, "AUDIOCPP_TTS_NOT_CONFIGURED", "audio.cpp TTS 归档目录未装配")
+            run_dir = (self._artifacts_root / str(ctx.run_id)).resolve()
+            raw_reference = ctx.inputs.get("reference_audio")
+            try:
+                refs = [] if raw_reference is None else resolve_media_files(raw_reference, kind="audio", run_dir=run_dir, max_items=1)
+            except ApiError as err:
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", f"参考音频无效：{err.message}") from err
+            if mode == "auto":
+                mode = "voice_clone" if refs else ("voice_design" if (voice_description and voice_description.strip()) or (instruct and instruct.strip()) else "custom_voice")
+            if mode == "voice_clone" and len(refs) != 1:
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "voice_clone 必须提供恰好一条本次运行已归档 reference_audio")
+            if mode != "voice_clone" and refs:
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "reference_audio 仅可用于 voice_clone")
+            if mode == "voice_design" and not ((voice_description and voice_description.strip()) or (instruct and instruct.strip())):
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "voice_design 必须提供 voice_description 或 instruct")
+            family = ctx.config["family"]
+            if mode == "voice_design" and family != "ming3_tts":
+                raise ApiError(409, "AUDIOCPP_TTS_UNSUPPORTED_MODE", f"audio.cpp {family} 不支持 voice_design")
+            if voice_id and (family != "ming3_tts" or voice_id.strip() not in self._MING3_IP_VOICE_IDS):
+                raise ApiError(400, "AUDIOCPP_TTS_UNKNOWN_VOICE_ID", "voice_id 仅支持 Ming3 IP 内置音色 US_Emma/US_James/UK_George/UK_Charlotte")
+            model_key = "indexTts2ModelPath" if family == "index_tts2" else "ming3TtsModelPath"
+            exe_raw = settings["executablePath"].strip()
+            model_raw = settings[model_key].strip()
+            if not exe_raw or not model_raw:
+                raise ApiError(409, "AUDIOCPP_TTS_NOT_CONFIGURED", "audio.cpp CLI 或所选 TTS 模型路径未配置")
+            exe_path, model_path = Path(exe_raw).resolve(), Path(model_raw).resolve()
+            if not exe_path.is_file() or not model_path.is_file():
+                raise ApiError(409, "AUDIOCPP_TTS_NOT_CONFIGURED", "未找到 audio.cpp CLI 或所选 TTS 模型文件")
+            backend = settings["backend"].strip().lower()
+            if backend not in _MUSIC_BACKENDS:
+                raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp backend 无效")
+            if ctx.cancel_event.is_set():
+                return _provider_failure("RUN_CANCELLED", "audio.cpp TTS 任务已取消")
+            media_dir = run_dir / "outputs" / "media"
+            media_dir.mkdir(parents=True, exist_ok=True)
+            slot = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{ctx.step_id}_{ctx.item_key}")[:48] or "voice"
+            filename = f"audiocpp_tts_{slot}_{uuid4().hex[:8]}.wav"
+            with tempfile.TemporaryDirectory(prefix="audiocpp-tts-", dir=str(media_dir)) as scratch:
+                temp_output = (Path(scratch) / filename).resolve()
+                task = {"voice_clone": "clon", "voice_design": "vdes", "custom_voice": "tts"}[mode]
+                argv = [
+                    str(exe_path), "--task", task, "--family", family,
+                    "--model", str(model_path), "--backend", backend,
+                    "--device", str(settings["device"]), "--language", ctx.config.get("language", "zh").strip(),
+                    "--text", text,
+                ]
+                if mode == "voice_clone":
+                    argv.extend(["--voice-ref", str(refs[0])])
+                    if family == "ming3_tts" and reference_text:
+                        argv.extend(["--reference-text", reference_text])
+                elif mode == "voice_design":
+                    prompt = voice_description.strip() if voice_description and voice_description.strip() else instruct.strip()
+                    argv.extend(["--request-option", f"instruct={prompt}"])
+                elif mode == "custom_voice" and voice_id:
+                    argv.extend(["--request-option", "template_name=ip", "--request-option", f"voice_id={voice_id.strip()}"])
+                if seed is not None:
+                    argv.extend(["--seed", str(seed)])
+                argv.extend(["--out", str(temp_output), "--out-format", "pcm16", "--metrics"])
+                try:
+                    returncode, _stdout, stderr = await run_process(
+                        argv, cwd=exe_path.parent, timeout_seconds=settings["timeoutSeconds"], cancel_event=ctx.cancel_event,
+                    )
+                except ApiError as err:
+                    if err.code == "RUN_CANCELLED":
+                        return _provider_failure("RUN_CANCELLED", "audio.cpp TTS 任务已取消")
+                    if err.code == "VIDEO_POSTPROC_PROCESS_TIMEOUT":
+                        return _provider_failure("AUDIOCPP_TTS_TIMEOUT", "audio.cpp TTS 执行超时")
+                    return _provider_failure(str(err.code), _safe_provider_message(err.message))
+                if ctx.cancel_event.is_set():
+                    return _provider_failure("RUN_CANCELLED", "audio.cpp TTS 任务已取消")
+                if returncode != 0:
+                    detail = _safe_provider_message(stderr.decode("utf-8", "replace"))
+                    return _provider_failure("AUDIOCPP_TTS_PROCESS_FAILED", f"audio.cpp TTS 失败（exit {returncode}）：{detail}")
+                if not temp_output.is_file() or not self._validate_wav(temp_output):
+                    raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "audio.cpp TTS 未生成有效完整的 PCM16 WAV 音频")
+                temp_output.replace(media_dir / filename)
+            import wave
+            final_audio = media_dir / filename
+            with wave.open(str(final_audio), "rb") as audio:
+                duration = audio.getnframes() / audio.getframerate()
+            receipt = {
+                "provider": self.capability_id, "model": model_path.name, "family": family,
+                "runId": str(ctx.run_id), "stepId": ctx.step_id, "mode": mode,
+                "sha256": sha256(final_audio.read_bytes()).hexdigest(), "durationSec": duration,
+                "textSha256": sha256(text.encode("utf-8")).hexdigest(),
+            }
+            receipt_path = final_audio.with_suffix(final_audio.suffix + ".audio-source.json")
+            receipt_temp = receipt_path.with_name(f".{receipt_path.name}.{uuid4().hex}.tmp")
+            try:
+                receipt_temp.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+                receipt_temp.replace(receipt_path)
+            finally:
+                receipt_temp.unlink(missing_ok=True)
+            output_key = MusicProvider._resolve_output_key(ctx.output_ports)
+            return ProviderOutcome(status="completed", outputs={output_key: _media_value("audio", filename, ctx.run_id)})
+        except ApiError as err:
+            return _provider_failure(str(err.code), _safe_provider_message(err.message))
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
+            return _provider_failure("AUDIOCPP_TTS_PROCESS_FAILED", _safe_provider_message(err))

@@ -89,7 +89,7 @@ class P0AgentTelaGuardrailsTest(unittest.TestCase):
         # Windows WinError 206 guard: long prompt switches metadata embed -> sidecar
         cfg_meta = {"role": "ref2va", "metadata": "embed"}
         asyncio.run(provider.validate_config(cfg_meta))
-        with patch("backend.engine.providers.core.os.name", "nt"):
+        with patch("backend.engine.providers.tela.os.name", "nt"):
             args_long = provider._step_option_arguments(cfg_meta, prompt_len=4000)
             self.assertEqual(args_long[args_long.index("--metadata") + 1], "sidecar")
 

@@ -47,7 +47,6 @@ flowchart TB
 | `backend/app.py`、`backend/runtime/` | app 工厂、服务与 provider 装配；管理/公共端共用服务 | 不创建第二套业务库，不在请求中重建运行环境 |
 | `backend/contracts/` | OperationSpec/Registry、HTTP/MCP/OpenAPI、AI 文档生成与核对；`openapi.py` 提供 TS schema 类型导出 | 不回打本机 HTTP，不手编五个 `docs/ai-*` 生成物 |
 | `backend/domains/` | 领域 routes/service/repo；处理身份、积分、场景、资产、运行与设置 | 不由 UI 或沙箱代替服务端授权与事务 |
-| `backend/domains/compat/` | 旧工具名的 HTTP/MCP 薄适配，复用 SceneService/RunService 等现有服务 | 不恢复旧 Node 服务，也不恢复退役 provider |
 | `backend/core/` | 配置、DB 连接与事务、安全、日志及共享基础函数 | 不另设业务持久化进程 |
 | `backend/core/mime.py` | 从 `media.py` 拆出的纯 MIME 推断，provider 直接引用 | 不构造 HTTP 响应，不持有 Range/ETag/HEAD 契约 |
 | `backend/core/media.py` | 保留 HTTP Range/ETag/HEAD 媒体响应；继续重导出 `detect_media_mime_type` 保持既有导入兼容 | 不再定义 MIME 扩展映射与推断实现 |
