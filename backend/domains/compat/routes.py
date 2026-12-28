@@ -21,6 +21,7 @@ from typing import Any
 
 from backend.contracts.registry import OperationRegistry, OperationResult
 from backend.core.errors import ApiError
+from backend.core.logging import log
 from backend.core.security import RequestContext, resolve_contained_path
 
 from ..runs.models import SubmitRunRequest
@@ -44,6 +45,35 @@ from .models import (
 )
 
 _ACTIVE_RUN_STATUSES = frozenset({"queued", "running", "cancelling"})
+_DISABLED_ENV_VALUES = frozenset({"0", "false", "no", "off"})
+
+
+def is_story25_compat_enabled() -> bool:
+    """Return whether the legacy story25 compat layer should be registered.
+
+    Defaults to enabled (True) so existing OpenAPI/MCP contracts and hot-update
+    gates remain unchanged while production traffic is observed. Set
+    ``ZANE_ENABLE_STORY25_COMPAT=0`` (or ``false``/``no``/``off``) to disable.
+    """
+    raw = os.environ.get("ZANE_ENABLE_STORY25_COMPAT")
+    if raw is None or not raw.strip():
+        return True
+    return raw.strip().lower() not in _DISABLED_ENV_VALUES
+
+
+def _record_compat_hit(op_id: str, mcp_tool: str, path: str, ctx: RequestContext) -> None:
+    """Emit a structured warning log whenever a legacy story25 compat route is hit."""
+    principal = getattr(ctx, "principal", None)
+    log(
+        "warn",
+        "compat.story25.hit",
+        opId=op_id,
+        mcpTool=mcp_tool,
+        path=path,
+        method=getattr(ctx, "method", None),
+        actorId=getattr(principal, "user_id", None) if principal is not None else None,
+        authSource=getattr(ctx, "auth_source", None),
+    )
 
 
 def _is_uuid4(value: str) -> bool:
@@ -107,6 +137,7 @@ def register_compat_routes(
         tags=("compat",),
     )
     async def get_workbench(ctx: RequestContext) -> WorkbenchCompatResponse:
+        _record_compat_hit("compat_get_workbench", "get_workbench", "/api/v1/compat/workbench", ctx)
         return WorkbenchCompatResponse(
             contractVersion="1.7.31",
             # The compat layer is only registered when both services are live and
@@ -141,6 +172,7 @@ def register_compat_routes(
         tags=("compat",),
     )
     async def prepare_own_scene(ctx: RequestContext, body: PrepareOwnSceneCompatRequest) -> PrepareOwnSceneCompatResponse:
+        _record_compat_hit("compat_prepare_own_scene", "prepare_own_scene", "/api/v1/compat/self/prepare-scene", ctx)
         assert ctx.principal is not None
         scene_service.authorize_scene(ctx.principal, body.sceneId)
         version = await _resolve_version(scene_service, body.sceneId, body.versionId)
@@ -164,6 +196,7 @@ def register_compat_routes(
         tags=("compat",),
     )
     async def submit_scene(ctx: RequestContext, body: SubmitSceneCompatRequest) -> SubmitOwnSceneCompatResponse:
+        _record_compat_hit("compat_submit_scene", "submit_scene", "/api/v1/compat/scenes/submit", ctx)
         if not _is_uuid4(body.runId):
             raise ApiError(400, "INVALID_REQUEST", "runId 必须是小写 UUIDv4")
         version = await _resolve_version(scene_service, body.sceneId, body.versionId)
@@ -206,6 +239,7 @@ def register_compat_routes(
         tags=("compat",),
     )
     async def submit_own_scene(ctx: RequestContext, body: SubmitOwnSceneCompatRequest) -> SubmitOwnSceneCompatResponse:
+        _record_compat_hit("compat_submit_own_scene", "submit_own_scene", "/api/v1/compat/self/scenes/submit", ctx)
         assert ctx.principal is not None
         scene_service.authorize_scene(ctx.principal, body.sceneId)
         if not _is_uuid4(body.runId):
@@ -248,6 +282,7 @@ def register_compat_routes(
         tags=("compat",),
     )
     async def wait_run(ctx: RequestContext, body: WaitRunCompatRequest) -> WaitRunCompatResponse:
+        _record_compat_hit("compat_wait_run", "wait_run", "/api/v1/compat/runs/wait", ctx)
         if not _is_uuid4(body.runId):
             raise ApiError(400, "INVALID_REQUEST", "runId 必须是小写 UUIDv4")
         run_id = body.runId
@@ -280,6 +315,7 @@ def register_compat_routes(
         tags=("compat",),
     )
     async def get_run_outputs(ctx: RequestContext, body: GetRunOutputsCompatRequest) -> GetRunOutputsCompatResponse:
+        _record_compat_hit("compat_get_run_outputs", "get_run_outputs", "/api/v1/compat/runs/outputs", ctx)
         detail = await run_service.get_run(body.runId)
         outputs = []
         for entry in detail.outputs:
@@ -310,6 +346,7 @@ def register_compat_routes(
         tags=("compat",),
     )
     async def get_step_result(ctx: RequestContext, body: GetStepResultCompatRequest) -> GetStepResultCompatResponse:
+        _record_compat_hit("compat_get_step_result", "get_step_result", "/api/v1/compat/runs/step-result", ctx)
         detail = await run_service.get_run(body.runId)
         step = None
         for candidate in detail.steps:
@@ -340,6 +377,7 @@ def register_compat_routes(
         tags=("compat",),
     )
     async def land_run_media(ctx: RequestContext, body: LandRunMediaCompatRequest) -> LandRunMediaCompatResponse:
+        _record_compat_hit("compat_land_run_media", "land_run_media", "/api/v1/compat/runs/media-landing", ctx)
         if system_settings_service is None:
             raise ApiError(503, "LOCAL_EXPORT_DISABLED", "未配置 local-export 服务")
         export_cfg = await system_settings_service.get_local_export()

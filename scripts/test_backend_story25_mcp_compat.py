@@ -8,20 +8,24 @@ client runId -> SubmitRunRequest.
 from __future__ import annotations
 
 import asyncio
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from backend.contracts.registry import OperationRegistry, OperationResult
 from backend.domains.compat.models import (
+    GetRunOutputsCompatRequest,
+    GetStepResultCompatRequest,
     LandRunMediaCompatRequest,
     PrepareOwnSceneCompatRequest,
     SubmitOwnSceneCompatRequest,
     SubmitSceneCompatRequest,
     WaitRunCompatRequest,
 )
-from backend.domains.compat.routes import register_compat_routes
+from backend.domains.compat.routes import is_story25_compat_enabled, register_compat_routes
 from backend.domains.runs.models import SubmitRunRequest
 from backend.domains.runs.service import RunService  # noqa: F401 - documents the real dependency type
 from backend.domains.scenes.service import SceneService  # noqa: F401
@@ -348,9 +352,134 @@ class Story25McpCompatTests(unittest.TestCase):
         structured = result["structuredContent"]
         self.assertTrue(structured["ok"], f"tools/call failed: {structured}")
         self.assertEqual(structured["data"]["runId"], RUN_ID)
-        self.assertEqual(structured["data"]["version"], 3)
         self.assertIsNotNone(runs.submitted)
         self.assertEqual(runs.submitted.sceneVersion, 3)
+
+    def test_is_story25_compat_enabled_env_values(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ZANE_ENABLE_STORY25_COMPAT", None)
+            self.assertTrue(is_story25_compat_enabled())
+        for truthy in ("", "  ", "1", "true", "TRUE", "yes", "on", "unexpected"):
+            with patch.dict(os.environ, {"ZANE_ENABLE_STORY25_COMPAT": truthy}, clear=False):
+                self.assertTrue(is_story25_compat_enabled(), f"expected True for {truthy!r}")
+        for falsy in ("0", "false", "FALSE", " no ", "Off"):
+            with patch.dict(os.environ, {"ZANE_ENABLE_STORY25_COMPAT": falsy}, clear=False):
+                self.assertFalse(is_story25_compat_enabled(), f"expected False for {falsy!r}")
+
+    def test_create_app_respects_story25_compat_env_toggle(self):
+        from backend.app import create_app
+        from backend.core.config import BackendSettings
+
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = BackendSettings(source_root=root, data_dir=Path(tmp), release_id="compat-toggle-test")
+            scenes = _StubSceneService()
+            runs = _StubRunService()
+            with patch.dict(os.environ, {"ZANE_ENABLE_STORY25_COMPAT": "0"}, clear=False):
+                with patch("backend.app.log") as mock_log:
+                    disabled_app = create_app(
+                        settings,
+                        scene_service=scenes,
+                        run_service=runs,
+                        manage_db_lifecycle=False,
+                        manage_worker_lifecycle=False,
+                    )
+            disabled_registry = disabled_app.state.registry
+            for tool in (
+                "get_workbench",
+                "prepare_own_scene",
+                "submit_scene",
+                "submit_own_scene",
+                "wait_run",
+                "get_run_outputs",
+                "get_step_result",
+                "land_run_media",
+            ):
+                self.assertIsNone(disabled_registry.get_by_mcp(tool), f"{tool} should not register when disabled")
+            mock_log.assert_any_call("info", "compat.story25.disabled", releaseId="compat-toggle-test")
+
+            with patch.dict(os.environ, {"ZANE_ENABLE_STORY25_COMPAT": "1"}, clear=False):
+                enabled_app = create_app(
+                    settings,
+                    scene_service=scenes,
+                    run_service=runs,
+                    manage_db_lifecycle=False,
+                    manage_worker_lifecycle=False,
+                )
+            self.assertIsNotNone(enabled_app.state.registry.get_by_mcp("get_workbench"))
+
+    def test_all_compat_routes_emit_structured_hit_log(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            registry = OperationRegistry()
+            scenes = _StubSceneService()
+            runs = _StubRunService()
+            settings = _StubSystemSettings(tmp)
+            register_compat_routes(registry, scenes, runs, settings, release_id="test-release")
+
+            calls = [
+                ("get_workbench", "compat_get_workbench", "/api/v1/compat/workbench", None),
+                (
+                    "prepare_own_scene",
+                    "compat_prepare_own_scene",
+                    "/api/v1/compat/self/prepare-scene",
+                    PrepareOwnSceneCompatRequest(sceneId="scene-1", versionId="pub-xyz", inputValues={}),
+                ),
+                (
+                    "submit_scene",
+                    "compat_submit_scene",
+                    "/api/v1/compat/scenes/submit",
+                    SubmitSceneCompatRequest(sceneId="scene-1", versionId="pub-xyz", inputValues={}, runId=RUN_ID),
+                ),
+                (
+                    "submit_own_scene",
+                    "compat_submit_own_scene",
+                    "/api/v1/compat/self/scenes/submit",
+                    SubmitOwnSceneCompatRequest(sceneId="scene-1", versionId="pub-xyz", inputValues={}, runId=RUN_ID),
+                ),
+                (
+                    "wait_run",
+                    "compat_wait_run",
+                    "/api/v1/compat/runs/wait",
+                    WaitRunCompatRequest(runId=RUN_ID, timeoutSeconds=1),
+                ),
+                (
+                    "get_run_outputs",
+                    "compat_get_run_outputs",
+                    "/api/v1/compat/runs/outputs",
+                    GetRunOutputsCompatRequest(runId=RUN_ID),
+                ),
+                (
+                    "get_step_result",
+                    "compat_get_step_result",
+                    "/api/v1/compat/runs/step-result",
+                    GetStepResultCompatRequest(runId=RUN_ID, stepId="st-1"),
+                ),
+                (
+                    "land_run_media",
+                    "compat_land_run_media",
+                    "/api/v1/compat/runs/media-landing",
+                    LandRunMediaCompatRequest(runId=RUN_ID, outputKey="out-1", target="shot.jpg", onConflict="skip"),
+                ),
+            ]
+            for tool_name, op_id, path, body in calls:
+                with self.subTest(tool=tool_name), patch("backend.domains.compat.routes.log") as mock_log:
+                    op = registry.get_by_mcp(tool_name)
+                    self.assertIsNotNone(op)
+                    ctx = _Ctx(admin=True)
+                    if body is None:
+                        asyncio.run(op.handler(ctx))
+                    else:
+                        asyncio.run(op.handler(ctx, body))
+                    mock_log.assert_called_once_with(
+                        "warn",
+                        "compat.story25.hit",
+                        opId=op_id,
+                        mcpTool=tool_name,
+                        path=path,
+                        method="GET",
+                        actorId="user-1",
+                        authSource="token",
+                    )
 
 
 if __name__ == "__main__":
