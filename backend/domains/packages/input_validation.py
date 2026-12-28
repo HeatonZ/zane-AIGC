@@ -9,6 +9,8 @@ Legacy input conversions are opt-in extension declarations, not widget policy:
 a package's input compatibility policy may map its default action and aliases,
 and allow top-level numeric text, JSON text (validated but preserved), or
 unique exact ratio tokens for named fields. Empty policy means no conversions.
+The drama_studio policy additionally preserves the JS-compatible optional
+auto_j_cut_sec forms and the null/empty FFmpeg default for export_backend.
 Internal ledger callers retain their existing admission contract scope.
 """
 from __future__ import annotations
@@ -28,6 +30,8 @@ PACKAGE_OUTPUT_INVALID = "PACKAGE_OUTPUT_INVALID"
 _STRING_TYPES = frozenset({"text", "textarea", "select", "string"})
 _MEDIA_LIST_TYPES = frozenset({"image_list", "audio_list", "video_list"})
 _NUMERIC_TEXT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$")
+_JS_NUMERIC_TEXT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$", re.ASCII)
+_JS_RADIX_TEXT_RE = re.compile(r"^0(?:[xX][0-9a-fA-F]+|[bB][01]+|[oO][0-7]+)$")
 _INTEGER_TEXT_RE = re.compile(r"^[+-]?\d+$")
 _RATIO_TOKEN_RE = re.compile(r"^\d+:\d+$")
 
@@ -225,11 +229,35 @@ def _check_value(path: str, field: Mapping[str, Any], value: Any, issues: list[I
         _check_object(path, field, value, issues)
 
 
-def _coerce_input(key: str, field: Mapping[str, Any], value: Any, policy: InputCompatibilityPolicy) -> tuple[Any, Any]:
+def _auto_j_cut_number(value: str | None) -> float:
+    if value is None:
+        return 0.2
+    raw = value.strip().strip("\ufeff").strip()
+    if not raw:
+        return 0.0
+    try:
+        if _JS_RADIX_TEXT_RE.fullmatch(raw):
+            number = float(int(raw, 0))
+        elif _JS_NUMERIC_TEXT_RE.fullmatch(raw):
+            number = float(raw)
+        else:
+            return 0.2
+    except (ValueError, OverflowError):
+        return 0.2
+    return max(0.0, min(2.0, number)) if math.isfinite(number) else 0.2
+
+
+def _coerce_input(
+    key: str, field: Mapping[str, Any], value: Any, policy: InputCompatibilityPolicy, *, required: bool = False,
+) -> tuple[Any, Any]:
     """Return (payload value, validation value); invoked only for top-level inputs."""
+    kind = _field_kind(field)
+    if not required and key in policy.auto_j_cut_fields and kind == "number" and (value is None or isinstance(value, str)):
+        return value, _auto_j_cut_number(value)
+    if not required and key in policy.empty_select_defaults and field.get("type") == "select" and (value is None or value == ""):
+        return value, policy.empty_select_defaults[key]
     if not isinstance(value, str):
         return value, value
-    kind = _field_kind(field)
     if key in policy.numeric_text_fields and kind in ("number", "integer"):
         pattern = _INTEGER_TEXT_RE if kind == "integer" else _NUMERIC_TEXT_RE
         if pattern.fullmatch(value):
@@ -343,7 +371,7 @@ def validate_package_inputs(
                 actual = "missing" if not present else _actual_type(values[key])
                 issues.append(_issue(path, _describe(field, _field_kind(field)), actual, "required"))
             continue
-        payload, checked = _coerce_input(key, field, values[key], policy)
+        payload, checked = _coerce_input(key, field, values[key], policy, required=required)
         _check_value(path, field, checked, issues)
         _check_json(path, checked, issues)
         normalised[key] = payload

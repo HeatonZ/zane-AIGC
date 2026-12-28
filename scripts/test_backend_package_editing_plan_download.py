@@ -109,6 +109,25 @@ class EditingPlanDownloadTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(original.raw_body, self.video)
         self.assertEqual(original.media_type, "video/mp4")
 
+    async def test_edit_result_download_is_json_and_owner_scoped_without_opening_job_files(self) -> None:
+        receipt = b'{"exportBackend":"concat","outputSha256":"sample"}'
+        (self.export_dir / "edit_result.json").write_bytes(receipt)
+        response = await self.client.get(self.url, params={"file": "edit_result.json"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.content, receipt)
+        self.assertEqual(response.headers["content-type"], "application/json")
+        head = await self.client.head(self.url, params={"file": "edit_result.json"})
+        self.assertEqual(head.status_code, 200)
+        self.assertEqual(head.content, b"")
+        self.assertEqual(head.headers["content-length"], str(len(receipt)))
+        other = Principal("other-owner", "Other", "user", True, package_ids=("drama_studio",))
+        with self.assertRaises(ApiError) as caught:
+            await self.runtime.read_export("drama_studio", "editing-run", other, file="edit_result.json")
+        self.assertEqual(caught.exception.status_code, 404)
+        for filename in ("../edit_result.json", ".concat-job-one/concat/episode.mp4", ".edit_result-one.tmp"):
+            denied = await self.client.get(self.url, params={"file": filename})
+            self.assertEqual(denied.status_code, 404, denied.text)
+
 
 if __name__ == "__main__":
     unittest.main()

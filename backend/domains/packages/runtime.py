@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from fractions import Fraction
 import hashlib
 import json
@@ -31,6 +32,7 @@ from backend.engine.archived_media import media_collection, media_items
 from backend.engine.providers.video_postproc import run_process
 
 from .extensions import ExtensionRegistry, get_default_extension_registry
+from . import concat_backend
 from .episode_compose import (
     EpisodeClipSpec,
     EpisodeDubSpec,
@@ -38,6 +40,7 @@ from .episode_compose import (
     EpisodeOverlaySpec,
     EpisodeSfxSpec,
     build_episode_ffmpeg_args,
+    effective_episode_audio_cuts,
     needs_nle_pipeline,
     resolve_cjk_font_path,
 )
@@ -46,6 +49,7 @@ from .segment_audio import audio_source_info, check_execution_cancel, execution_
 from .repo import PackageRepository
 from .service import PackageExecution
 from .editing_plan import (
+    canonical_json_bytes,
     editing_plan_sha256,
     validate_editing_plan,
     write_editing_plan_atomic,
@@ -392,6 +396,7 @@ class PackageRuntime:
         self._run_root = (data_dir / "runs").resolve()
         self._export_root = (data_dir / "package-exports").resolve()
         self._audio_ticket_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
+        self._concat_lock = asyncio.Lock()
 
     async def _workflow(self, entry: dict[str, str]) -> tuple[int, str, dict[str, Any]]:
         target_version_id = str(entry["versionId"]).strip()
@@ -814,7 +819,11 @@ class PackageRuntime:
         except Exception:
             return None
 
-    def _editing_plan_roots_warning(self, export_dir: Path) -> str | None:
+    def _editing_plan_roots_warning(self, export_dir: Path, allowed_root: Path | None = None) -> str | None:
+        if allowed_root is not None:
+            if not export_dir.resolve().is_relative_to(allowed_root.resolve()):
+                raise ValueError("project.dir must be inside CONCAT_MCP_ROOTS")
+            return None
         configured = os.environ.get("CONCAT_MCP_ROOTS", "").strip()
         message = (
             "Concat 直接导入前，需要将整个 run export directory 复制到 CONCAT_MCP_ROOTS "
@@ -926,6 +935,9 @@ class PackageRuntime:
         original_volume: float,
         bgm_volume: float,
         audio_limiter: bool,
+        allowed_root: Path | None = None,
+        concat_captions: bool = False,
+        media_copy: Callable[[Path, Path], Awaitable[str]] | None = None,
     ) -> dict[str, Any]:
         export_dir = target.parent
         plan_path = export_dir / _EDITING_PLAN_FILENAME
@@ -938,7 +950,7 @@ class PackageRuntime:
         bundle = uuid4().hex[:8]
         try:
             warnings: list[str] = []
-            root_warning = self._editing_plan_roots_warning(export_dir)
+            root_warning = self._editing_plan_roots_warning(export_dir, allowed_root)
             if root_warning is not None:
                 warnings.append(root_warning)
 
@@ -988,7 +1000,7 @@ class PackageRuntime:
                     media_by_source[cache_key] = media_id
                     name = self._editing_media_name("video", media_index, source, bundle)
                     staged = staging / name
-                    digest = self._copy_editing_media(source, staged)
+                    digest = await media_copy(source, staged) if media_copy is not None else self._copy_editing_media(source, staged)
                     staged_files.append((staged, name))
                     media_entries.append({
                         "id": media_id,
@@ -1036,7 +1048,7 @@ class PackageRuntime:
                     media_by_source[key] = media_id
                     name = self._editing_media_name("audio", audio_index, source, bundle)
                     staged = staging / name
-                    digest = self._copy_editing_media(source, staged)
+                    digest = await media_copy(source, staged) if media_copy is not None else self._copy_editing_media(source, staged)
                     staged_files.append((staged, name))
                     media_entries.append({
                         "id": media_id, "kind": "audio",
@@ -1060,7 +1072,7 @@ class PackageRuntime:
                 await add_audio(spec.path, spec.start_sec, spec.volume, "narration")
 
             raw_overlays = compose_plan.get("overlays") if isinstance(compose_plan.get("overlays"), list) else []
-            if raw_overlays:
+            if raw_overlays and not concat_captions:
                 warnings.append(
                     f"{len(raw_overlays)} 条 overlay 的逐条位置/字号/颜色等样式差异未在 v1 等价表达，需人工核对。"
                 )
@@ -1138,6 +1150,8 @@ class PackageRuntime:
                 }
                 if font_path:
                     style["fontPath"] = Path(font_path).resolve().as_posix()
+                if concat_captions:
+                    style.update(concat_backend.shared_caption_style(raw_overlays, canvas))
                 captions = {"burn": True, "style": style, "cues": caption_cues}
 
             plan = {
@@ -1189,10 +1203,76 @@ class PackageRuntime:
                     plan_path.unlink(missing_ok=True)
 
     async def _compose_episode(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
+        backend = plan.get("exportBackend", "ffmpeg")
+        if not isinstance(backend, str) or backend not in ("ffmpeg", "concat"):
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "exportBackend 只接受 ffmpeg 或 concat")
+        if backend == "concat":
+            return await self._compose_episode_active(plan, execution, None)
         async with execution_cancel(execution) as cancel:
             return await self._compose_episode_active(plan, execution, cancel)
 
-    async def _compose_episode_active(self, plan: dict[str, Any], execution: PackageExecution, cancel: asyncio.Event) -> dict[str, Any]:
+    async def _compose_episode_active(
+        self, plan: dict[str, Any], execution: PackageExecution, cancel: asyncio.Event | None,
+    ) -> dict[str, Any]:
+        backend = plan.get("exportBackend", "ffmpeg")
+        if not isinstance(backend, str) or backend not in ("ffmpeg", "concat"):
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "exportBackend 只接受 ffmpeg 或 concat")
+        fallback_reason: str | None = None
+        if backend == "concat":
+            timeout_reason = "concat_timeout"
+            commit = concat_backend.ExportCommit()
+
+            async def export() -> dict[str, Any]:
+                nonlocal timeout_reason
+                segments = await self._episode_segments(plan, execution)
+                feature = concat_backend.unsupported_feature(plan)
+                if feature is not None:
+                    raise concat_backend.ConcatBackendError(f"unsupported_feature:{feature}")
+                timeout_reason = "concat_busy"
+                async with self._concat_lock:
+                    timeout_reason = "concat_timeout"
+                    return await self._concat_export(plan, execution, segments, commit=commit)
+
+            try:
+                if execution.is_cancel_requested is not None and execution.is_cancel_requested():
+                    raise asyncio.CancelledError()
+                return await concat_backend.with_deadline(
+                    export(), _COMPOSE_TIMEOUT_SECONDS, execution.is_cancel_requested, commit=commit,
+                )
+            except TimeoutError:
+                fallback_reason = timeout_reason
+            except concat_backend.ConcatBackendError as error:
+                fallback_reason = error.reason
+            if execution.is_cancel_requested is not None and execution.is_cancel_requested():
+                raise asyncio.CancelledError()
+            if plan.get("exportBackendFallback") is False:
+                status = (400 if fallback_reason.startswith("unsupported_feature:") else
+                          504 if fallback_reason == "concat_timeout" else
+                          503 if fallback_reason in ("concat_unavailable", "concat_busy") else 502)
+                raise ApiError(status, "PACKAGE_COMPOSITION_FAILED", f"Concat 导出失败：{fallback_reason}")
+
+        if cancel is None:
+            async with execution_cancel(execution) as fallback_cancel:
+                return await self._compose_episode_ffmpeg_result(plan, execution, fallback_cancel, fallback_reason)
+        return await self._compose_episode_ffmpeg_result(plan, execution, cancel, fallback_reason)
+
+    async def _compose_episode_ffmpeg_result(
+        self, plan: dict[str, Any], execution: PackageExecution, cancel: asyncio.Event, fallback_reason: str | None,
+    ) -> dict[str, Any]:
+        result = await self._compose_episode_ffmpeg(plan, execution, cancel)
+        target = self._export_path(execution.package_run_id, _EPISODE_FILENAME)
+        editing_receipt = result.get("editingPlan") or {}
+        try:
+            edit_result = concat_backend.write_edit_result(
+                target, result["url"], backend="ffmpeg", plan_schema=editing_receipt.get("schema"),
+                plan_sha256=editing_receipt.get("sha256"), probe=(result.get("qc") or {}).get("probe") or {},
+            )
+        except (OSError, ValueError) as error:
+            raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "无法写入成片编辑回执") from error
+        return {**result, "exportBackend": "ffmpeg", "editResult": edit_result,
+                **({"fallbackReason": fallback_reason} if fallback_reason is not None else {})}
+
+    async def _episode_segments(self, plan: dict[str, Any], execution: PackageExecution) -> list[dict[str, Any]]:
         parent = await self._packages.get_package_run(execution.package_run_id)
         if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
@@ -1201,63 +1281,147 @@ class PackageRuntime:
         segments = plan.get("segments")
         if not isinstance(segments, list) or not 1 <= len(segments) <= _COMPOSE_SEGMENT_LIMIT:
             raise ApiError(400, "INVALID_EXPORT_PLAN", f"需要 1 至 {_COMPOSE_SEGMENT_LIMIT} 个已完成分段")
+        return segments
+
+    async def _resolve_episode_clips(
+        self, segments: list[dict[str, Any]], execution: PackageExecution, work_dir: Path,
+    ) -> list[tuple[Path, dict[str, Any]]]:
+        clip_entries: list[tuple[Path, dict[str, Any]]] = []
+        for seg_idx, segment in enumerate(segments):
+            run_id = segment.get("runId") if isinstance(segment, dict) else None
+            if not isinstance(run_id, str) or not run_id:
+                raise ApiError(400, "INVALID_EXPORT_PLAN", "分段缺少运行 ID")
+            try:
+                run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
+            except ApiError as error:
+                if error.status_code == 404:
+                    raise ApiError(404, "OBJECT_NOT_FOUND", "分段运行不存在") from error
+                raise
+            pkg_run = await self._packages.get_package_run(run.packageRunId) if run.packageRunId else None
+            if (run.status != "completed" or run.ownerUserId != execution.owner_user_id or pkg_run is None
+                    or pkg_run.package_id != execution.package_id or pkg_run.owner_user_id != execution.owner_user_id):
+                raise ApiError(404, "OBJECT_NOT_FOUND", "分段运行不存在")
+            approved: list[Path] = []
+            for output in self._outputs(run):
+                if output["type"] != "video_list":
+                    continue
+                for url in output["value"]:
+                    path = self._archive_file(url, run.runId, "video")
+                    if path is not None and path.suffix.lower() == ".mp4":
+                        approved.append(path)
+            listed = segment.get("files")
+            chosen: list[Path] = []
+            if isinstance(listed, list) and listed:
+                for file_idx, url in enumerate(listed):
+                    asset_match = _ASSET_MEDIA_URL.fullmatch(url) if isinstance(url, str) else None
+                    if asset_match is not None:
+                        asset_path = await self._materialize_story_media(
+                            {"assetId": asset_match.group(1), "assetVersion": int(asset_match.group(2))},
+                            "video", execution, work_dir, f"seg-asset-{seg_idx}-{file_idx}",
+                        )
+                        if asset_path not in chosen:
+                            chosen.append(asset_path)
+                        continue
+                    path = self._archive_file(url, run.runId, "video") if isinstance(url, str) else None
+                    if path is None or path not in approved:
+                        raise ApiError(404, "OBJECT_NOT_FOUND", "分段视频不是已归档产物")
+                    if path not in chosen:
+                        chosen.append(path)
+            else:
+                chosen = list(dict.fromkeys(approved))
+            if not chosen:
+                raise ApiError(404, "OBJECT_NOT_FOUND", "分段没有已归档的 MP4 视频")
+            for path in chosen:
+                clip_entries.append((path, segment))
+        return clip_entries
+
+    async def _concat_export(
+        self, plan: dict[str, Any], execution: PackageExecution, segments: list[dict[str, Any]],
+        *, commit: concat_backend.ExportCommit | None = None,
+    ) -> dict[str, Any]:
+        target = self._export_path(execution.package_run_id, _EPISODE_FILENAME)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
+        clip_entries: list[tuple[Path, dict[str, Any]]] = []
+
+        async def prepare_plan(
+            project_target: Path, root: Path, entries: list[tuple[Path, dict[str, Any]]] | None = None,
+        ) -> tuple[dict[str, Any], dict[str, Any]]:
+            try:
+                receipt = await self._write_editing_plan_receipt(
+                    plan, execution, entries if entries is not None else clip_entries, project_target, url,
+                    bgm_path=None, sfx_specs=[], dub_specs=[],
+                    keep_original_audio=True, original_volume=1.0, bgm_volume=0.22, audio_limiter=False,
+                    allowed_root=root, concat_captions=True, media_copy=concat_backend.copy_media,
+                )
+                return json.loads((project_target.parent / _EDITING_PLAN_FILENAME).read_bytes()), receipt
+            except ApiError as error:
+                if error.code != "INVALID_EDITING_PLAN":
+                    reason = "concat_timeout" if error.status_code == 504 else "concat_failed:editing_plan_probe_failed"
+                    raise concat_backend.ConcatBackendError(reason) from error
+                feature = "canvas_mismatch" if "match the canvas" in error.message else "editing_plan_invalid"
+                raise concat_backend.ConcatBackendError(f"unsupported_feature:{feature}") from error
+            except (OSError, ValueError) as error:
+                raise concat_backend.ConcatBackendError("unsupported_feature:editing_plan_invalid") from error
+
+        async def build_plan(project_target: Path, root: Path) -> dict[str, Any]:
+            nonlocal clip_entries
+            clip_entries = await self._resolve_episode_clips(segments, execution, root)
+            editing_plan, _receipt = await prepare_plan(project_target, root)
+            return editing_plan
+
+        async def prepare_publication(
+            editing_plan: dict[str, Any], root: Path,
+        ) -> tuple[list[tuple[Path, Path]], dict[str, Any]]:
+            if plan.get("emitEditingPlan") is not True:
+                return [], {}
+            try:
+                warning = self._editing_plan_roots_warning(target.parent)
+                persistent_target = root / "persistent" / _EPISODE_FILENAME
+                by_id = {media["id"]: media for media in editing_plan["media"]}
+                frozen_entries = [(Path(by_id[clip["media"]]["path"]), {
+                    "trimStart": clip.get("sourceIn", 0), "trimEnd": clip["sourceOut"],
+                }) for clip in editing_plan["clips"]]
+                persistent_plan, receipt = await prepare_plan(persistent_target, root, frozen_entries)
+                persistent_plan["project"]["dir"] = str(target.parent.resolve())
+                artifacts: list[tuple[Path, Path]] = []
+                for media in persistent_plan["media"]:
+                    staged = Path(media["path"])
+                    destination = target.parent / _EDITING_MEDIA_DIR / staged.name
+                    media["path"] = str(destination.resolve())
+                    artifacts.append((staged, destination))
+                staged_plan = persistent_target.parent / _EDITING_PLAN_FILENAME
+                staged_plan.write_bytes(canonical_json_bytes(persistent_plan))
+                artifacts.append((staged_plan, target.parent / _EDITING_PLAN_FILENAME))
+                return artifacts, {"editingPlan": {
+                    **receipt, "sha256": editing_plan_sha256(persistent_plan),
+                    "warnings": [*receipt["warnings"], *([warning] if warning is not None else [])],
+                }}
+            except ApiError as error:
+                reason = "concat_timeout" if error.status_code == 504 else "concat_failed:editing_plan_probe_failed"
+                raise concat_backend.ConcatBackendError(reason) from error
+            except (ValueError, KeyError, TypeError) as error:
+                raise concat_backend.ConcatBackendError("unsupported_feature:editing_plan_invalid") from error
+            except OSError as error:
+                raise concat_backend.ConcatBackendError("concat_failed:editing_plan_io") from error
+
+        return await concat_backend.export_episode(
+            target, url, build_plan, self._probe_media_info, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
+            is_cancel_requested=execution.is_cancel_requested, prepare_publication=prepare_publication, commit=commit,
+        )
+
+    async def _compose_episode_ffmpeg(
+        self, plan: dict[str, Any], execution: PackageExecution, cancel: asyncio.Event,
+    ) -> dict[str, Any]:
+        segments = await self._episode_segments(plan, execution)
         # Support owner-scoped video assets (e.g. stitched per-panel segment MP4s)
         target = self._export_path(execution.package_run_id, _EPISODE_FILENAME)
         target.parent.mkdir(parents=True, exist_ok=True)
         temp = target.with_name(target.name + ".part")
         work_dir = target.parent / f".nle-{uuid4().hex[:8]}"
         work_dir.mkdir(parents=True, exist_ok=True)
-        clip_entries: list[tuple[Path, dict[str, Any]]] = []
         try:
-            for seg_idx, segment in enumerate(segments):
-                run_id = segment.get("runId") if isinstance(segment, dict) else None
-                if not isinstance(run_id, str) or not run_id:
-                    raise ApiError(400, "INVALID_EXPORT_PLAN", "分段缺少运行 ID")
-                try:
-                    run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
-                except ApiError as error:
-                    if error.status_code == 404:
-                        raise ApiError(404, "OBJECT_NOT_FOUND", "分段运行不存在") from error
-                    raise
-                pkg_run = await self._packages.get_package_run(run.packageRunId) if run.packageRunId else None
-                if (run.status != "completed" or run.ownerUserId != execution.owner_user_id or pkg_run is None
-                        or pkg_run.package_id != execution.package_id or pkg_run.owner_user_id != execution.owner_user_id):
-                    raise ApiError(404, "OBJECT_NOT_FOUND", "分段运行不存在")
-                approved: list[Path] = []
-                for output in self._outputs(run):
-                    if output["type"] != "video_list":
-                        continue
-                    for url in output["value"]:
-                        path = self._archive_file(url, run.runId, "video")
-                        if path is not None and path.suffix.lower() == ".mp4":
-                            approved.append(path)
-                listed = segment.get("files")
-                chosen: list[Path] = []
-                if isinstance(listed, list) and listed:
-                    for file_idx, url in enumerate(listed):
-                        asset_match = _ASSET_MEDIA_URL.fullmatch(url) if isinstance(url, str) else None
-                        if asset_match is not None:
-                            asset_path = await self._materialize_story_media(
-                                {"assetId": asset_match.group(1), "assetVersion": int(asset_match.group(2))},
-                                "video",
-                                execution,
-                                work_dir,
-                                f"seg-asset-{seg_idx}-{file_idx}",
-                            )
-                            if asset_path not in chosen:
-                                chosen.append(asset_path)
-                            continue
-                        path = self._archive_file(url, run.runId, "video") if isinstance(url, str) else None
-                        if path is None or path not in approved:
-                            raise ApiError(404, "OBJECT_NOT_FOUND", "分段视频不是已归档产物")
-                        if path not in chosen:
-                            chosen.append(path)
-                else:
-                    chosen = list(dict.fromkeys(approved))
-                if not chosen:
-                    raise ApiError(404, "OBJECT_NOT_FOUND", "分段没有已归档的 MP4 视频")
-                for p in chosen:
-                    clip_entries.append((p, segment))
+            clip_entries = await self._resolve_episode_clips(segments, execution, work_dir)
 
             if plan.get("emitEditingPlan") is True:
                 await self._preflight_editing_plan_media(clip_entries)
@@ -1292,7 +1456,8 @@ class PackageRuntime:
                 finally:
                     temp.unlink(missing_ok=True)
                     list_path.unlink(missing_ok=True)
-                result = {"url": url, "segments": len(paths), "mode": "concat_copy"}
+                result = {"url": url, "segments": len(paths), "mode": "concat_copy", "audioLimiter": False,
+                          "effectiveJCutSec": [0] * len(paths), "effectiveLCutSec": [0] * len(paths)}
                 if plan.get("emitEditingPlan") is True:
                     result["editingPlan"] = await self._write_editing_plan_receipt(
                         plan,
@@ -1557,6 +1722,7 @@ class PackageRuntime:
             "dubCount": len(dub_specs),
             "clipAudio": clip_audio,
             "audioLimiter": audio_limiter,
+            **effective_episode_audio_cuts(clip_specs, keep_original_audio=keep_orig, original_volume=orig_vol),
             **({"editingPlan": editing_receipt} if editing_receipt is not None else {}),
             **({"qc": qc} if qc is not None else {}),
         }
@@ -2163,7 +2329,7 @@ class PackageRuntime:
             )
 
         if file is not None:
-            if file != "editing_plan_v1.json" and re.fullmatch(
+            if file not in ("editing_plan_v1.json", "edit_result.json") and re.fullmatch(
                 r"editing_media/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", file
             ) is None:
                 raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
@@ -2171,7 +2337,7 @@ class PackageRuntime:
             if not path.is_file():
                 raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
             media_type = (
-                "application/json" if file == "editing_plan_v1.json"
+                "application/json" if file in ("editing_plan_v1.json", "edit_result.json")
                 else detect_media_mime_type(None, path.name)
             )
             disposition = "inline" if media_type.startswith(("video/", "audio/")) else "attachment"

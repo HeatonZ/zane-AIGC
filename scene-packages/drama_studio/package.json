@@ -731,6 +731,13 @@
         "required": false
       },
       {
+        "key": "auto_j_cut_sec",
+        "type": "number",
+        "label": "自动 J-cut 秒数（assemble_episode 默认 0.2；仅第二业务分段起的首个 subclip，0 关闭，范围 0–2）",
+        "required": false,
+        "defaultValue": 0.2
+      },
+      {
         "key": "audio_limiter",
         "type": "boolean",
         "label": "音频防削波限幅（assemble_episode 可选；开启后限制峰值在 -1.0 dB 以下防止 0.0 dB 破音）",
@@ -742,6 +749,24 @@
         "label": "同时导出 zane.editing_plan/v1 编辑计划（assemble_episode 可选，默认关闭）",
         "required": false,
         "defaultValue": false
+      },
+      {
+        "key": "export_backend",
+        "type": "select",
+        "label": "合片导出后端（默认 ffmpeg；Concat 仅支持 v1 可表达子集）",
+        "required": false,
+        "options": [
+          "ffmpeg",
+          "concat"
+        ],
+        "defaultValue": "ffmpeg"
+      },
+      {
+        "key": "export_backend_fallback",
+        "type": "boolean",
+        "label": "Concat 不支持、不可用或失败时回退 ffmpeg（默认开启）",
+        "required": false,
+        "defaultValue": true
       },
       {
         "key": "auto_subtitles",
@@ -1124,8 +1149,11 @@
               "stateField": "stages.merged",
               "inputFields": [
                 "auto_subtitles",
+                "auto_j_cut_sec",
                 "allow_partial",
-                "emit_editing_plan"
+                "emit_editing_plan",
+                "export_backend",
+                "export_backend_fallback"
               ],
               "showInputFields": true,
               "requiresCompletedSegment": true
@@ -1710,8 +1738,11 @@
             "sfx_tracks",
             "dub_tracks",
             "generate_sfx",
+            "auto_j_cut_sec",
             "audio_limiter",
-            "emit_editing_plan"
+            "emit_editing_plan",
+            "export_backend",
+            "export_backend_fallback"
           ],
           "requiredFields": [
             "series",

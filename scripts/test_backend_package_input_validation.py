@@ -94,6 +94,46 @@ class PackageInputValidationTests(unittest.TestCase):
                 "target_seconds": {"type": "number"}}}], {"config": {"target_seconds": "4"}},
                 policy=_policy_for("drama_studio"))
 
+    def test_r3_optional_defaults_preserve_only_declared_legacy_wire_forms(self) -> None:
+        fields = [
+            {"key": "auto_j_cut_sec", "type": "number", "defaultValue": 0.2},
+            {"key": "export_backend", "type": "select", "options": ["ffmpeg", "concat"], "defaultValue": "ffmpeg"},
+        ]
+        for value in (0, 0.2, 1, 2, "0", "0.2", " 0.2 ", "bogus", "NaN", None, "", " "):
+            with self.subTest(auto_j_cut_sec=value):
+                self.assertEqual(
+                    validate_package_inputs(
+                        "drama_studio", fields, {"auto_j_cut_sec": value}, policy=_policy_for("drama_studio")
+                    ),
+                    {"auto_j_cut_sec": value},
+                )
+        for value in (None, "", "ffmpeg", "concat"):
+            with self.subTest(export_backend=value):
+                self.assertEqual(
+                    validate_package_inputs(
+                        "drama_studio", fields, {"export_backend": value}, policy=_policy_for("drama_studio")
+                    ),
+                    {"export_backend": value},
+                )
+        for key, values in (("auto_j_cut_sec", (True, [], {})),
+                            ("export_backend", (" ", "CONCAT", " bogus ", True, 1, [], {}))):
+            for value in values:
+                with self.subTest(key=key, value=value), self.assertRaises(ApiError) as caught:
+                    validate_package_inputs(
+                        "drama_studio", fields, {key: value}, policy=_policy_for("drama_studio")
+                    )
+                self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
+        with self.assertRaises(ApiError):
+            validate_package_inputs("test_pkg", fields, {"auto_j_cut_sec": "0.2"})
+        with self.assertRaises(ApiError):
+            validate_package_inputs("drama_studio", [{"key": "auto_j_cut_sec", "type": "number", "required": True}],
+                                    {"auto_j_cut_sec": "0.2"}, policy=_policy_for("drama_studio"))
+        with self.assertRaises(ApiError):
+            validate_package_inputs("drama_studio", [{"key": "config", "type": "object", "properties": {
+                "auto_j_cut_sec": {"type": "number"}}}], {"config": {"auto_j_cut_sec": "0.2"}})
+        with self.assertRaises(ApiError):
+            validate_package_result({"auto_j_cut_sec": "0.2"}, [{"key": "auto_j_cut_sec", "type": "number"}])
+
     def test_optional_explicit_null_and_blank_are_not_missing(self) -> None:
         for kind in ["number", "integer", "boolean", "object", "array", "json", "select", "image_list"]:
             fields = [{"key": "value", "type": kind, "options": ["ok"]}]
@@ -862,6 +902,69 @@ class HttpStartRouteContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mcp_payload["error"]["details"], http_payload["details"])
         self.assertEqual(mcp_payload["error"]["details"]["fieldPath"], "inputs.auto_subtitles")
         self.assertEqual(mcp_payload["error"]["details"]["actualType"], "string")
+
+    async def test_r3_legacy_optional_forms_reach_worker_unchanged_on_user_admin_and_mcp(self) -> None:
+        cases = [
+            ({"auto_j_cut_sec": "0.2", "export_backend": None}, "0.2", None),
+            ({"auto_j_cut_sec": "", "export_backend": ""}, "", ""),
+            ({"auto_j_cut_sec": None, "export_backend": "concat", "export_backend_fallback": False,
+              "audio_limiter": False}, None, "concat"),
+        ]
+        for role in ("user", "admin"):
+            url = "/api/v1/code-packages/drama_studio/runs" if role == "admin" else "/api/v1/self/packages/drama_studio/runs"
+            self.principal = Principal("u-1", "Test", role, True, package_ids=("drama_studio",))
+            for index, (legacy, expected_auto, expected_backend) in enumerate(cases):
+                with self.subTest(entry="http", role=role, index=index):
+                    response = await self.client.post(url, json={
+                        "packageRunId": f"r3-{role}-{index}", "action": "assemble_episode",
+                        "inputs": {"series": "S", "episode_no": "1", **legacy},
+                    })
+                    self.assertEqual(response.status_code, 200, response.text)
+                    sent = self.worker.calls[-1]["params"]["inputs"]
+                    self.assertEqual(sent["auto_j_cut_sec"], expected_auto)
+                    self.assertEqual(sent["export_backend"], expected_backend)
+        self.principal = Principal("u-1", "Test", "user", True, package_ids=("drama_studio",))
+        for entry, url in (("package", "/mcp/packages/drama_studio"), ("root", "/mcp")):
+            for index, (legacy, expected_auto, expected_backend) in enumerate(cases):
+                with self.subTest(entry=f"mcp-{entry}", index=index):
+                    before = len(self.worker.calls)
+                    rpc = await self.client.post(url, json={
+                        "jsonrpc": "2.0", "id": f"r3-mcp-{entry}-{index}", "method": "tools/call",
+                        "params": {"name": "assemble_episode", "arguments": {
+                            "series": "S", "episode_no": "1", **legacy, "clientRequestId": f"r3-mcp-{entry}-{index}",
+                        }},
+                    })
+                    self.assertFalse(rpc.json()["result"]["isError"], rpc.text)
+                    self.assertEqual(len(self.worker.calls), before + 1)
+                    sent = self.worker.calls[-1]["params"]["inputs"]
+                    self.assertEqual(sent["auto_j_cut_sec"], expected_auto)
+                    self.assertEqual(sent["export_backend"], expected_backend)
+        before_runs = len(self.pkg_repo._runs)
+        before_calls = len(self.worker.calls)
+        for role in ("user", "admin"):
+            with self.subTest(entry="invalid-http", role=role):
+                self.principal = Principal("u-1", "Test", role, True, package_ids=("drama_studio",))
+                url = "/api/v1/code-packages/drama_studio/runs" if role == "admin" else "/api/v1/self/packages/drama_studio/runs"
+                rejected = await self.client.post(url, json={
+                    "packageRunId": f"r3-invalid-space-{role}", "action": "assemble_episode",
+                    "inputs": {"series": "S", "episode_no": "1", "export_backend": " "},
+                })
+                self.assertEqual(rejected.status_code, 400)
+                self.assertEqual(rejected.json()["code"], "PACKAGE_INPUT_INVALID")
+                self.assertEqual(len(self.pkg_repo._runs), before_runs)
+                self.assertEqual(len(self.worker.calls), before_calls)
+        self.principal = Principal("u-1", "Test", "user", True, package_ids=("drama_studio",))
+        for entry, url in (("package", "/mcp/packages/drama_studio"), ("root", "/mcp")):
+            rpc = await self.client.post(url, json={
+                "jsonrpc": "2.0", "id": f"r3-invalid-mcp-{entry}", "method": "tools/call",
+                "params": {"name": "assemble_episode", "arguments": {
+                    "series": "S", "episode_no": "1", "export_backend": " ", "clientRequestId": f"r3-invalid-mcp-{entry}",
+                }},
+            })
+            self.assertTrue(rpc.json()["result"]["isError"], rpc.text)
+            self.assertEqual(rpc.json()["result"]["structuredContent"]["error"]["code"], "PACKAGE_INPUT_INVALID")
+            self.assertEqual(len(self.pkg_repo._runs), before_runs)
+            self.assertEqual(len(self.worker.calls), before_calls)
 
 
 if __name__ == "__main__":
