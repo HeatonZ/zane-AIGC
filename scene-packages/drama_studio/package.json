@@ -694,6 +694,12 @@
         "required": false
       },
       {
+        "key": "editing_plan",
+        "type": "json",
+        "label": "导入 zane.editing_plan/v1 编辑计划（assemble_episode 可选）：导入 emit_editing_plan 导出的 zane.editing_plan/v1，仅支持同一集已登记分段，clips 按 media 路径映射回本集 segment；audio/title 非空暂不支持",
+        "required": false
+      },
+      {
         "key": "overlays",
         "type": "json",
         "label": "后期叠加层（可选，assemble_episode 使用；格式 [{type: text|number|stamp, text, start_sec, end_sec, position, font_size, color}]，用于精准中文/金额/红章叠加）",
@@ -1108,6 +1114,7 @@
                 "auto_subtitles",
                 "auto_j_cut_sec",
                 "allow_partial",
+                "editing_plan",
                 "emit_editing_plan",
                 "export_backend",
                 "export_backend_fallback"
@@ -1602,6 +1609,7 @@
             "allow_partial",
             "require_reviewed",
             "clips",
+            "editing_plan",
             "overlays",
             "auto_subtitles",
             "subtitle_style",
