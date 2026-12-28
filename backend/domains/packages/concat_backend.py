@@ -477,7 +477,7 @@ async def copy_media(source: Path, destination: Path) -> str:
 def _receipt_document(
     target: Path, output: Path, *, backend: str, plan_schema: str | None, plan_sha256: str | None,
     output_sha256: str, probe: dict[str, Any], timeline: dict[str, Any] | None,
-    concat_version: str | None = None,
+    concat_version: str | None = None, qc: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "planSchema": plan_schema, "planSha256": plan_sha256, "output": str(target.resolve()),
@@ -485,6 +485,7 @@ def _receipt_document(
         "concatVersion": concat_version, "concatBuildCommit": BUILD_COMMIT if backend == "concat" else None,
         "concatBuildCommitSource": BUILD_COMMIT_SOURCE if backend == "concat" else None,
         "ffprobe": probe, "timelineSnapshot": timeline, "exportBackend": backend,
+        **({"qc": qc} if qc is not None else {}),
     }
 
 
@@ -628,6 +629,7 @@ async def export_episode(
     *,
     timeout_seconds: float = 1200,
     is_cancel_requested: Callable[[], bool] | None = None,
+    qc_output: Callable[[Path, Path], Awaitable[dict[str, Any] | None]] | None = None,
     prepare_publication: Callable[
         [dict[str, Any], Path], Awaitable[tuple[list[tuple[Path, Path]], dict[str, Any]]]
     ] | None = None,
@@ -741,11 +743,17 @@ async def export_episode(
                 reason = "concat_timeout" if getattr(error, "status_code", None) == 504 else "concat_failed:output_probe_failed"
                 raise ConcatBackendError(reason) from error
             duration = _output_duration(probe)
+            qc: dict[str, Any] | None = None
+            if qc_output is not None:
+                try:
+                    qc = await qc_output(output, project_dir)
+                except Exception:
+                    qc = None
             digest = await copy_media(output, temporary)
             shutil.copystat(output, temporary)
             document = _receipt_document(
                 target, temporary, backend="concat", plan_schema=plan["schema"], plan_sha256=editing_plan_sha256(plan),
-                output_sha256=digest, probe=probe, timeline=snapshot, concat_version=version,
+                output_sha256=digest, probe=probe, timeline=snapshot, concat_version=version, qc=qc,
             )
             receipt_temp, receipt_digest = _stage_receipt(target, document)
             if is_cancel_requested is not None and is_cancel_requested():
@@ -762,6 +770,7 @@ async def export_episode(
                 "audioLimiter": False, "exportBackend": "concat",
                 "effectiveJCutSec": [0] * len(plan["clips"]), "effectiveLCutSec": [0] * len(plan["clips"]),
                 "editResult": {"url": f"{base_url}?file=edit_result.json", "sha256": receipt_digest},
+                **({"qc": qc} if qc is not None else {}),
                 **result_fields,
             }
             publication.commit()

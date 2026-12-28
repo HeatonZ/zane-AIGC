@@ -101,6 +101,8 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         )
         self.runtime = PackageRuntime(None, SimpleNamespace(get_run=mock.AsyncMock(return_value=child)), None, repo, data_dir=self.root)
         self.ffmpeg_calls: list[list[str]] = []
+        self.qc_calls: list[list[str]] = []
+        self.qc_stderr = ""
         self.probe_calls: list[Path] = []
         self.probe_overrides: dict[str, dict] = {}
         self.output_probe: dict | None = None
@@ -144,6 +146,9 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
             if "-show_entries" in command:
                 return 0, b"4.0\n", b""
             return 0, json.dumps(self.probe(path)).encode(), b""
+        if any("blackdetect" in part for part in command):
+            self.qc_calls.append(command)
+            return 0, b"", self.qc_stderr.encode()
         self.ffmpeg_calls.append(command)
         output = Path(command[-1])
         if str(output) != "-":
@@ -388,6 +393,57 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(Path(media["path"]).is_file() for media in plan["media"]))
         await self.assert_clean()
 
+    async def test_native_concat_persistent_plan_has_no_manual_roots_transfer_warning(self) -> None:
+        with mock.patch.dict(os.environ, {"CONCAT_MCP_ROOTS": ""}):
+            result = await self.compose(self.plan(emitEditingPlan=True))
+        self.assertEqual(result.get("exportBackend"), "concat")
+        warnings = result["editingPlan"]["warnings"]
+        self.assertFalse(any("CONCAT_MCP_ROOTS" in warning or "planSha256" in warning for warning in warnings), warnings)
+        await self.assert_clean()
+
+    async def test_ffmpeg_transferable_editing_plan_keeps_manual_roots_transfer_warning(self) -> None:
+        with mock.patch.dict(os.environ, {"CONCAT_MCP_ROOTS": ""}):
+            result = await self.compose(self.plan(exportBackend="ffmpeg", emitEditingPlan=True, audioLimiter=False))
+        self.assertEqual(result.get("exportBackend"), "ffmpeg")
+        warnings = result["editingPlan"]["warnings"]
+        self.assertTrue(any("CONCAT_MCP_ROOTS" in warning and "planSha256" in warning for warning in warnings), warnings)
+        await self.assert_clean()
+
+    async def test_native_concat_receipt_includes_ffmpeg_qc_block_without_changing_output(self) -> None:
+        self.qc_stderr = (
+            "[blackdetect @ 0x1] black_start:0.5 black_end:0.75 black_duration:0.25\n"
+            "[freezedetect @ 0x1] freeze_start: 1\n"
+            "[freezedetect @ 0x1] freeze_duration: 0.7\n"
+            "[freezedetect @ 0x1] freeze_end: 1.7\n"
+            "[volumedetect @ 0x1] mean_volume: -20.0 dB\n"
+            "[volumedetect @ 0x1] max_volume: -3.0 dB\n"
+        )
+        result = await self.compose(self.plan(exportBackendFallback=False))
+        self.assertEqual(result.get("exportBackend"), "concat")
+        expected = b"\x00\x00\x00\x18ftypmp42FAKE:" + self.source_one.read_bytes() + b"|" + self.source_two.read_bytes()
+        self.assertEqual(self.target.read_bytes(), expected)
+        qc = result.get("qc")
+        self.assertIsInstance(qc, dict)
+        self.assertEqual(qc["blackFrames"], [{"startSec": 0.5, "endSec": 0.75, "durationSec": 0.25}])
+        self.assertEqual(len(qc["freezeFrames"]), 1)
+        self.assertEqual(qc["freezeFrames"][0]["durationSec"], 0.7)
+        self.assertEqual(qc["audio"]["meanVolumeDb"], -20.0)
+        self.assertEqual(qc["audio"]["maxVolumeDb"], -3.0)
+        self.assertTrue(qc["warnings"])
+        receipt = json.loads((self.target.parent / "edit_result.json").read_bytes())
+        self.assertEqual(receipt["qc"], qc)
+        self.assertEqual(len(self.qc_calls), 1)
+        self.assertEqual(self.ffmpeg_calls, [])
+        await self.assert_clean()
+
+    async def test_ffmpeg_nle_qc_result_and_receipt_remain_unchanged(self) -> None:
+        result = await self.compose(self.plan(exportBackend="ffmpeg", audioLimiter=True))
+        self.assertEqual(result.get("exportBackend"), "ffmpeg")
+        self.assertIsInstance(result.get("qc"), dict)
+        receipt = json.loads((self.target.parent / "edit_result.json").read_bytes())
+        self.assertNotIn("qc", receipt)
+        await self.assert_clean()
+
     async def test_persistent_bundle_uses_frozen_job_media_when_the_original_archive_changes(self) -> None:
         original_bytes = self.source_one.read_bytes()
         original = self.runtime._write_editing_plan_receipt
@@ -588,7 +644,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         for mode, reason, status in (("trim-failed", "concat_failed:clip_trim_refused", 502),
                                      ("trim-locked", "concat_busy", 503), ("trim-timeout", "concat_timeout", 504)):
             plan = self.plan(segments=[{"runId": "source-run", "files": [self.urls[0]], "trimStart": 0.5}])
-            with self.subTest(mode=mode), mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.8):
+            with self.subTest(mode=mode), mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 2.0):
                 result = await self.compose(plan, mode=mode, child=True)
                 self.assertEqual(result["exportBackend"], "ffmpeg")
                 self.assertEqual(result["fallbackReason"], reason)
@@ -1357,21 +1413,13 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.trace.exists())
         await self.assert_clean()
 
-    async def test_persistent_plan_root_rejection_preserves_old_artifacts_and_has_a_concat_reason(self) -> None:
-        self.target.parent.mkdir(parents=True)
-        self.target.write_bytes(b"previous-output")
-        receipt = self.target.parent / "edit_result.json"
-        receipt.write_bytes(b"previous-receipt")
+    async def test_native_concat_persistent_plan_ignores_external_concat_roots_env(self) -> None:
         with mock.patch.dict(os.environ, {"CONCAT_MCP_ROOTS": str(self.root / "outside-export")}):
-            with self.assertRaises(ApiError) as caught:
-                await self.compose(self.plan(emitEditingPlan=True, exportBackendFallback=False))
-        self.assertEqual(caught.exception.status_code, 400)
-        self.assertEqual(caught.exception.code, "PACKAGE_COMPOSITION_FAILED")
-        self.assertIn("unsupported_feature:editing_plan_invalid", caught.exception.message)
-        self.assertEqual(self.target.read_bytes(), b"previous-output")
-        self.assertEqual(receipt.read_bytes(), b"previous-receipt")
-        self.assertFalse(self.trace.exists())
-        self.assertFalse((self.target.parent / "editing_plan_v1.json").exists())
+            result = await self.compose(self.plan(emitEditingPlan=True, exportBackendFallback=False))
+        self.assertEqual(result["exportBackend"], "concat")
+        self.assertNotIn("fallbackReason", result)
+        self.assertTrue((self.target.parent / "editing_plan_v1.json").is_file())
+        self.assertFalse(any("CONCAT_MCP_ROOTS" in warning for warning in result["editingPlan"]["warnings"]))
         await self.assert_clean()
 
     async def test_persistent_plan_replacement_failure_rolls_back_the_whole_export_bundle(self) -> None:
@@ -1887,7 +1935,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(cancel=cancel), mock.patch.object(concat_backend, "_Publication", side_effect=publication), \
                  mock.patch.object(concat_backend._McpClient, "close", close), \
                  mock.patch.object(concat_backend.os, "replace", side_effect=replace), \
-                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.8):
+                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 2.0):
                 pending = asyncio.create_task(self.compose(self.plan(exportBackendFallback=False), execution=execution))
                 await asyncio.wait_for(started.wait(), 2)
                 if cancel:

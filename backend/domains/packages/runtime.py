@@ -1404,7 +1404,6 @@ class PackageRuntime:
             if plan.get("emitEditingPlan") is not True:
                 return [], {}
             try:
-                warning = self._editing_plan_roots_warning(target.parent)
                 persistent_target = root / "persistent" / _EPISODE_FILENAME
                 by_id = {media["id"]: media for media in editing_plan["media"]}
                 frozen_entries = [(Path(by_id[clip["media"]]["path"]), {
@@ -1423,7 +1422,7 @@ class PackageRuntime:
                 artifacts.append((staged_plan, target.parent / _EDITING_PLAN_FILENAME))
                 return artifacts, {"editingPlan": {
                     **receipt, "sha256": editing_plan_sha256(persistent_plan),
-                    "warnings": [*receipt["warnings"], *([warning] if warning is not None else [])],
+                    "warnings": receipt["warnings"],
                 }}
             except ApiError as error:
                 reason = "concat_timeout" if error.status_code == 504 else "concat_failed:editing_plan_probe_failed"
@@ -1435,7 +1434,8 @@ class PackageRuntime:
 
         return await concat_backend.export_episode(
             target, url, build_plan, self._probe_media_info, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
-            is_cancel_requested=execution.is_cancel_requested, prepare_publication=prepare_publication, commit=commit,
+            is_cancel_requested=execution.is_cancel_requested, qc_output=self._run_video_qc,
+            prepare_publication=prepare_publication, commit=commit,
         )
 
     async def _compose_episode_ffmpeg(

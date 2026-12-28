@@ -70,6 +70,18 @@ FFmpeg 的有效秒数与原 filtergraph 共用音视频裁剪边界计算；不
 
 effective 计算与渲染使用同一个 per-clip 保留原声谓词：全局 `keepOriginalAudio=false` 时，verified mixed clip 的 `keep_audio=true` 仍会保留原声并计入实际 J/L，不会返回 0；反之被静音或丢弃原声的 clip 仍为 0。
 
+## 回执 QC
+
+Concat 与 FFmpeg 精剪共用同一 `_run_video_qc`（ffprobe + blackdetect/freezedetect/volumedetect/silencedetect），对最终 Concat 产物只读执行；`result.qc` 和 `edit_result.json.qc` 使用与 FFmpeg 结果一致的字段（`passed`、`warningCount`、`warnings`、`probe`、`blackFrames`、`freezeFrames`、`silenceGaps`、`audio`）。QC 不修改成片字节，不改变发布文件 SHA。
+
+QC 与现有 FFmpeg 路径一样是 **advisory**：检测到黑帧/冻结/静音/削波等只写入 `qc.warnings`，不阻断导出；QC 执行本身失败时省略 `qc` 块（与 FFmpeg 结果相同），不得伪造通过。FFmpeg 路径的 `result.qc` 和回执结构保持不变。
+
+## 剪辑母版与发布件
+
+Concat 只产出**剪辑母版**（cut master）：它负责时间线、原生 trim、字幕和剪辑内音频，不内置 limiter，也不做响度归一。请求 `audio_limiter` 非 false 时 Concat 明确回退/报错，不能假装母版已有限幅。
+
+发布件必须由显式后续步骤另行处理：用 FFmpeg/既有发布管线做响度与 limiter 兜底，要求 true peak **≤ -1.5 dBTP**，并对最终发布文件单独计算、记录 SHA（不能拿母版 `outputSha256` 冒充发布件 SHA）。本 PR 不新增 Concat 内部自动 limiter、不在 `assemble_episode` 里隐式二次调用 FFmpeg，也不把发布件处理伪装成 Concat 成功的一部分；`publish_prep` 可作为后续可选编排，本轮不实现。
+
 ## 宿主隔离、回执与清理
 
 包 worker 的静态能力门禁不变，JS/沙箱不启动任何进程。只有宿主 `PackageRuntime.write_export → _compose_episode` 启动 `concat.exe --mcp headless`；stdio 为 newline-delimited JSON-RPC，协议 `2025-06-18`。默认命令是安装目录下的 Concat，可用 `CONCAT_MCP_COMMAND` 覆盖为路径、带引号命令或 JSON argv 数组；无 shell 执行。
@@ -80,7 +92,9 @@ Concat 不支持/失败/超时回退 FFmpeg 时，回退分支重新接入同一
 
 Concat 导出到 job 内 `episode.mp4`，ffprobe 验证可读、视频流、音轨和正时长；复制到目标临时文件、计算 SHA256，再逐文件 `os.replace` 发布同名 `episode.mp4` 和 `edit_result.json`。`editResult.sha256` 是回执文件 SHA，回执的 `outputSha256` 是视频 SHA。
 
-`edit_result.json` 包含 `planSchema`、`planSha256`、`output`、`outputMtime`、`outputSha256`、`concatVersion`、`concatBuildCommit`、`concatBuildCommitSource`、`ffprobe`、完整 `timelineSnapshot` 和 `exportBackend`。build commit `ef21b1520bb7` 来自 [Concat MCP 文档](https://github.com/jub0t/Concat/blob/ef21b1520bb7/docs/MCP.md)；MCP 只报告 0.2.14，不声称运行二进制回报了该 commit。可选持久编辑计划有自己的路径/SHA，媒体被冻结后保留同样的 sourceIn/sourceOut，不重复预裁。
+`edit_result.json` 包含 `planSchema`、`planSha256`、`output`、`outputMtime`、`outputSha256`、`concatVersion`、`concatBuildCommit`、`concatBuildCommitSource`、`ffprobe`、完整 `timelineSnapshot`、`exportBackend`，以及可用时的 advisory `qc`。build commit `ef21b1520bb7` 来自 [Concat MCP 文档](https://github.com/jub0t/Concat/blob/ef21b1520bb7/docs/MCP.md)；MCP 只报告 0.2.14，不声称运行二进制回报了该 commit。可选持久编辑计划有自己的路径/SHA，媒体被冻结后保留同样的 sourceIn/sourceOut，不重复预裁。
+
+原生 Concat 的 job/工程和媒体都已物化在本次 run 的 job root 内，持久编辑计划不再输出“需要把 run export directory 复制到 CONCAT_MCP_ROOTS 并重算 planSha256”的手工搬迁提示；该提示只在真正的可搬迁编辑包/未物化许可根场景（FFmpeg/transfer 计划）保留。
 
 成功、取消、超时或失败都等待进程树清理和 job 删除：Windows 使用 `taskkill /PID <pid> /T /F` 与 Job Object；非 Windows 使用进程组 kill。清理成功后才单向 commit；提交前失败回滚，回滚失败保留恢复备份。提交后备份 GC 失败仅告警，不把一致的新成片改成失败。逐文件原子替换不等于跨文件崩溃原子事务。
 

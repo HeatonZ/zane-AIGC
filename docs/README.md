@@ -114,6 +114,7 @@
 
 - 2026-12-28：[业务动作标签迁到 extension contribution](superpowers/plans/2026-12-28-g-action-labels.md) — 只做 G/A2：保留标题算法、旧记录与无 labels helper 兼容回退；默认/自定义标签、各 service fast path 和 MCP digest 等价验证。
 - 2026-12-28：[R3 Concat 宿主导出](superpowers/plans/2026-12-28-r3-concat-backend.md) — 同一 R3 的原生裁剪、默认 J-cut 保持、有效音频回执和 Draft PR 验收；[规格](superpowers/specs/2026-12-28-r3-concat-backend.md)。
+- 2026-12-28：[R3 Concat 后续修订](superpowers/plans/2026-12-28-r3-concat-followups.md) — 原生 Concat 持久计划提示、advisory QC 回执与“母版/发布件”边界。
 
 - 2026-12-28：[AI 文档 MCP 入口按 extension contribution 分组](superpowers/plans/2026-12-28-g-docs-contribution.md) — 只做 G/A1：逐 contribution 输出运营 MCP endpoint、工具表与入口说明，用现有元数据替代硬编码短剧标题；零贡献、同名工具、确定性与 digest 回归有测试。
 
