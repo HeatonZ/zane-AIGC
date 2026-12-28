@@ -2,10 +2,11 @@
  * 短剧工坊（drama_studio v3.0.0）入口与动作路由器。
  *
  * 100% 基于 AIGC 工作台 SDK（framework.*）运行的纯 ESM 独立代码子工程：
- * - 源头起稿：ideate_topics / create_story / adapt_source / create_episode
- * - 节奏策划与定妆：design_plan / generate_assets
- * - 分镜与分段出片：generate_storyboard / run_segment / select_take / upscale_segment
- * - 整集拼片：rebuild_episode
+ * - 建集/写稿：create_series / create_episode / update_episode（剧本由外部提供）
+ * - 定妆：generate_assets
+ * - 分镜与分段出片：generate_storyboard / run_segment / render_episode / select_take / upscale_segment
+ * - 整轨 TTS：render_voice_tracks
+ * - 整集拼片：assemble_episode（含 editing_plan 导入）
  */
 import { generateAssets } from "./lib/actions/assets.mjs";
 import { rebuildEpisode } from "./lib/actions/assemble.mjs";

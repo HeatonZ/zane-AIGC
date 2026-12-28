@@ -69,10 +69,11 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # drama_studio then retired ideate_topics/create_story/adapt_long_text/design_short_video.
     # editing_plan import adds assemble_episode.editing_plan; refresh projected_actions/combined.
     # render_episode adds one drama_studio action schema; refresh projected_actions/combined.
-    "combined": "b744e35437143ed0c9839ef9ad2f65da2c7cc915905f59afd8a21c555ba71f3a",
+    # tool-only copy rewrites drama_studio summary/description; refresh projected_resources/combined.
+    "combined": "8732317a12563c7cd4b335b543f3f7d6f1934cb1764aaaba1ec7cbaeb086938e",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
     "projected_actions": "a80d24b473bf98dedc53606526174ce46b53511610cccbcbc7d2d891a02765ff",
-    "projected_resources": "8536f6c424e25fdd8262f8cf02bea1fcf657809d2c149f3ea75f79bcc24e1210",
+    "projected_resources": "8471ef5fe5350ef828d7697117d0125722d7322137841524b9246a942ff62f6a",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
 BASELINE_HTTP_DIGESTS: dict[str, str] = {
