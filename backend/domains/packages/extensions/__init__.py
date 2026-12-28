@@ -13,6 +13,7 @@ __all__ = [
     "ExtensionRegistry",
     "discover_extensions",
     "get_default_extension_registry",
+    "get_legacy_action_labels",
 ]
 
 _DEFAULT_CONTRACT_FILENAMES = frozenset({"contract.py"})
@@ -70,3 +71,16 @@ def get_default_extension_registry() -> ExtensionRegistry:
     if _default_registry is None:
         _default_registry = discover_extensions()
     return _default_registry
+
+
+def get_legacy_action_labels() -> dict[str, str]:
+    """Preserve the pre-contribution helper/custom-registry label set.
+
+    This historical compatibility composition is intentionally separate from
+    registry discovery: newer labels only come from the injected registry.
+    Imports stay lazy to avoid the service/runtime/business-extension cycle.
+    """
+    from .drama import LEGACY_ACTION_LABELS as drama_labels
+    from .story_video import LEGACY_ACTION_LABELS as story_labels
+
+    return {**drama_labels, **story_labels}

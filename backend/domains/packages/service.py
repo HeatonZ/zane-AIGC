@@ -60,7 +60,7 @@ from .models import (
 )
 from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, StoredPackageKv, StoredPackageRun
 from .creation_fence import CreationFence
-from .extensions import ExtensionRegistry, get_default_extension_registry
+from .extensions import ExtensionRegistry, get_default_extension_registry, get_legacy_action_labels
 from .input_validation import (
     safe_package_error_details,
     resolve_action_required_keys,
@@ -232,37 +232,28 @@ def _extract_cursor_pair(cursor: str, *, expected_filter_hash: str) -> tuple[str
         raise ApiError(400, "INVALID_CURSOR", "分页游标缺少必要定位字段")
     return at, cid
 
-_ACTION_TITLE_LABELS: dict[str, str] = {
-    "create_series": "建剧",
-    "update_series": "更新全局设定",
-    "delete_series": "删除系列",
-    "ideate_topics": "爆款选题",
-    "write_story": "内置编剧",
-    "create_story": "故事创作",
-    "update_story": "更新故事",
-    "delete_story": "删除故事",
-    "adapt_source": "长文改编",
-    "adapt_long_text": "长文改编",
-    "create_episode": "建集",
-    "design_plan": "短视频策划",
-    "design_short_video": "短视频策划",
-    "generate_assets": "视觉定妆",
-    "manage_assets": "资产管理",
-    "design_visual_assets": "视觉定妆",
-    "generate_storyboard": "分镜设计",
-    "produce_frame": "静帧出图",
-    "select_frame_take": "静帧选片",
-    "generate_cover": "封面出图",
-    "select_cover_take": "封面选片",
-    "synthesize_voice": "旁白配音",
-    "generate_bgm": "配套音乐",
-    "assemble_story": "成片合成",
-    "run_segment": "分段出片",
-    "select_take": "选片",
-    "upscale_segment": "超分增强",
-    "rebuild_episode": "整集拼片",
-    "assemble_episode": "整集拼片",
-}
+
+def _merge_action_labels(registry: ExtensionRegistry) -> dict[str, str]:
+    """Keep legacy labels as the base without letting built-ins erase earlier custom labels.
+
+    Built-in contracts now declare the migrated values themselves. A custom
+    contribution that precedes them in registry order must still win, as it did
+    before those values lived in contributions; only contributions that merely
+    repeat the legacy value are treated as base fallback.
+    """
+    legacy = get_legacy_action_labels()
+    builtin_contracts = get_default_extension_registry().contracts()
+    labels = dict(legacy)
+    for contract in registry.contracts():
+        is_builtin = any(
+            contract.package_ids == builtin.package_ids and dict(contract.action_labels) == dict(builtin.action_labels)
+            for builtin in builtin_contracts
+        )
+        for action, label in contract.action_labels.items():
+            if is_builtin and action in legacy and label == legacy[action]:
+                continue
+            labels[action] = label
+    return labels
 
 
 def _derive_package_run_title(
@@ -281,7 +272,7 @@ def _derive_package_run_title(
     episode_no = str(inputs.get("episode_no") or "").strip()
     segment = str(inputs.get("segment") or "").strip()
     action = str(inputs.get("action") or "").strip()
-    labels = _ACTION_TITLE_LABELS if action_labels is None else action_labels
+    labels = get_legacy_action_labels() if action_labels is None else action_labels
     action_label = labels.get(action, action)
     if series:
         head = f"{series} 第{episode_no}集" if episode_no else series
@@ -460,7 +451,7 @@ class CodePackageService:
     ) -> None:
         self._repo = repo
         self._extensions = extensions if extensions is not None else get_default_extension_registry()
-        self._action_labels: dict[str, str] = {**_ACTION_TITLE_LABELS, **self._extensions.action_labels()}
+        self._action_labels: dict[str, str] = _merge_action_labels(self._extensions)
         self._packages_root = packages_root.resolve() if packages_root is not None else None
         self._worker = js_worker or BunJsWorkerClient()
         self._scene_runner = scene_runner

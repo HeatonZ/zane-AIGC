@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import ast
+import asyncio
+from copy import deepcopy
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
@@ -14,6 +17,51 @@ from backend.domains.packages.repo import MemoryPackageRepo, StoredPackageRun
 from backend.domains.packages.service import CodePackageService, LoadedPackageManifest, PackageExecution
 
 FORBIDDEN_TOKENS = ("story-video", "story_video", "story.mp4", "story_video_compose", "create_story_video")
+
+# Independent golden fixture from service.py at 041478f (not the moved contributions).
+LEGACY_ACTION_LABELS = {
+    "create_series": "建剧",
+    "update_series": "更新全局设定",
+    "delete_series": "删除系列",
+    "ideate_topics": "爆款选题",
+    "write_story": "内置编剧",
+    "create_story": "故事创作",
+    "update_story": "更新故事",
+    "delete_story": "删除故事",
+    "adapt_source": "长文改编",
+    "adapt_long_text": "长文改编",
+    "create_episode": "建集",
+    "design_plan": "短视频策划",
+    "design_short_video": "短视频策划",
+    "generate_assets": "视觉定妆",
+    "manage_assets": "资产管理",
+    "design_visual_assets": "视觉定妆",
+    "generate_storyboard": "分镜设计",
+    "produce_frame": "静帧出图",
+    "select_frame_take": "静帧选片",
+    "generate_cover": "封面出图",
+    "select_cover_take": "封面选片",
+    "synthesize_voice": "旁白配音",
+    "generate_bgm": "配套音乐",
+    "assemble_story": "成片合成",
+    "run_segment": "分段出片",
+    "select_take": "选片",
+    "upscale_segment": "超分增强",
+    "rebuild_episode": "整集拼片",
+    "assemble_episode": "整集拼片",
+}
+DRAMA_ACTIONS = (
+    "create_series", "update_series", "delete_series", "ideate_topics", "create_story",
+    "adapt_source", "adapt_long_text", "create_episode", "design_plan", "design_short_video",
+    "generate_assets", "manage_assets", "design_visual_assets", "generate_storyboard", "run_segment",
+    "select_take", "upscale_segment", "rebuild_episode", "assemble_episode",
+)
+STORY_ACTIONS = (
+    "create_series", "update_series", "delete_series", "ideate_topics", "write_story",
+    "create_story", "update_story", "delete_story", "adapt_source", "generate_assets", "manage_assets",
+    "produce_frame", "select_frame_take", "generate_cover", "select_cover_take",
+    "synthesize_voice", "generate_bgm", "assemble_story",
+)
 
 
 def _business_identifier_hits(path: Path) -> list[tuple[str, object]]:
@@ -47,6 +95,60 @@ class PlatformBusinessNameAstTests(unittest.TestCase):
         for fname in ("runtime.py", "service.py"):
             with self.subTest(file=fname):
                 self.assertEqual(_business_identifier_hits(root / fname), [])
+
+    def test_service_has_no_migrated_business_action_labels(self) -> None:
+        path = Path(__file__).resolve().parent.parent / "backend" / "domains" / "packages" / "service.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        # Business action keys still used by write/creation fences are explicitly out of A2 scope.
+        migrated = set(LEGACY_ACTION_LABELS.values())
+        hits: list[tuple[str, int, str]] = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in migrated:
+                hits.append(("const", node.lineno, node.value))
+            elif isinstance(node, ast.Name) and node.id in migrated:
+                hits.append(("name", node.lineno, node.id))
+            elif isinstance(node, ast.Attribute) and node.attr in migrated:
+                hits.append(("attr", node.lineno, node.attr))
+            elif isinstance(node, ast.FunctionDef) and node.name in migrated:
+                hits.append(("func", node.lineno, node.name))
+        self.assertEqual(hits, [])
+
+
+class ActionLabelOwnershipTests(unittest.TestCase):
+    def test_business_contracts_own_all_migrated_labels(self) -> None:
+        from backend.domains.packages.extensions import get_default_extension_registry
+
+        reg = get_default_extension_registry()
+        expected_drama = {action: LEGACY_ACTION_LABELS[action] for action in DRAMA_ACTIONS}
+        expected_story = {**{action: LEGACY_ACTION_LABELS[action] for action in STORY_ACTIONS},
+                          "create_story_video": "一键直出"}
+        self.assertEqual(dict(reg.for_package("drama_studio").action_labels), expected_drama)
+        self.assertEqual(dict(reg.for_package("drama_episode").action_labels), expected_drama)
+        self.assertEqual(dict(reg.for_package("story_video").action_labels), expected_story)
+        self.assertEqual(reg.action_labels(), {**LEGACY_ACTION_LABELS, "create_story_video": "一键直出"})
+
+    def test_shared_actions_keep_one_old_value_across_contracts(self) -> None:
+        from backend.domains.packages.extensions import get_default_extension_registry
+
+        reg = get_default_extension_registry()
+        drama = reg.for_package("drama_studio").action_labels
+        story = reg.for_package("story_video").action_labels
+        shared = set(drama) & set(story)
+        self.assertEqual(shared, {
+            "create_series", "update_series", "delete_series", "ideate_topics",
+            "create_story", "adapt_source", "generate_assets", "manage_assets",
+        })
+        for action in shared:
+            self.assertEqual(drama[action], story[action], action)
+
+    def test_registry_overlay_keeps_later_contract_wins(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        reg = ExtensionRegistry((
+            ExtensionContract(package_ids=("first",), action_labels={"shared": "先", "first_only": "一"}),
+            ExtensionContract(package_ids=("second",), action_labels={"shared": "后", "second_only": "二"}),
+        ))
+        self.assertEqual(reg.action_labels(), {"shared": "后", "first_only": "一", "second_only": "二"})
 
 
 def _make_manifest(package_id: str) -> LoadedPackageManifest:
@@ -469,6 +571,627 @@ class ActionLabelBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await start_title("custom_label_pkg", "prun_l3", "assemble_story"), "Title custom_label_pkg · 成片合成")
         self.assertEqual(await start_title("custom_label_pkg", "prun_l4", "run_segment"), "Title custom_label_pkg · 分段出片")
         self.assertEqual(await start_title("custom_label_pkg", "prun_l5", "unmapped_action_xyz"), "Title custom_label_pkg · unmapped_action_xyz")
+
+
+class ActionLabelHelperCompatibilityTests(unittest.TestCase):
+    def test_helper_without_labels_keeps_exact_legacy_map(self) -> None:
+        from backend.domains.packages.service import _derive_package_run_title
+
+        for action, label in LEGACY_ACTION_LABELS.items():
+            with self.subTest(action=action):
+                self.assertEqual(
+                    _derive_package_run_title(
+                        {"inputs": {"action": action}},
+                        package_id="drama_studio",
+                        fallback="短剧工坊",
+                    ),
+                    f"短剧工坊 · {label}",
+                )
+        self.assertEqual(
+            _derive_package_run_title(
+                {"inputs": {"action": "create_story_video"}}, package_id="story_video", fallback="故事视频"
+            ),
+            "故事视频 · create_story_video",
+        )
+
+    def test_helper_explicit_labels_and_empty_labels_do_not_fall_back(self) -> None:
+        from backend.domains.packages.service import _derive_package_run_title
+
+        self.assertEqual(
+            _derive_package_run_title(
+                {"inputs": {"action": "run_segment"}}, package_id="p", fallback="容器", action_labels={}
+            ),
+            "容器 · run_segment",
+        )
+        self.assertEqual(
+            _derive_package_run_title(
+                {"inputs": {"action": "run_segment"}}, package_id="p", fallback="容器", action_labels={"run_segment": "化身"}
+            ),
+            "容器 · 化身",
+        )
+
+    def test_helper_missing_or_blank_action_uses_raw_action(self) -> None:
+        from backend.domains.packages.service import _derive_package_run_title
+
+        for action in ("", " ", "unknown-action"):
+            with self.subTest(action=repr(action)):
+                snap = {
+                    "title": "p",
+                    "inputs": {"action": action, "series": " 旧剧 ", "episode_no": " 3 ", "segment": " s01 "},
+                }
+                expected = "旧剧 第3集 · s01" if not action.strip() else f"旧剧 第3集 · s01 {action.strip()}"
+                self.assertEqual(_derive_package_run_title(snap, package_id="p", fallback="容器"), expected)
+        self.assertEqual(
+            _derive_package_run_title(None, package_id="p", fallback="容器"), "容器"
+        )
+        self.assertEqual(
+            _derive_package_run_title("bad", package_id="p", fallback=""), "p"
+        )
+
+    def test_helper_keeps_explicit_title_and_200_boundary(self) -> None:
+        from backend.domains.packages.service import _derive_package_run_title
+
+        exact = "字" * 200
+        self.assertEqual(
+            _derive_package_run_title({"title": "字" * 199}, package_id="p", fallback="容器"), "字" * 199
+        )
+        self.assertEqual(
+            _derive_package_run_title({"title": exact}, package_id="p", fallback="容器"), exact
+        )
+        self.assertEqual(
+            _derive_package_run_title({"title": exact + "超"}, package_id="p", fallback="容器"), exact,
+        )
+        self.assertEqual(
+            _derive_package_run_title({"title": "p", "inputs": {"series": "旧剧", "action": "create_series"}},
+                                       package_id="p", fallback="容器"),
+            "旧剧 · 建剧",
+        )
+        two_hundred = "标" * 200
+        self.assertEqual(
+            _derive_package_run_title(
+                {"inputs": {"action": "x"}}, package_id="p", fallback="容",
+                action_labels={"x": two_hundred},
+            ),
+            ("容 · " + two_hundred)[:200],
+        )
+
+    def test_helper_explicit_title_wins_and_long_series_is_bounded(self) -> None:
+        from backend.domains.packages.service import _derive_package_run_title
+
+        self.assertEqual(
+            _derive_package_run_title(
+                {"title": " 自定义标题 ", "inputs": {"action": "run_segment"}},
+                package_id="p", fallback="容器",
+            ),
+            "自定义标题",
+        )
+        self.assertEqual(
+            _derive_package_run_title(
+                {"inputs": {"series": "剧" * 250, "episode_no": "1", "segment": "s01", "action": "run_segment"}},
+                package_id="p", fallback="容器",
+            ),
+            ("剧" * 250 + " 第1集 · s01 分段出片")[:200],
+        )
+
+    def test_title_fallback_and_labels_unknown_action(self) -> None:
+        from backend.domains.packages.service import _derive_package_run_title
+
+        self.assertEqual(
+            _derive_package_run_title(
+                {"inputs": {"action": "run_segment"}}, package_id="pkg",
+                fallback="", action_labels=LEGACY_ACTION_LABELS,
+            ),
+            "pkg",
+        )
+        self.assertEqual(
+            _derive_package_run_title(
+                {"inputs": {"action": "mystery"}}, package_id="pkg",
+                fallback="容器", action_labels=LEGACY_ACTION_LABELS,
+            ),
+            "容器 · mystery",
+        )
+        self.assertEqual(
+            _derive_package_run_title(
+                {"inputs": {"action": "run_segment"}}, package_id="pkg",
+                fallback="容器", action_labels={"run_segment": ""},
+            ),
+            "容器",
+        )
+
+
+class ActionLabelResponseHelperTests(unittest.TestCase):
+    def test_no_labels_response_and_admin_helpers_preserve_legacy_titles(self) -> None:
+        from backend.domains.packages.service import _default_admin_run_view, _to_run_response
+
+        labels = {**LEGACY_ACTION_LABELS, "create_story_video": "create_story_video"}
+        for package_id in ("drama_studio", "drama_episode", "story_video", "third_party"):
+            for action, label in labels.items():
+                with self.subTest(package_id=package_id, action=action):
+                    snap = {"inputs": {"action": action}}
+                    row = replace(_stored_run("prun_helper", package_id, snapshot=snap), status="completed")
+                    response = _to_run_response(row, billable=False, title="容器")
+                    view = _default_admin_run_view(row, fallback_title="容器")
+                    self.assertEqual(response.packageRun["title"], f"容器 · {label}")
+                    self.assertEqual(view.title, f"容器 · {label}")
+                    self.assertEqual(response.snapshot, snap)
+                    self.assertEqual(row.snapshot, snap)
+
+
+class _UnsupportedAdminWorker:
+    async def invoke(self, method, payload, *, timeout_seconds, callbacks=None):
+        if method == "present_admin_runs":
+            raise RuntimeError("projection unavailable")
+        return {"result": {"outputs": {}}}
+
+
+class _MissingAdminViewWorker:
+    async def invoke(self, method, payload, *, timeout_seconds, callbacks=None):
+        return {"supported": True, "views": [None]}
+
+
+class _NoAdminWorker:
+    async def invoke(self, method, payload, *, timeout_seconds, callbacks=None):
+        if method == "present_admin_runs":
+            return {"result": {"supported": False}}
+        return {"result": {"outputs": {}}}
+
+
+class ActionLabelServiceCompatibilityTests(unittest.IsolatedAsyncioTestCase):
+    def _service(self, extensions=None, worker=None):
+        repo = _FakeRepo()
+        svc = CodePackageService(repo, js_worker=worker or _FakeWorker(), extensions=extensions)
+
+        async def drain_tasks():
+            tasks = list(svc._active_tasks.values())
+            if svc._heartbeat_task is not None:
+                tasks.append(svc._heartbeat_task)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+
+        self.addAsyncCleanup(drain_tasks)
+        return svc, repo
+
+    async def test_default_and_custom_registry_outputs_are_equivalent(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        custom = ExtensionRegistry((
+            ExtensionContract(package_ids=("third_party",), action_labels=LEGACY_ACTION_LABELS),
+        ))
+        svc_default, _ = self._service()
+        svc_custom, _ = self._service(extensions=custom)
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        svc_default._manifests["third_party"] = _make_manifest("third_party")
+        svc_custom._manifests["third_party"] = _make_manifest("third_party")
+        for idx, action in enumerate(LEGACY_ACTION_LABELS):
+            with self.subTest(action=action):
+                expected = f"Title third_party · {LEGACY_ACTION_LABELS[action]}"
+                for svc in (svc_default, svc_custom):
+                    res = await svc.start_run(
+                        "third_party",
+                        StartPackageRunRequest(
+                            packageRunId=f"prun_eq_{idx}", inputs={"action": action}, asyncMode=False
+                        ),
+                        principal=principal, enforce_package_acl=False,
+                    )
+                    self.assertEqual(res.packageRun["title"], expected)
+
+    async def test_service_without_declared_action_labels_does_not_error(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        reg = ExtensionRegistry((ExtensionContract(package_ids=("plain_pkg",)),))
+        svc, _ = self._service(extensions=reg)
+        svc._manifests["plain_pkg"] = _make_manifest("plain_pkg")
+        svc._manifests["other_plain"] = _make_manifest("other_plain")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        for idx, (pkg_id, action, expected) in enumerate((
+            ("plain_pkg", "never_declared", "Title plain_pkg · never_declared"),
+            ("plain_pkg", "run_segment", "Title plain_pkg · 分段出片"),
+            ("other_plain", "", "Title other_plain"),
+            ("other_plain", "  ", "Title other_plain"),
+        )):
+            res = await svc.start_run(
+                pkg_id,
+                StartPackageRunRequest(
+                    packageRunId=f"prun_plain_{idx}", inputs={"action": action}, asyncMode=False
+                ),
+                principal=principal, enforce_package_acl=False,
+            )
+            self.assertEqual(res.packageRun["title"], expected)
+
+    async def test_service_custom_override_and_later_contract_order(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        reg = ExtensionRegistry((
+            ExtensionContract(package_ids=("p_one",), action_labels={"run_segment": "第一", "create_series": "第一建剧"}),
+            ExtensionContract(package_ids=("p_two",), action_labels={"run_segment": "第二"}),
+        ))
+        svc, _ = self._service(extensions=reg)
+        svc._manifests["p_two"] = _make_manifest("p_two")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        res = await svc.start_run(
+            "p_two",
+            StartPackageRunRequest(packageRunId="prun_order", inputs={"action": "run_segment"}, asyncMode=False),
+            principal=principal, enforce_package_acl=False,
+        )
+        self.assertEqual(res.packageRun["title"], "Title p_two · 第二")
+        self.assertEqual(svc._action_labels["create_series"], "第一建剧")
+
+    async def test_custom_contribution_before_builtins_keeps_legacy_key_override(self) -> None:
+        from backend.domains.packages.extensions import get_default_extension_registry
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        defaults = get_default_extension_registry()
+        custom = ExtensionContract(
+            package_ids=("custom_first",),
+            action_labels={"run_segment": "专属出片", "create_story_video": "自定义直出"},
+        )
+        reg = ExtensionRegistry((custom, *defaults.contracts()))
+        svc, repo = self._service(extensions=reg)
+        svc._manifests["custom_first"] = _make_manifest("custom_first")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+
+        legacy = _stored_run(
+            "prun_custom_first", "custom_first",
+            snapshot={"title": "custom_first", "inputs": {"action": "run_segment"}},
+        )
+        repo.runs[legacy.package_run_id] = legacy
+        got = await svc.get_run("custom_first", "prun_custom_first", principal=principal, owner_scope=None)
+        self.assertEqual(got.packageRun["title"], "custom_first · 专属出片")
+
+        started = await svc.start_run(
+            "custom_first", StartPackageRunRequest(
+                packageRunId="prun_custom_first_start", inputs={"action": "run_segment"}, asyncMode=False
+            ),
+            principal=principal, enforce_package_acl=False,
+        )
+        self.assertEqual(started.packageRun["title"], "Title custom_first · 专属出片")
+        self.assertEqual(svc._action_labels["run_segment"], "专属出片")
+        # Newer contribution-only labels still follow ordinary last-wins.
+        self.assertEqual(svc._action_labels["create_story_video"], "一键直出")
+
+    async def test_custom_contribution_after_builtins_overrides_both_key_sets(self) -> None:
+        from backend.domains.packages.extensions import get_default_extension_registry
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        defaults = get_default_extension_registry()
+        custom = ExtensionContract(
+            package_ids=("custom_last",),
+            action_labels={"run_segment": "最后出片", "create_story_video": "最后直出"},
+        )
+        reg = ExtensionRegistry((*defaults.contracts(), custom))
+        svc, _ = self._service(extensions=reg)
+        svc._manifests["custom_last"] = _make_manifest("custom_last")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        for idx, (action, expected) in enumerate((
+            ("run_segment", "Title custom_last · 最后出片"),
+            ("create_story_video", "Title custom_last · 最后直出"),
+        )):
+            res = await svc.start_run(
+                "custom_last", StartPackageRunRequest(
+                    packageRunId=f"prun_custom_last_{idx}", inputs={"action": action}, asyncMode=False
+                ),
+                principal=principal, enforce_package_acl=False,
+            )
+            self.assertEqual(res.packageRun["title"], expected)
+
+    async def test_custom_only_registry_using_default_package_id_is_still_custom(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        reg = ExtensionRegistry((
+            ExtensionContract(package_ids=("third_party",), action_labels={"run_segment": "先"}),
+            ExtensionContract(package_ids=("drama_studio",), action_labels={"run_segment": "分段出片"}),
+        ))
+        svc, repo = self._service(extensions=reg)
+        svc._manifests["drama_studio"] = _make_manifest("drama_studio")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        legacy = _stored_run(
+            "prun_custom_pkg_id", "drama_studio",
+            snapshot={"title": "drama_studio", "inputs": {"action": "run_segment"}},
+        )
+        repo.runs[legacy.package_run_id] = legacy
+        got = await svc.get_run("drama_studio", "prun_custom_pkg_id", principal=principal, owner_scope=None)
+        self.assertEqual(got.packageRun["title"], "drama_studio · 分段出片")
+        started = await svc.start_run(
+            "drama_studio", StartPackageRunRequest(
+                packageRunId="prun_custom_pkg_start", inputs={"action": "run_segment"}, asyncMode=False
+            ),
+            principal=principal, enforce_package_acl=False,
+        )
+        self.assertEqual(started.packageRun["title"], "Title drama_studio · 分段出片")
+
+    async def test_old_record_titles_do_not_regress_across_read_paths(self) -> None:
+        svc, repo = self._service()
+        svc._manifests["drama_studio"] = _make_manifest("drama_studio")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        old_snapshot = {
+            "title": "旧剧 第1集 · s01 分段出片",
+            "inputs": {"series": "旧剧", "episode_no": "1", "segment": "s01", "action": "run_segment"},
+        }
+        old_row = _stored_run("prun_old_title", "drama_studio", snapshot=deepcopy(old_snapshot))
+        object.__setattr__(old_row, "status", "completed")
+        repo.runs[old_row.package_run_id] = old_row
+        legacy = _stored_run(
+            "prun_old_legacy", "drama_studio",
+            snapshot={"title": "drama_studio", "inputs": {"action": "assemble_episode"}},
+        )
+        repo.runs[legacy.package_run_id] = legacy
+
+        got = await svc.get_run("drama_studio", "prun_old_title", principal=principal, owner_scope=None)
+        self.assertEqual(got.packageRun["title"], old_snapshot["title"])
+        self.assertEqual(got.snapshot, old_snapshot)
+        legacy_got = await svc.get_run("drama_studio", "prun_old_legacy", principal=principal, owner_scope=None)
+        self.assertEqual(legacy_got.packageRun["title"], "drama_studio · 整集拼片")
+        listed = await svc.list_runs("drama_studio", principal=principal, owner_scope="u1")
+        titles = {r.packageRunId: r.packageRun["title"] for r in listed.items}
+        self.assertEqual(titles, {"prun_old_title": old_snapshot["title"], "prun_old_legacy": "drama_studio · 整集拼片"})
+
+        admin = await svc.list_admin_runs("drama_studio")
+        admin_titles = {item.packageRunId: item.view.title for item in admin.items}
+        self.assertEqual(admin_titles, {
+            "prun_old_title": old_snapshot["title"], "prun_old_legacy": "Title drama_studio · 整集拼片",
+        })
+        detail = await svc.get_admin_run("drama_studio", "prun_old_title")
+        self.assertEqual(detail.view.title, old_snapshot["title"])
+        detail_legacy = await svc.get_admin_run("drama_studio", "prun_old_legacy")
+        self.assertEqual(detail_legacy.view.title, "Title drama_studio · 整集拼片")
+        # No read path rewrites the stored snapshot.
+        self.assertEqual(repo.runs["prun_old_title"].snapshot, old_snapshot)
+
+    async def test_start_get_list_admin_cancel_fast_paths_use_migrated_labels(self) -> None:
+        svc, repo = self._service()
+        svc._manifests["drama_studio"] = _make_manifest("drama_studio")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+
+        started = await svc.start_run(
+            "drama_studio",
+            StartPackageRunRequest(
+                packageRunId="prun_fast_start", inputs={"action": "run_segment"}, asyncMode=False
+            ),
+            principal=principal, enforce_package_acl=False,
+        )
+        self.assertEqual(started.packageRun["title"], "Title drama_studio · 分段出片")
+        self.assertEqual(repo.runs["prun_fast_start"].snapshot["title"], "Title drama_studio · 分段出片")
+
+        repo.runs["prun_fast_legacy"] = _stored_run(
+            "prun_fast_legacy", "drama_studio",
+            snapshot={"title": "drama_studio", "inputs": {"action": "assemble_episode"}},
+        )
+        got = await svc.get_run("drama_studio", "prun_fast_legacy", principal=principal, owner_scope=None)
+        self.assertEqual(got.packageRun["title"], "drama_studio · 整集拼片")
+
+        listed = await svc.list_runs("drama_studio", principal=principal, owner_scope="u1")
+        self.assertEqual(
+            {r.packageRunId: r.packageRun["title"] for r in listed.items},
+            {"prun_fast_start": "Title drama_studio · 分段出片", "prun_fast_legacy": "drama_studio · 整集拼片"},
+        )
+
+        admin = await svc.list_admin_runs("drama_studio")
+        self.assertEqual(
+            {item.packageRunId: item.view.title for item in admin.items},
+            {"prun_fast_start": "Title drama_studio · 分段出片", "prun_fast_legacy": "Title drama_studio · 整集拼片"},
+        )
+        detail = await svc.get_admin_run("drama_studio", "prun_fast_legacy")
+        self.assertEqual(detail.view.title, "Title drama_studio · 整集拼片")
+
+        for run_id, status in (("prun_fast_done", "completed"), ("prun_fast_failed", "failed")):
+            row = _stored_run(
+                run_id, "drama_studio",
+                snapshot={"title": "drama_studio", "inputs": {"action": "assemble_episode"}},
+            )
+            object.__setattr__(row, "status", status)
+            repo.runs[run_id] = row
+            cancelled = await svc.cancel_run("drama_studio", run_id, principal=principal, owner_scope="u1")
+            self.assertEqual(cancelled.packageRun["title"], "Title drama_studio · 整集拼片")
+            self.assertEqual(cancelled.status, status)
+
+        cancelled_running = await svc.cancel_run(
+            "drama_studio", "prun_fast_legacy", principal=principal, owner_scope="u1"
+        )
+        self.assertEqual(cancelled_running.packageRun["title"], "Title drama_studio · 整集拼片")
+        self.assertIsNotNone(repo.runs["prun_fast_legacy"].cancel_requested_at)
+        self.assertEqual(cancelled_running.status, "running")
+
+    async def test_admin_projection_errors_and_missing_views_keep_fallback_title(self) -> None:
+        for worker, supported, expected in (
+            (_UnsupportedAdminWorker(), False, "Title drama_studio · 分段出片"),
+            (_MissingAdminViewWorker(), True, "Title drama_studio · 分段出片"),
+            (_NoAdminWorker(), False, "Title drama_studio · 分段出片"),
+        ):
+            with self.subTest(worker=type(worker).__name__):
+                svc, _ = self._service(worker=worker)
+                svc._manifests["drama_studio"] = _make_manifest("drama_studio")
+                row = _stored_run(
+                    "prun_admin_fallback", "drama_studio",
+                    snapshot={"title": "drama_studio", "inputs": {"action": "run_segment"}},
+                )
+                projected, views = await svc._project_admin_runs(svc._manifests["drama_studio"], [row])
+                self.assertEqual(projected, supported)
+                self.assertEqual(views[0].title, expected)
+
+    async def test_disabled_or_empty_labels_contract_still_title_package(self) -> None:
+        svc, repo = self._service()
+        svc._manifests["story_video"] = _make_manifest("story_video")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        for run_id, action, expected in (
+            ("prun_story_run", "create_story", "Title story_video · 故事创作"),
+            ("prun_story_video", "create_story_video", "Title story_video · 一键直出"),
+        ):
+            res = await svc.start_run(
+                "story_video",
+                StartPackageRunRequest(packageRunId=run_id, inputs={"action": action}, asyncMode=False),
+                principal=principal, enforce_package_acl=False,
+            )
+            self.assertEqual(res.packageRun["title"], expected)
+            self.assertEqual(repo.runs[run_id].snapshot["title"], expected)
+
+
+    def _custom_legacy_fixture(self, *, status="completed", title=None):
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        reg = ExtensionRegistry((ExtensionContract(
+            package_ids=("custom_label_pkg",), action_labels={"select_take": "专属选片"},
+        ),))
+        svc, repo = self._service(extensions=reg)
+        svc._manifests["custom_label_pkg"] = _make_manifest("custom_label_pkg")
+        snapshot = {"inputs": {"action": "select_take"}}
+        if title is not None:
+            snapshot["title"] = title
+        row = replace(_stored_run("prun_custom_path", "custom_label_pkg", snapshot=snapshot), status=status)
+        repo.runs[row.package_run_id] = row
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        return svc, repo, principal, row
+
+    async def test_custom_labels_reach_get_and_self_get_legacy_paths(self) -> None:
+        for title in (None, "custom_label_pkg", "旧中文标题"):
+            with self.subTest(title=title):
+                svc, repo, principal, row = self._custom_legacy_fixture(title=title)
+                got = await svc.get_run(row.package_id, row.package_run_id, principal=principal, owner_scope="u1")
+                own = await svc.get_self_run_by_id(principal, row.package_run_id)
+                self.assertEqual(got.packageRun["title"],
+                                 "旧中文标题" if title == "旧中文标题" else "custom_label_pkg · 专属选片")
+                self.assertEqual(own.title,
+                                 "旧中文标题" if title == "旧中文标题" else "Title custom_label_pkg · 专属选片")
+                self.assertEqual(own.packageRun, got.packageRun)
+                self.assertEqual(got.snapshot, row.snapshot)
+                self.assertEqual(repo.runs[row.package_run_id], row)
+                self.assertEqual((got.status, got.revision, got.billable), ("completed", 1, False))
+
+    async def test_custom_labels_reach_list_and_self_list_legacy_paths(self) -> None:
+        for title in (None, "custom_label_pkg", "旧中文标题"):
+            with self.subTest(title=title):
+                svc, repo, principal, row = self._custom_legacy_fixture(title=title)
+                listed = await svc.list_runs(row.package_id, principal=principal, owner_scope="u1")
+                own = await svc.list_self_runs_all(principal, package_id=row.package_id)
+                self.assertEqual([item.packageRun["title"] for item in listed.items],
+                                 ["旧中文标题" if title == "旧中文标题" else "custom_label_pkg · 专属选片"])
+                self.assertEqual([item.title for item in own.items],
+                                 ["旧中文标题" if title == "旧中文标题" else "Title custom_label_pkg · 专属选片"])
+                self.assertEqual((listed.hasMore, listed.nextCursor, own.hasMore, own.nextCursor),
+                                 (False, None, False, None))
+                self.assertEqual(repo.runs[row.package_run_id], row)
+
+    async def test_custom_labels_reach_all_admin_projection_branches(self) -> None:
+        for output, projected, want in (
+            ({"supported": False}, False, "Title custom_label_pkg · 专属选片"),
+            (RuntimeError("fixture projection error"), False, "Title custom_label_pkg · 专属选片"),
+            ({"supported": True, "views": []}, True, "Title custom_label_pkg · 专属选片"),
+            ({"supported": True, "views": [None]}, True, "Title custom_label_pkg · 专属选片"),
+            ({"supported": True, "views": [{}]}, True, "Title custom_label_pkg · 专属选片"),
+            ({"supported": True, "views": [{"title": ""}]}, True, "Title custom_label_pkg · 专属选片"),
+            ({"supported": True, "views": [{"title": "投影标题"}]}, True, "投影标题"),
+        ):
+            with self.subTest(output=output):
+                svc, repo, _, row = self._custom_legacy_fixture()
+
+                async def project(method, payload, *, timeout_seconds, callbacks=None):
+                    if isinstance(output, Exception):
+                        raise output
+                    return deepcopy(output)
+
+                svc._worker.invoke = project
+                supported, views = await svc._project_admin_runs(svc._manifests[row.package_id], [row])
+                listed = await svc.list_admin_runs(row.package_id)
+                detail = await svc.get_admin_run(row.package_id, row.package_run_id)
+                self.assertEqual((supported, listed.projectedByPackage, detail.projectedByPackage),
+                                 (projected, projected, projected))
+                self.assertEqual((views[0].title, listed.items[0].view.title, detail.view.title), (want, want, want))
+                self.assertEqual(repo.runs[row.package_run_id], row)
+
+    async def test_custom_labels_reach_cancel_terminal_path(self) -> None:
+        for status in ("completed", "failed"):
+            with self.subTest(status=status):
+                svc, repo, principal, row = self._custom_legacy_fixture(status=status)
+                res = await svc.cancel_run(row.package_id, row.package_run_id, principal=principal, owner_scope="u1")
+                self.assertEqual(res.packageRun["title"], "Title custom_label_pkg · 专属选片")
+                self.assertEqual((res.status, res.revision, res.cancelRequestedAt), (status, 1, None))
+                self.assertEqual(repo.runs[row.package_run_id], row)
+
+    async def test_custom_labels_reach_cancel_running_and_repeat_path(self) -> None:
+        svc, repo, principal, row = self._custom_legacy_fixture(status="running")
+        first = await svc.cancel_run(row.package_id, row.package_run_id, principal=principal, owner_scope="u1", reason="first")
+        second = await svc.cancel_run(row.package_id, row.package_run_id, principal=principal, owner_scope="u1", reason="second")
+        self.assertEqual(first.packageRun["title"], "Title custom_label_pkg · 专属选片")
+        self.assertEqual(second.packageRun["title"], "Title custom_label_pkg · 专属选片")
+        self.assertEqual((first.status, second.status, first.cancelReason, second.cancelReason),
+                         ("running", "running", "first", "first"))
+        self.assertIsNotNone(first.cancelRequestedAt)
+        self.assertEqual(first.cancelRequestedAt, second.cancelRequestedAt)
+        self.assertEqual(repo.runs[row.package_run_id].snapshot, row.snapshot)
+
+    async def test_custom_labels_reach_cancel_terminal_race_path(self) -> None:
+        svc, repo, principal, row = self._custom_legacy_fixture(status="running")
+
+        async def terminal_race(run_id, reason):
+            repo.runs[run_id] = replace(repo.runs[run_id], status="completed")
+            return None
+
+        repo.request_package_run_cancel = terminal_race
+        res = await svc.cancel_run(row.package_id, row.package_run_id, principal=principal, owner_scope="u1")
+        self.assertEqual(res.packageRun["title"], "Title custom_label_pkg · 专属选片")
+        self.assertEqual(res.status, "completed")
+        self.assertEqual(res.snapshot, row.snapshot)
+
+    async def test_custom_labels_reach_cancel_local_task_fallback_path(self) -> None:
+        svc, repo, principal, row = self._custom_legacy_fixture(status="running")
+
+        async def pending():
+            await asyncio.Event().wait()
+
+        task = asyncio.create_task(pending())
+        svc._active_tasks[row.package_run_id] = task
+        res = await svc.cancel_run(row.package_id, row.package_run_id, principal=principal, owner_scope="u1")
+        self.assertTrue(task.cancelled())
+        self.assertEqual(res.packageRun["title"], "Title custom_label_pkg · 专属选片")
+        self.assertEqual(res.status, "running")
+        self.assertEqual(repo.runs[row.package_run_id].snapshot, row.snapshot)
+
+    async def test_default_drama_episode_and_story_fast_paths_and_async_start(self) -> None:
+        for package_id, action, label in (
+            ("drama_episode", "assemble_episode", "整集拼片"),
+            ("story_video", "assemble_story", "成片合成"),
+        ):
+            with self.subTest(package_id=package_id):
+                svc, repo = self._service()
+                svc._manifests[package_id] = _make_manifest(package_id)
+                principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+                res = await svc.start_run(
+                    package_id, StartPackageRunRequest(packageRunId="prun_async", inputs={"action": action}, asyncMode=True),
+                    principal=principal, enforce_package_acl=False,
+                )
+                self.assertEqual(res.packageRun["title"], f"Title {package_id} · {label}")
+                self.assertEqual(res.status, "running")
+                await svc._active_tasks["prun_async"]
+                row = replace(_stored_run("prun_legacy", package_id, snapshot={"inputs": {"action": action}}), status="completed")
+                repo.runs[row.package_run_id] = row
+                got = await svc.get_run(package_id, row.package_run_id, principal=principal, owner_scope="u1")
+                listed = await svc.list_runs(package_id, principal=principal, owner_scope="u1")
+                admin = await svc.get_admin_run(package_id, row.package_run_id)
+                cancelled = await svc.cancel_run(package_id, row.package_run_id, principal=principal, owner_scope="u1")
+                self.assertEqual(got.packageRun["title"], f"{package_id} · {label}")
+                self.assertEqual({item.packageRunId: item.packageRun["title"] for item in listed.items}[row.package_run_id],
+                                 f"{package_id} · {label}")
+                self.assertEqual((admin.view.title, cancelled.packageRun["title"]),
+                                 (f"Title {package_id} · {label}", f"Title {package_id} · {label}"))
+                self.assertEqual(repo.runs[row.package_run_id], row)
+
+    async def test_empty_registry_preserves_old_fallback_without_new_story_label(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionRegistry
+
+        svc, _ = self._service(extensions=ExtensionRegistry(()))
+        svc._manifests["plain_pkg"] = _make_manifest("plain_pkg")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        for idx, (action, want) in enumerate((
+            ("run_segment", "Title plain_pkg · 分段出片"),
+            ("manage_assets", "Title plain_pkg · 资产管理"),
+            ("create_story_video", "Title plain_pkg · create_story_video"),
+        )):
+            res = await svc.start_run(
+                "plain_pkg", StartPackageRunRequest(packageRunId=f"prun_empty_{idx}", inputs={"action": action}, asyncMode=False),
+                principal=principal, enforce_package_acl=False,
+            )
+            self.assertEqual(res.packageRun["title"], want)
 
 
 if __name__ == "__main__":
