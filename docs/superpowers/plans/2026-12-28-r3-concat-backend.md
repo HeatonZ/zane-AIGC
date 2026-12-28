@@ -13,8 +13,8 @@
 ## 开工前 3 分钟自检
 
 - 风险 **C**：跨 JS/MCP/宿主进程、时间线、发布回执和取消/回滚路径。
-- 当前 main：`041478f5eec6ed4194eb8e35fc3e4926081f5624`，产品 0.15.54；本 PR 下一 patch 为 0.15.55。
-- 已 rebase 的 R3 起始 head：`fa354e3`；原候选 `ef817c9` 的 CI/评审不代替本轮 Tested SHA。
+- 当前 main：`9fd29f9cb845baa91417cc16272c84cf59760fd9`，产品 0.15.59；本 PR 下一 patch 为 0.15.60。
+- 本轮 rebase 后 R3 起始 head：`3aa368a`；旧候选 `ef817c9`、`29a67a7` 的 CI/评审/smoke/变异不代替本轮 Tested SHA。
 - 明确不做：改 J-cut 默认、改 FFmpeg 编码/filtergraph、真实业务生成、合并、部署、升级别的产品/场景包版本。
 - 最可能 BLOCK：裁剪 delta/ripple 方向错；默认 0.2 被 concat 偷偷消掉；结果回执只反映请求值而非实际音频时间线。分别用原生 MCP smoke、默认/0/显式覆盖 JS 测试、FFmpeg 边界有效秒数测试抓错。
 - 环境：独立 linked worktree，测试用临时 run/端口和合成音视频，Python 由 `ZANE_PYTHON` 显式指定。
@@ -69,14 +69,14 @@
 - [x] JS 红测：auto_j manifest/stage/MCP，默认0.2首段/后段/subclips与0关闭，有效数组/limiter透传。
 - [x] Python 红测：合法trim native顺序/ripple/IDs/timeline、原生失败回退、持久计划trim、有效音频秒数与limiter。
 - [x] 最小实现：保持FFmpeg指令；原生trim并校验timeline，effective回执与owner同源下载。
-- [x] 定向测试全绿：148 Python / 60 JS；19 既有 + 12 原生/effective Python + 7 JS 单站点变异均 KILLED，源码恢复不变。
+- [x] 早期 head 定向测试全绿：148 Python / 60 JS；19 既有 + 12 原生/effective Python + 7 JS 单站点变异均 KILLED，源码恢复不变（历史证据，须在本轮 rebase head 重跑）。
 
 ## Task 3：文档、版本与最终验收
 
 **Files:** `docs/guides/drama-concat-export.md`、`docs/README.md`、root `package.json`；AI生成物只由 `bun run docs:ai` 更新。
 
 - [x] 文档写明默认J-cut=0.2、第二段起、0关闭、v1不表达J/L/limiter、明确回退和native trim步骤；无固定+0.2补偿。
-- [x] 按当前main升下一patch 0.15.55，不升场景包或无关版本；无 tracked lock 文件需同步。
+- [x] 按当前main升下一patch 0.15.60（base `9fd29f9c`，产品 0.15.59），不升场景包或无关版本；无 tracked lock 文件需同步。
 - [x] 真实隔离trim smoke：两段 3s 合成音视频，尾剪 -0.75 / 头剪 +0.5、ripple=true，输出 4.75s（视频+音轨）、原生 text caption、匹配 SHA、无 job/backup 残留、无 FFmpeg 合成。
 - 最终候选门禁（提交后执行，结果记录在 PR #363 的 Tested SHA / Conversation，避免计划提交自引用）：独立精确head整体/delta评审；`ZANE_PYTHON=... bun run ci:local`；push精确候选并核验Draft/remote head/干净worktree。不合并、不部署。
 
@@ -85,7 +85,7 @@
 - 本轮更改验收：上一候选trim明确回退，本次需求要求在经真实协议实测的前提下支持原生trim；默认J-cut与其他非表达特性不因此放宽。
 - 结果、测试数、真实smoke、变异、评审与精确head记录在PR描述/Conversation；此计划不使用历史结果冒充最终验收。
 - 裁决：真实 captions_add 会在同一 timeline 中产生 text clips；完整快照保留它们，视频顺序单独验证，字幕按计划内容/时长校验。不能把 caption 当多余视频拒绝，也不能忽略未知 clip。
-- 最终候选前静态检查通过，lint 有两条既有 no-useless-fallback-in-spread 警告；144 组 FFmpeg 完整指令/filtergraph/估计片长与当前 origin/main 精确一致。
+- 早期 head 静态检查通过，lint 有两条既有 no-useless-fallback-in-spread 警告；144 组 FFmpeg 完整指令/filtergraph/估计片长与当时 origin/main 精确一致（历史证据，本轮 rebase 后重核）。
 
 ## 855d708 独立评审 BLOCK 二阶回归
 
@@ -94,4 +94,13 @@
 - 合法邻域/新增风险：数字 0/0.2/1/2，旧数字/空白/非法数字字符串的默认语义，backend 精确 null/空串默认 vs 仅空白/大小写错拒绝；逐入口验证 worker payload 或拒绝无新 run/worker。
 - 原 CI 失败：855d708 全量 Python 1230 项，1 error/1 skipped；cleanup 专项 0.8s deadline 覆盖准备/启动阶段，负载下未到待验证阶段就超时。改为阶段门控后的真实 asyncio.wait deadline，仍使用传入 0.8s，并以大于它的导出延时证明测试不依赖快启动；旧 post-publication/回滚/进程树断言全部保留，不改生产 timeout。
 - 本次 delta 后重新提交并跑新精确 head 的 ci:local；855d708 失败不作为完成证据。最终 SHA/评审/检查结果仍记录在 PR #363。
-- delta 定向验证：181 Python / 60 JS 通过；7 个 admission/scope 单点变异 KILLED，包括用户 HTTP、管理 HTTP、包 MCP、根 MCP 各自断兼容接线；docs:ai:check/docs:structure:check 通过。
+- 历史 delta 定向验证（`855d708` 系）：181 Python / 60 JS 通过；7 个 admission/scope 单点变异 KILLED，包括用户 HTTP、管理 HTTP、包 MCP、根 MCP 各自断兼容接线；docs:ai:check/docs:structure:check 通过。不用于本轮 Tested SHA。
+
+## 2026-12-28 二轮 rebase（`9fd29f9c` / 0.15.60）
+
+- PR #363 在 `9fd29f9c`（产品 0.15.59，含 G/B1/B2/A2/tela 修复）上 rebase；冲突逐文件解决并保留上游 `execution_cancel`、audio.cpp 票据/audioReceipt、dub coverage、cancel_event 与 tela none-receipt 修复，同时保留 R3 的 auto_j_cut_sec 可发现性、原生 trim、effective J/L/limiter 回执与 host job 隔离。
+- Concat 分支使用独立取消事件与 `with_deadline(..., commit=...)`：提交后的上游取消回调不能把已一致成片改成 `RUN_CANCELLED`；FFmpeg 分支继续使用上游 `execution_cancel`，filtergraph/编码不变。
+- 产品版本只升到 0.15.60（`9fd29f9c` 的下一 patch），drama_studio 场景包版本不变。
+- 旧 `ef817c9`/`29a67a7` 的 ci:local、真实 smoke、变异与评审证据不沿用；本轮精确 head 的定向测试、变异、真实 Concat trim smoke、ci:local 与 PR Tested SHA 随后记录在 PR #363。
+- 本轮真实隔离 native trim smoke（与提交源码一致，仅测试文件差异不参与运行时）：两段 3s 合成 320x180/24fps H.264+AAC，尾剪 -0.75 / 头剪 +0.5、ripple=true，输出 4.75s（视频+音轨）、原生 text caption（0.2s 起 1.8s）、receipt SHA `7216d4f7…` 与成片一致、Concat 0.2.14（build `ef21b1520bb7` 文档来源）、无 FFmpeg 合成调用（仅 ffprobe 探测）、无 job/backup/临时残留。
+- 提交后取消/截止回归不再假设 fake 导出快于固定 0.8s：改为按实测 compose 起点推导阻塞时长（3s deadline），同一断言保留。
