@@ -85,7 +85,7 @@ export async function reviewStory({ framework, inputs, log }) {
       || "",
   ).trim();
   if (!scriptText) {
-    throw new Error("当前分集尚无剧本或故事内容，请先调用 create_story / create_episode / update_episode 写入剧情");
+    throw new Error("当前分集尚无剧本或故事内容，请先调用 create_episode / update_episode 写入剧情");
   }
 
   const segIds = sortSegmentIds(epBefore.segments || {});

@@ -274,7 +274,7 @@ export function buildBoardsFromContext({
 }) {
   const limit = Math.min(MAX_STORYBOARD_SHEETS, Math.max(1, Number(maxSheets || 6)));
   const offset = Math.max(0, Math.floor(Number(sheetOffset || 0)));
-  const defaultSec = Math.max(3, Math.min(15, Math.round(Number(formatPreset?.recommendedSegmentSeconds || 5))));
+  const defaultSec = Math.max(2, Math.min(15, Math.round(Number(formatPreset?.recommendedSegmentSeconds || 5))));
   const explicit = parseStoryboardShotsInput(storyboardShots);
 
   if (explicit.length) {
@@ -289,7 +289,7 @@ export function buildBoardsFromContext({
       const speakers = Array.isArray(shot.speakers)
         ? shot.speakers.map((s) => String(s || "").trim()).filter(Boolean).slice(0, MAX_SPEAKERS_PER_SEGMENT)
         : (speaker ? [speaker] : []);
-      const durationSec = Math.max(3, Math.min(15, Math.round(Number(shot.duration_sec || shot.target_seconds || defaultSec))));
+      const durationSec = Math.max(2, Math.min(15, Math.round(Number(shot.duration_sec || shot.target_seconds || defaultSec))));
       const imagePrompt = String(shot.image_prompt || "").trim()
         || buildSingleFrameImagePrompt({ summary, action, shotType, cameraMove, style, ratio, bible, customPrompt, promptMode });
       return {
@@ -328,7 +328,7 @@ export function buildBoardsFromContext({
         ? beat.speakers.map((s) => String(s || "").trim()).filter(Boolean).slice(0, MAX_SPEAKERS_PER_SEGMENT)
         : (beat.speaker ? [String(beat.speaker).trim()] : []);
       const speaker = String(beat.speaker || speakers[0] || "").trim();
-      const durationSec = Math.max(3, Math.min(15, Math.round(Number(beat.duration_sec || beat.seconds || defaultSec))));
+      const durationSec = Math.max(2, Math.min(15, Math.round(Number(beat.duration_sec || beat.seconds || defaultSec))));
       return {
         sheet_index: sheetIndex,
         duration_sec: durationSec,
@@ -359,7 +359,7 @@ export function buildBoardsFromContext({
       const summary = String(rec.brief || "").trim();
       const dialogue = Array.isArray(rec.dialogue_lines) ? rec.dialogue_lines.join(" / ") : "";
       const speakers = Array.isArray(rec.speakers) ? rec.speakers.slice(0, MAX_SPEAKERS_PER_SEGMENT) : [];
-      const durationSec = Math.max(3, Math.min(15, Math.round(Number(rec.target_seconds || defaultSec))));
+      const durationSec = Math.max(2, Math.min(15, Math.round(Number(rec.target_seconds || defaultSec))));
       return {
         sheet_index: offset + idx + 1,
         duration_sec: durationSec,

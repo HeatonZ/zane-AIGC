@@ -334,8 +334,7 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue({"storyboard_shots", "max_sheets", "sheet_offset", "start_segment"} <=
                         tools["generate_storyboard"]["properties"].keys())
         self.assertEqual(tools["generate_storyboard"]["properties"]["max_sheets"]["maximum"], 100)
-        self.assertEqual(tools["design_short_video"]["properties"]["episode_seconds"]["maximum"], 600)
-        self.assertEqual(tools["design_short_video"]["properties"]["target_beats"]["maximum"], 100)
+        self.assertNotIn("design_short_video", tools)
         self.assertEqual(self.worker.calls, [])  # discovery must not submit any action
 
         base = {"series": "隔离制作", "episode_no": "1"}
@@ -367,10 +366,12 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         tools = {t["name"]: t for t in (await self.rpc(self.adm_client, path, "tools/list"))["tools"]}
         for expected in (
             "create_series",
-            "ideate_topics",
-            "design_short_video",
-            "create_story",
+            "create_episode",
+            "update_episode",
+            "review_story",
+            "inspect_episode",
             "generate_storyboard",
+            "review_segment",
             "produce_segment",
             "select_take",
             "upscale_segment",
@@ -379,6 +380,8 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
             "view_run_image",
         ):
             self.assertIn(expected, tools)
+        for removed in ("ideate_topics", "create_story", "adapt_long_text", "design_short_video"):
+            self.assertNotIn(removed, tools)
         self.assertEqual(
             tools["select_take"]["inputSchema"]["required"],
             ["series", "episode_no", "segment", "take_id"],

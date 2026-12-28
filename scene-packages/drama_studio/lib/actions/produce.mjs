@@ -856,7 +856,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const segmentAudioMode = audioMode(inputs, dialogueInfo.entries);
   const voiceBindings = dialogueVoiceBindings(dialogueInfo.entries, voiceRefEntries);
   const missingVoiceSpeakers = [...new Set(voiceBindings.filter(b => !b.reference && b.speaker).map(b => b.speaker))];
-  const voiceAlignmentWarnings = missingVoiceSpeakers.length
+  const voiceAlignmentWarnings = segmentAudioMode === "external" && missingVoiceSpeakers.length
     ? [`角色（${missingVoiceSpeakers.join("、")}）未匹配到本人参考音色；audio.cpp 使用 voice_design，跨段音色尚未锁定。`]
     : [];
   if (inputs.bgm_audio) throw new Error("BGM_NOT_IN_SEGMENT: BGM 请通过整集 audio.cpp/core.music 音轨入口提供，短剧默认禁BGM");
@@ -877,7 +877,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120
     ? Math.round(wanted)
     : formatPreset.recommendedSegmentSeconds;
-  sceneInputs.time = Math.min(30, Math.max(3, seconds));
+  sceneInputs.time = Math.min(30, Math.max(2, seconds));
   const maxRecommendedSec = Number(formatPreset.maxRecommendedSegmentSeconds || 0);
   const durationWarning = (maxRecommendedSec > 0 && sceneInputs.time > maxRecommendedSec)
     ? `本段目标时长 ${sceneInputs.time}s 超出当前体裁（${formatPreset.key}）推荐上限（≤${maxRecommendedSec}s），过长单段容易导致人物/画风漂移与拖沓，建议控制在 ${formatPreset.recommendedSegmentSeconds}s 左右（每段 1–4 镜硬切，单段不超过 ${maxRecommendedSec}s）。`
@@ -1294,8 +1294,10 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     const plannedDurations = isPerPanelRoute
       ? computePanelDurations(sceneInputs.time, effectiveH3Beats.slice(0, 4).length)
       : [sceneInputs.time];
-    prepared = await prepareDialogue({ framework, inputs, entries: dialogueInfo.entries, voiceEntries: voiceRefEntries,
-      duration: plannedDurations.reduce((sum, sec) => sum + frameDuration(sec), 0), title: `${label} ${segment}`, signal });
+    if (segmentAudioMode !== "script") {
+      prepared = await prepareDialogue({ framework, inputs, entries: dialogueInfo.entries, voiceEntries: voiceRefEntries,
+        duration: plannedDurations.reduce((sum, sec) => sum + frameDuration(sec), 0), title: `${label} ${segment}`, signal });
+    }
     if (isPerPanelRoute) {
       const panelBeats = effectiveH3Beats.slice(0, 4);
       if (!panelBeats.length) {
@@ -1471,19 +1473,23 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       files = extractFinalByType(outputs, "video_list");
       if (!files.length) throw new Error("这一段跑完了但没有已归档视频");
     }
-    const mixed = await mixDialogue({ framework, prepared,
-      clips: subClips ? subClips.map(c => ({ runId: c.runId, files: [c.files[0]] })) : [{ runId: finishedRunId, files: [files[0]] }],
-      title: `${label} ${segment}`, signal });
-    files = [mixed.file];
-    outputs = [
-      ...outputs.filter(item => !(item?.type === "video_list" && item?.key === "result")),
-      { key: "result", type: "video_list", value: files },
-    ];
-    segmentAudioReceipt = mixed.audioReceipt;
-    if (!dialogueInfo.entries.length) segmentAudioReceipt = { ...segmentAudioReceipt, dialogueFingerprint: null, sources: [] };
-    segmentAudioReceipt = { ...segmentAudioReceipt, ticket: mixed.ticket || prepared.ticket };
-    mixedDone = true;
-    concatKfBundle = mixed;
+    if (segmentAudioMode === "script") {
+      segmentAudioReceipt = { mode: "script", dialogueFingerprint: null, sources: [] };
+    } else {
+      const mixed = await mixDialogue({ framework, prepared,
+        clips: subClips ? subClips.map(c => ({ runId: c.runId, files: [c.files[0]] })) : [{ runId: finishedRunId, files: [files[0]] }],
+        title: `${label} ${segment}`, signal });
+      files = [mixed.file];
+      outputs = [
+        ...outputs.filter(item => !(item?.type === "video_list" && item?.key === "result")),
+        { key: "result", type: "video_list", value: files },
+      ];
+      segmentAudioReceipt = mixed.audioReceipt;
+      if (!dialogueInfo.entries.length) segmentAudioReceipt = { ...segmentAudioReceipt, dialogueFingerprint: null, sources: [] };
+      segmentAudioReceipt = { ...segmentAudioReceipt, ticket: mixed.ticket || prepared.ticket };
+      mixedDone = true;
+      concatKfBundle = mixed;
+    }
   } catch (error) {
     if (prepared?.ticket && !mixedDone && typeof framework?.localExport?.writePlan === "function") {
       await framework.localExport.writePlan({ kind: "segment-audio", phase: "cleanup", ticket: prepared.ticket })
@@ -1632,7 +1638,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       qc: qcReport,
     };
     const shouldRunVisual = Boolean(openingSheet || contactSheet || previewFrames.length);
-    const shouldRunAudio = Boolean(Array.isArray(completedTake.files) && completedTake.files.length);
+    const shouldRunAudio = segmentAudioMode !== "script"
+      && Boolean(Array.isArray(completedTake.files) && completedTake.files.length);
     if (shouldRunVisual || shouldRunAudio) {
       const [vr, ar] = await Promise.all([
         shouldRunVisual

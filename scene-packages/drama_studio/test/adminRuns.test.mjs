@@ -40,3 +40,24 @@ test("drama_studio 自注册投影函数正确生成标题、标签与回执摘�
   assert.ok(view.sections.some((s) => s.title === "本段拍摄简报" && s.kind === "text"));
   assert.ok(view.sections.some((s) => s.title === "执行回执摘要" && s.kind === "kv"));
 });
+
+test("已下线的创作入口仍按历史动作标签展示老 run", () => {
+  const historical = [
+    ["ideate_topics", "爆款选题"],
+    ["create_story", "故事创作"],
+    ["adapt_long_text", "长文改编"],
+    ["design_short_video", "节奏润色（可选）"],
+  ];
+  for (const [action, label] of historical) {
+    const view = presentDramaAdminRun({
+      run: {
+        packageRunId: `old-${action}`,
+        packageId: "drama_studio",
+        status: "completed",
+        snapshot: { inputs: { action, series: "历史剧" } },
+      },
+    });
+    assert.ok(view.badges.some((badge) => badge.label === label));
+    assert.ok(view.summaryFields.some((field) => field.label === "动作" && field.value === `${label} (${action})`));
+  }
+});

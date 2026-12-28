@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import createPackage from "../index.mjs";
+import { buildBoardsFromContext } from "../lib/actions/storyboard.mjs";
 import { episodeStoreKey } from "../lib/state.mjs";
 import { createMockFramework } from "./mock-framework.mjs";
 
@@ -37,6 +38,25 @@ async function fixture() {
   const lastRequest = () => mock.sceneCalls.filter(call => call.scene === "video").at(-1)?.inputValues;
   return { mock, key, get, run, lastRequest };
 }
+
+test("显式 shot、plan beat 与既有分段三条分镜构造路径都保留 2 秒镜头", () => {
+  const formatPreset = { recommendedSegmentSeconds: 5 };
+  const explicit = buildBoardsFromContext({
+    storyboardShots: [{ summary: "两秒插入镜", duration_sec: 2 }],
+    formatPreset,
+  });
+  expect(explicit[0].duration_sec).toBe(2);
+  const fromPlan = buildBoardsFromContext({
+    episodeDoc: { plan: { plan_json: { beats: [{ visual: "两秒节拍", duration_sec: 2 }] } } },
+    formatPreset,
+  });
+  expect(fromPlan[0].duration_sec).toBe(2);
+  const fromSegment = buildBoardsFromContext({
+    episodeDoc: { segments: { s01: { segment: "s01", brief: "两秒存量分段", target_seconds: 2 } } },
+    formatPreset,
+  });
+  expect(fromSegment[0].duration_sec).toBe(2);
+});
 
 test("Ref2VA defaults to sending the 3-panel storyboard sheet as visual anchor with anti-grid prompt", async () => {
   const f = await fixture();

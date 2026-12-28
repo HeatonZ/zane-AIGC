@@ -168,7 +168,7 @@
         "label": "目标时长（秒）",
         "required": false,
         "defaultValue": 12,
-        "placeholder": "分段默认 12 秒（范围 3–30）；策划阶段单集时长建议改用 episode_seconds（15–600 秒）"
+        "placeholder": "分段默认 12 秒（范围 2–30）；策划阶段单集时长建议改用 episode_seconds（15–600 秒）"
       },
       {
         "key": "episode_seconds",
@@ -528,10 +528,10 @@
       {
         "key": "audio_mode",
         "type": "select",
-        "label": "对白音轨模式：external（audio.cpp 完整外轨）或 silent（仅空对白）",
+        "label": "对白音轨模式：external=audio.cpp 外轨；silent=仅空对白、无 TTS；script=保留台词/口型但不自动 TTS，后期自行配音",
         "required": false,
         "defaultValue": "external",
-        "options": ["external", "silent"]
+        "options": ["external", "silent", "script"]
       },
       {
         "key": "long_audio_policy",
@@ -1005,49 +1005,6 @@
           },
           "stageActions": [
             {
-              "action": "ideate_topics",
-              "label": "爆款选题孵化",
-              "description": "根据灵感与题材生成 3–5 个高完播率短剧选题方向",
-              "scope": "wizard",
-              "inputFields": [
-                "series",
-                "idea",
-                "genre"
-              ]
-            },
-            {
-              "action": "create_story",
-              "label": "AI 创作故事并建集",
-              "description": "生成世界观、角色小传与分集大纲，并自动初始化本集档案",
-              "scope": "wizard",
-              "inputFields": [
-                "series",
-                "episode_no",
-                "idea",
-                "genre",
-                "style",
-                "ratio",
-                "mp",
-                "episode_seconds"
-              ]
-            },
-            {
-              "action": "adapt_long_text",
-              "label": "长文 / 小说改编拆集",
-              "description": "将粘贴的长文或小说拆解为短剧分集，并初始化本集档案",
-              "scope": "wizard",
-              "inputFields": [
-                "series",
-                "episode_no",
-                "idea",
-                "genre",
-                "style",
-                "ratio",
-                "mp",
-                "episode_seconds"
-              ]
-            },
-            {
               "action": "review_story",
               "label": "0. 剧情审查",
               "description": "对本集剧本/梗概运行 6 维剧情审查清单与自动审计（赌注规则前置、冲突角色闭环、微回合呼吸感、反口号、套路轮换、无 BGM 声场），记录通过/待修订结论与文本指纹",
@@ -1281,63 +1238,6 @@
           "billable": false
         },
         {
-          "action": "ideate_topics",
-          "toolName": "ideate_topics",
-          "description": "根据灵感与题材孵化 3–5 个高完播率短剧选题方向。",
-          "inputFields": [
-            "series",
-            "idea",
-            "genre"
-          ],
-          "requiredFields": [
-            "series",
-            "idea"
-          ],
-          "billable": false
-        },
-        {
-          "action": "create_story",
-          "toolName": "create_story",
-          "description": "基于灵感生成世界观、角色小传与分集大纲，并自动初始化对应分集档案。若上游超时或失败，可降级改用 create_episode 手动建集。",
-          "inputFields": [
-            "series",
-            "episode_no",
-            "idea",
-            "format_preset",
-            "genre",
-            "style",
-            "ratio",
-            "mp",
-            "episode_seconds"
-          ],
-          "requiredFields": [
-            "series",
-            "idea"
-          ],
-          "billable": false
-        },
-        {
-          "action": "adapt_long_text",
-          "toolName": "adapt_long_text",
-          "description": "将长文或小说拆解改编为短剧分集并初始化分集档案。",
-          "inputFields": [
-            "series",
-            "episode_no",
-            "idea",
-            "format_preset",
-            "genre",
-            "style",
-            "ratio",
-            "mp",
-            "episode_seconds"
-          ],
-          "requiredFields": [
-            "series",
-            "idea"
-          ],
-          "billable": false
-        },
-        {
           "action": "create_episode",
           "toolName": "create_episode",
           "description": "在已有剧集下手动新建一集并记录梗概、体裁标准与导演阐述。",
@@ -1512,32 +1412,6 @@
             "episode_no"
           ],
           "billable": true
-        },
-        {
-          "action": "design_short_video",
-          "toolName": "design_short_video",
-          "description": "（可选兼容）对本集剧本进行短视频钩子与节拍策划；支持 episode_seconds（15–600 秒，最高 10 分钟）与 target_beats（2–100 拍），超过单批上限（180 秒或 15 拍）且 allow_chunk_retry!=false 时自动分幕策划并合并。",
-          "inputFields": [
-            "series",
-            "episode_no",
-            "idea",
-            "format_preset",
-            "format_overrides",
-            "strict_content_gate",
-            "genre",
-            "style",
-            "director_style",
-            "director_treatment",
-            "episode_seconds",
-            "target_beats",
-            "target_seconds",
-            "allow_chunk_retry"
-          ],
-          "requiredFields": [
-            "series",
-            "episode_no"
-          ],
-          "billable": false
         },
         {
           "action": "generate_storyboard",
