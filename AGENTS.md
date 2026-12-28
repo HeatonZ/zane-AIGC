@@ -18,11 +18,13 @@
 
 ## 变更风险等级（A/B/C）
 
-开工先定级，把等级与理由写进 PR 描述；等级只决定**最小充分检查**，不豁免 worktree、Draft PR、合并前升版与精确 head 守卫（三级都保留）。精确 head 由谁核对：B/C 级看独立评审记录，A 级看 PR 描述里的「测试 SHA」自证。
+背景（2026-12-28）：因评审链路 token/时间成本过高收敛；质量靠送审前自证探针（变异承重、极端输入、真实数据走通）而不是多轮人工复审。
+
+开工先定级，把等级与理由写进 PR 描述；等级只决定**最小充分检查**，不豁免 worktree、Draft PR、合并前升版与精确 head 守卫（三级都保留）。精确 head 由谁核对：A/B 级看 PR 描述里的「测试 SHA」自证，C 级看实现者自证与独立评审记录。
 
 - **A 级 · 纯文档/注释/UI 文案**：不改变代码行为。可核对的边界：diff 只允许 `docs/**`、`*.md`、`AGENTS.md`、`.github/pull_request_template.md`、`.github/ISSUE_TEMPLATE/**` 与 `package.json` 的 `version` 一行；触及 `.ts/.tsx/.py/.mjs/.cjs/.js` 等代码文件即自动升 B。检查跑定向文档检查（如 `bun run docs:structure:check`）或 `bun run lint`，独立评审可选。
-- **B 级 · 单文件或局部逻辑、已有测试覆盖**：红测 → 定向测试 → lint（改到 `docs/` 或契约时加 `docs:structure:check`、`docs:ai:check`）→ 先建 Draft PR，再在 Draft PR 上对精确 head 做一次独立评审 → 最终候选跑 `bun run ci:local`。
-- **C 级 · 跨层、数据/迁移、浏览器链路、发布/回执、权限**：全量 `bun run ci:local` + 独立评审 + delta 复审 + 变异验证，一项不省；同样先建 Draft PR。
+- **B 级 · 单文件或局部逻辑、已有测试覆盖**：红测 → 定向测试 → lint（改到 `docs/` 或契约时加 `docs:structure:check`、`docs:ai:check`）→ 先建 Draft PR；实现者自己完成红测、定向测试与变异自证，把「删哪几行会红」的证据写进 PR 描述，不派独立评审；精确 head 由 PR 描述里的「测试 SHA」自证 → 最终候选跑 `bun run ci:local`。
+- **C 级 · 跨层、数据/迁移、浏览器链路、发布/回执、权限**：实现者先自证（变异 + 定向 + 全量 `bun run ci:local`），独立评审只做一次；修复或 rebase 后复审只在 blob 变化的文件上做，用 `git diff` 证明未变文件跳过，不做整体重审；同样先建 Draft PR。
 
 定级拿不准时取更高一级；一个 PR 内混入更高等级改动（例如文档 PR 夹带行为变化）即按更高等级执行，或拆成两个 PR。
 
