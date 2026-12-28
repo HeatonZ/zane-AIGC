@@ -1460,20 +1460,33 @@ class PackageRuntime:
                     raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "durationSec 不能截短完整配音")
                 if any(start < end and start + dub_dur > begin for begin, end in mixed_spans):
                     raise ApiError(400, "DUPLICATE_DIALOGUE", "配音与已混对白段时间重叠，禁止重复叠同段对白")
-                dub_spans.append((start, start + dub_dur))
+                volume = float(item.get("volume")) if isinstance(item.get("volume"), (int, float)) else 1.0
+                if math.isfinite(volume) and volume > 0:
+                    dub_spans.append((start, start + dub_dur))
                 dub_specs.append(
                     EpisodeDubSpec(
                         path=dub_file,
                         start_sec=max(0.0, float(item.get("startSec") or 0.0)),
                         duration_sec=dub_dur,
-                        volume=float(item.get("volume")) if isinstance(item.get("volume"), (int, float)) else 1.0,
+                        volume=volume,
                         replace_mode=str(item.get("replaceMode") or "mute_original").strip().lower(),
                     )
                 )
+            # requiresDialogue means the full trimmed clip needs dub coverage.
+            # Measure the union of audible-gain file spans; allow at most one
+            # output frame (capped at 50ms), not a brief overlap or repeated gaps.
+            tolerance = min(0.05, 1 / max(1.0, canvas_fps))
             for label, begin, end in required_dub_spans:
-                covered = any(dub_start < end and dub_end > begin for dub_start, dub_end in dub_spans)
-                if not covered:
-                    raise ApiError(400, "DIALOGUE_AUDIO_MISSING", f"raw 段 {label} 关闭原声后缺少完整 dub 轨")
+                cursor, uncovered = begin, 0.0
+                for dub_start, dub_end in sorted(dub_spans):
+                    if dub_end <= cursor or dub_start >= end:
+                        continue
+                    uncovered += max(0.0, max(begin, dub_start) - cursor)
+                    cursor = max(cursor, min(end, dub_end))
+                uncovered += max(0.0, end - cursor)
+                if uncovered > tolerance + 1 / 48000:
+                    code = "DIALOGUE_AUDIO_INCOMPLETE" if dub_specs else "DIALOGUE_AUDIO_MISSING"
+                    raise ApiError(400, code, f"raw 段 {label} 完整 dub 未覆盖 {uncovered:.6f}s（容差 {tolerance:.6f}s）")
 
             keep_orig = plan.get("keepOriginalAudio") is not False
             orig_vol = float(plan.get("originalVolume")) if isinstance(plan.get("originalVolume"), (int, float)) else 1.0

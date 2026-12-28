@@ -489,7 +489,15 @@ class HostTicketTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ApiError) as error:
             await self.runtime.write_export({"kind": "episode-video", "segments": [segment]}, self.execution)
         self.assertEqual(error.exception.code, "DIALOGUE_AUDIO_MISSING")
-        result = await self.runtime.write_export({"kind": "episode-video", "segments": [segment],
+        # Preserve the original 1s-at-0.5s counterexample as a rejection, not
+        # a weakened complete-dialogue assertion. Partial dub is still legal
+        # when this raw clip has no dialogue requirement.
+        with self.assertRaises(ApiError) as error:
+            await self.runtime.write_export({"kind": "episode-video", "segments": [segment],
+                "dubTracks": [{"audio": dub, "startSec": .5}]}, self.execution)
+        self.assertEqual(error.exception.code, "DIALOGUE_AUDIO_INCOMPLETE")
+        result = await self.runtime.write_export({"kind": "episode-video",
+            "segments": [{**segment, "requiresDialogue": False}],
             "dubTracks": [{"audio": dub, "startSec": .5}]}, self.execution)
         pcm = self.pcm((self.root / "package-exports" / "parent" / "episode.mp4").read_bytes())
         samples = struct.unpack("<" + "h" * (len(pcm) // 2), pcm)
@@ -497,6 +505,67 @@ class HostTicketTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(max(abs(v) for v in samples[60000:100000]), 100)
         self.assertEqual(result["clipAudio"][0]["mode"], "raw")
         self.assertTrue(result["clipAudio"][0]["mutedOriginal"])
+
+
+class FullDubCoverageTests(unittest.IsolatedAsyncioTestCase):
+    """R2: measured positive-gain dub spans must cover a raw clip, not merely touch it."""
+    setUp = fixtures.ExternalMixTests.setUp
+    source = fixtures.ExternalMixTests.source
+    pcm = fixtures.ExternalMixTests.pcm
+
+    def raw(self, requires=True):
+        url, _ = self.source("coverage-raw", "video", 3, audio=True)
+        return {"runId": "coverage-raw", "files": [url], "audioMode": "raw", "requiresDialogue": requires}
+
+    async def test_0_1s_and_short_dubs_do_not_satisfy_complete_dialogue(self):
+        segment = self.raw()
+        for idx, seconds in enumerate((.1, 1, 2.9)):
+            audio, _ = self.source(f"short-{idx}", "audio", seconds)
+            with self.subTest(seconds=seconds):
+                with self.assertRaises(ApiError) as error:
+                    await self.runtime.write_export({"kind": "episode-video", "segments": [segment],
+                        "dubTracks": [{"audio": audio, "startSec": 0}]}, self.execution)
+                self.assertEqual(error.exception.code, "DIALOGUE_AUDIO_INCOMPLETE")
+
+    async def test_full_dub_and_one_frame_tolerance_cover_dialogue(self):
+        segment = self.raw()
+        for idx, (seconds, start) in enumerate(((3, 0), (2.97, .03))):
+            audio, _ = self.source(f"full-{idx}", "audio", seconds)
+            with self.subTest(seconds=seconds, start=start):
+                result = await self.runtime.write_export({"kind": "episode-video", "segments": [segment],
+                    "dubTracks": [{"audio": audio, "startSec": start}]}, self.execution)
+                self.assertEqual(result["dubCount"], 1)
+                self.assertTrue(result["clipAudio"][0]["mutedOriginal"])
+                decoded = self.pcm((self.root / "package-exports" / "parent" / "episode.mp4").read_bytes())
+                samples = struct.unpack("<" + "h" * (len(decoded) // 2), decoded)
+                self.assertGreater(max(abs(v) for v in samples[5000:90000]), 100)
+
+    async def test_gapped_or_zero_gain_dubs_do_not_cover_dialogue(self):
+        segment = self.raw()
+        first, _ = self.source("gap-first", "audio", 1.45)
+        second, _ = self.source("gap-second", "audio", 1.45)
+        muted, _ = self.source("muted-dub", "audio", 3)
+        for tracks in ([{"audio": first, "startSec": 0}, {"audio": second, "startSec": 1.55}],
+                       [{"audio": muted, "startSec": 0, "volume": 0}]):
+            with self.subTest(tracks=tracks):
+                with self.assertRaises(ApiError) as error:
+                    await self.runtime.write_export({"kind": "episode-video", "segments": [segment], "dubTracks": tracks}, self.execution)
+                self.assertEqual(error.exception.code, "DIALOGUE_AUDIO_INCOMPLETE")
+
+    async def test_adjacent_dub_tracks_collectively_cover_dialogue(self):
+        segment = self.raw()
+        first, _ = self.source("adjacent-first", "audio", 1.5)
+        second, _ = self.source("adjacent-second", "audio", 1.5)
+        result = await self.runtime.write_export({"kind": "episode-video", "segments": [segment],
+            "dubTracks": [{"audio": first, "startSec": 0}, {"audio": second, "startSec": 1.5}]}, self.execution)
+        self.assertEqual(result["dubCount"], 2)
+
+    async def test_short_dub_is_still_legal_without_requires_dialogue(self):
+        segment = self.raw(requires=False)
+        audio, _ = self.source("effect-dub", "audio", .1)
+        result = await self.runtime.write_export({"kind": "episode-video", "segments": [segment],
+            "dubTracks": [{"audio": audio, "startSec": .5}]}, self.execution)
+        self.assertEqual(result["dubCount"], 1)
 
 
 class LiveProcessTests(unittest.IsolatedAsyncioTestCase):
