@@ -1036,9 +1036,11 @@ class CodePackageService:
             # Reject before anything is created: no run row, no credit reservation, no worker.
             # Required is action-scoped so an action that never accepts a form field is not
             # forced to send it (manifest `required` is form-level, the action catalog decides).
-            required_keys = resolve_action_required_keys(summ, merged_inputs.get("action"))
+            contract = self._extensions.for_package(package_id)
+            policy = contract.input_compatibility if contract is not None else None
+            required_keys = resolve_action_required_keys(summ, merged_inputs.get("action"), policy=policy)
             merged_inputs = validate_package_inputs(
-                package_id, man.inputs, merged_inputs, required_keys=required_keys
+                package_id, man.inputs, merged_inputs, required_keys=required_keys, policy=policy
             )
 
         # Orphan recovery can finalize/refund DB rows; even this maintenance write

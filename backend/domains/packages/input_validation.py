@@ -5,10 +5,10 @@ unknown catalog actions fail before any write. Optional means absent, not an
 explicit null or wrong type. Undeclared types stay unconstrained except for their
 explicit enum/bounds/properties/items. All recursion and outputs are strict.
 
-Legacy input conversions are a package + top-level field allowlist, not widget
-policy: drama_studio.target_seconds numeric text; drama_studio.dialogue JSON
-text (validated but preserved); drama_studio.ratio, story_video.ratio and
-story_video.cover_ratio unique exact ratio tokens. See the dated PR #352 report.
+Legacy input conversions are opt-in extension declarations, not widget policy:
+a package's input compatibility policy may map its default action and aliases,
+and allow top-level numeric text, JSON text (validated but preserved), or
+unique exact ratio tokens for named fields. Empty policy means no conversions.
 Internal ledger callers retain their existing admission contract scope.
 """
 from __future__ import annotations
@@ -21,6 +21,8 @@ from typing import Any, Mapping, Sequence
 
 from backend.core.errors import ApiError
 
+from .extensions.contract import InputCompatibilityPolicy
+
 PACKAGE_INPUT_INVALID = "PACKAGE_INPUT_INVALID"
 PACKAGE_OUTPUT_INVALID = "PACKAGE_OUTPUT_INVALID"
 _STRING_TYPES = frozenset({"text", "textarea", "select", "string"})
@@ -28,16 +30,6 @@ _MEDIA_LIST_TYPES = frozenset({"image_list", "audio_list", "video_list"})
 _NUMERIC_TEXT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$")
 _INTEGER_TEXT_RE = re.compile(r"^[+-]?\d+$")
 _RATIO_TOKEN_RE = re.compile(r"^\d+:\d+$")
-_NUMERIC_INPUTS = frozenset({("drama_studio", "target_seconds")})
-_JSON_TEXT_INPUTS = frozenset({("drama_studio", "dialogue")})
-_RATIO_INPUTS = frozenset({("drama_studio", "ratio"), ("story_video", "ratio"), ("story_video", "cover_ratio")})
-# Native routing in drama_studio/index.mjs. No tool catalog changes.
-_ACTION_DEFAULTS = {"drama_studio": "run_segment", "story_video": "create_story_video"}
-_ACTION_ALIASES = {"drama_studio": {
-    "rebuild_episode": "assemble_episode", "adapt_source": "adapt_long_text",
-    "audit_story": "review_story", "design_plan": "design_short_video",
-    "generate_assets": "design_visual_assets", "produce_segment": "run_segment",
-}}
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,12 +225,12 @@ def _check_value(path: str, field: Mapping[str, Any], value: Any, issues: list[I
         _check_object(path, field, value, issues)
 
 
-def _coerce_input(package_id: str, key: str, field: Mapping[str, Any], value: Any) -> tuple[Any, Any]:
+def _coerce_input(key: str, field: Mapping[str, Any], value: Any, policy: InputCompatibilityPolicy) -> tuple[Any, Any]:
     """Return (payload value, validation value); invoked only for top-level inputs."""
     if not isinstance(value, str):
         return value, value
     kind = _field_kind(field)
-    if (package_id, key) in _NUMERIC_INPUTS and kind in ("number", "integer"):
+    if key in policy.numeric_text_fields and kind in ("number", "integer"):
         pattern = _INTEGER_TEXT_RE if kind == "integer" else _NUMERIC_TEXT_RE
         if pattern.fullmatch(value):
             try:
@@ -246,12 +238,12 @@ def _coerce_input(package_id: str, key: str, field: Mapping[str, Any], value: An
             except ValueError:
                 return value, value
             return converted, converted
-    if (package_id, key) in _JSON_TEXT_INPUTS and kind == "json":
+    if key in policy.json_text_fields and kind == "json":
         try:
             return value, json.loads(value)
         except (ValueError, TypeError):
             return value, value
-    if (package_id, key) in _RATIO_INPUTS and field.get("type") == "select" and _RATIO_TOKEN_RE.fullmatch(value):
+    if key in policy.ratio_fields and field.get("type") == "select" and _RATIO_TOKEN_RE.fullmatch(value):
         options = field.get("options")
         if isinstance(options, list) and value not in options:
             matches = [opt for opt in options if isinstance(opt, str) and opt.split(" ", 1)[0] == value]
@@ -260,14 +252,18 @@ def _coerce_input(package_id: str, key: str, field: Mapping[str, Any], value: An
     return value, value
 
 
-def resolve_action_required_keys(package: Any, action: str | None) -> tuple[str, ...]:
-    """Resolve catalog scope including explicit native defaults/aliases, or reject."""
+def resolve_action_required_keys(
+    package: Any, action: str | None, *, policy: InputCompatibilityPolicy | None = None
+) -> tuple[str, ...]:
+    """Resolve catalog scope including declared defaults/aliases, or reject."""
     declared = [f for f in (getattr(package, "inputs", None) or []) if isinstance(f, dict)]
     by_key = {f["key"]: f for f in declared if isinstance(f.get("key"), str) and f["key"].strip()}
     all_required = tuple(k for k, f in by_key.items() if f.get("required") is True)
     package_id = getattr(package, "packageId", None) or getattr(package, "package_id", "")
+    if policy is None:
+        policy = InputCompatibilityPolicy()
     if action is None:
-        action = _ACTION_DEFAULTS.get(package_id)
+        action = policy.default_action
     elif not isinstance(action, str):
         _raise_issues(PACKAGE_INPUT_INVALID, [_issue("inputs.action", "declared action", _actual_type(action), "action")], prefix=f"场景包 {package_id} 输入参数校验失败")
     mcp = getattr(package, "mcp", None)
@@ -276,7 +272,7 @@ def resolve_action_required_keys(package: Any, action: str | None) -> tuple[str,
     workspace = presentation.get("workspace") if isinstance(presentation, dict) else None
     multi_turn = workspace.get("multiTurn") if isinstance(workspace, dict) else None
     stages = multi_turn.get("stageActions") if isinstance(multi_turn, dict) else None
-    aliases = _ACTION_ALIASES.get(package_id, {})
+    aliases = policy.action_aliases
     candidates = [action, aliases.get(action) if isinstance(action, str) else None]
     catalog: list[tuple[dict[str, Any], bool]] = []
     seen_actions: set[str] = set()
@@ -321,9 +317,18 @@ def _check_json(path: str, value: Any, issues: list[InputIssue]) -> None:
         issues.append(_issue(path, "JSON-serializable value", _actual_type(value), "not_serializable"))
 
 
-def validate_package_inputs(package_id: str, declared: Sequence[Mapping[str, Any]], values: Mapping[str, Any], *, required_keys: Sequence[str] | None = None) -> dict[str, Any]:
+def validate_package_inputs(
+    package_id: str,
+    declared: Sequence[Mapping[str, Any]],
+    values: Mapping[str, Any],
+    *,
+    required_keys: Sequence[str] | None = None,
+    policy: InputCompatibilityPolicy | None = None,
+) -> dict[str, Any]:
     issues: list[InputIssue] = []
     normalised = dict(values)
+    if policy is None:
+        policy = InputCompatibilityPolicy()
     for field in declared:
         if not isinstance(field, Mapping):
             continue
@@ -338,7 +343,7 @@ def validate_package_inputs(package_id: str, declared: Sequence[Mapping[str, Any
                 actual = "missing" if not present else _actual_type(values[key])
                 issues.append(_issue(path, _describe(field, _field_kind(field)), actual, "required"))
             continue
-        payload, checked = _coerce_input(package_id, key, field, values[key])
+        payload, checked = _coerce_input(key, field, values[key], policy)
         _check_value(path, field, checked, issues)
         _check_json(path, checked, issues)
         normalised[key] = payload

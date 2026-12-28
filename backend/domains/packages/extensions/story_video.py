@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from ..story_video_export import STORY_VIDEO_FILENAME, compose_story_video_export
-from .contract import ExtensionContract
+from .contract import ExtensionContract, InputCompatibilityPolicy
 
 # Legacy fallback labels exclude the newer contribution-only create_story_video action.
 LEGACY_ACTION_LABELS: dict[str, str] = {
@@ -26,6 +26,11 @@ LEGACY_ACTION_LABELS: dict[str, str] = {
     "assemble_story": "成片合成",
 }
 
+_STORY_VIDEO_INPUT_COMPATIBILITY = InputCompatibilityPolicy(
+    default_action="create_story_video",
+    ratio_fields=frozenset({"ratio", "cover_ratio"}),
+)
+
 CONTRACTS: tuple[ExtensionContract, ...] = (
     ExtensionContract(
         package_ids=("story_video",),
@@ -38,5 +43,6 @@ CONTRACTS: tuple[ExtensionContract, ...] = (
         presentation_repair=None,
         export_handlers={"story-video": compose_story_video_export},
         action_labels={**LEGACY_ACTION_LABELS, "create_story_video": "一键直出"},
+        input_compatibility=_STORY_VIDEO_INPUT_COMPATIBILITY,
     ),
 )

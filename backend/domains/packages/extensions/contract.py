@@ -24,6 +24,21 @@ class AdminMcpContribution:
 
 
 @dataclass(frozen=True, slots=True)
+class InputCompatibilityPolicy:
+    """Per-package legacy input compatibility declared by an extension contract.
+
+    Empty by default: no default action, no aliases and no field conversions.
+    Conversions only apply to top-level inputs of the declared package.
+    """
+
+    default_action: str | None = None
+    action_aliases: Mapping[str, str] = field(default_factory=dict)
+    numeric_text_fields: frozenset[str] = frozenset()
+    json_text_fields: frozenset[str] = frozenset()
+    ratio_fields: frozenset[str] = frozenset()
+
+
+@dataclass(frozen=True, slots=True)
 class ExtensionContract:
     """Declares which platform capabilities a business package opts into."""
 
@@ -38,6 +53,7 @@ class ExtensionContract:
     admin_mcp: AdminMcpContribution | None = None
     export_handlers: Mapping[str, ExportHandler] = field(default_factory=dict)
     action_labels: Mapping[str, str] = field(default_factory=dict)
+    input_compatibility: InputCompatibilityPolicy = field(default_factory=InputCompatibilityPolicy)
 
 
 class ExtensionRegistry:

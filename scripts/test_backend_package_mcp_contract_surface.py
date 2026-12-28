@@ -444,7 +444,11 @@ class _FakePackageService:
         if enforce_input_contract:
             # The real service owns the manifest input contract; this double mirrors it so the
             # dispatch contract can still assert what a bad payload returns.
+            from backend.domains.packages.extensions import get_default_extension_registry
+
             pkg = self.packages[package_id]
+            contract = get_default_extension_registry().for_package(package_id)
+            policy = contract.input_compatibility if contract is not None else None
             merged = dict(req.inputs)
             if req.action and "action" not in merged:
                 merged["action"] = req.action
@@ -452,7 +456,8 @@ class _FakePackageService:
                 package_id,
                 pkg.inputs,
                 merged,
-                required_keys=resolve_action_required_keys(pkg, req.action),
+                required_keys=resolve_action_required_keys(pkg, req.action, policy=policy),
+                policy=policy,
             )
         rid = req.packageRunId or "auto-run-fixed"
         detail = _run_detail(

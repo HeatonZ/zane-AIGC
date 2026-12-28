@@ -99,6 +99,8 @@
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-28：[输入兼容 policy 迁入包扩展声明](superpowers/plans/2026-12-28-g-b1-input-compat-policy.md) — 只做 G/B1：平台默认空 `input_compatibility` policy，原短剧/故事白名单、默认动作、别名与字段转换迁到扩展声明；外部 HTTP/MCP/manifest 契约不变，空 policy 与自定义第三包隔离、四入口一致及边界回归。
+
 - 2026-12-28：[业务动作标签迁到 extension contribution](superpowers/plans/2026-12-28-g-action-labels.md) — 只做 G/A2：保留标题算法、旧记录与无 labels helper 兼容回退；默认/自定义标签、各 service fast path 和 MCP digest 等价验证。
 
 - 2026-12-28：[AI 文档 MCP 入口按 extension contribution 分组](superpowers/plans/2026-12-28-g-docs-contribution.md) — 只做 G/A1：逐 contribution 输出运营 MCP endpoint、工具表与入口说明，用现有元数据替代硬编码短剧标题；零贡献、同名工具、确定性与 digest 回归有测试。

@@ -12,7 +12,7 @@ from ..operator_episode import (
     resolve_scope,
 )
 from ..runtime import _EPISODE_FILENAME
-from .contract import AdminMcpContribution, ExtensionContract
+from .contract import AdminMcpContribution, ExtensionContract, InputCompatibilityPolicy
 
 
 # Original platform title labels; keep these values distinct from admin-view copy.
@@ -76,6 +76,22 @@ def _repair_drama_presentation(pres: dict) -> None:
                     stage.setdefault("showInputFields", True)
 
 
+_DRAMA_INPUT_COMPATIBILITY = InputCompatibilityPolicy(
+    default_action="run_segment",
+    action_aliases={
+        "rebuild_episode": "assemble_episode",
+        "adapt_source": "adapt_long_text",
+        "audit_story": "review_story",
+        "design_plan": "design_short_video",
+        "generate_assets": "design_visual_assets",
+        "produce_segment": "run_segment",
+    },
+    numeric_text_fields=frozenset({"target_seconds"}),
+    json_text_fields=frozenset({"dialogue"}),
+    ratio_fields=frozenset({"ratio"}),
+)
+
+
 CONTRACTS: tuple[ExtensionContract, ...] = (
     ExtensionContract(
         package_ids=("drama_studio",),
@@ -88,6 +104,7 @@ CONTRACTS: tuple[ExtensionContract, ...] = (
         presentation_repair=_repair_drama_presentation,
         admin_mcp=_DRAMA_ADMIN_MCP,
         action_labels=dict(LEGACY_ACTION_LABELS),
+        input_compatibility=_DRAMA_INPUT_COMPATIBILITY,
     ),
     ExtensionContract(
         package_ids=("drama_episode",),
