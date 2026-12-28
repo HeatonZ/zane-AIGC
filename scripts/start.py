@@ -506,7 +506,7 @@ def main(argv: list[str] | None = None) -> int:
                             project_key="default",
                             admission_gate=admission_gate,
                         )
-                        dispatcher.start()
+                        await dispatcher.start()
                         resources.push_async_callback(dispatcher.stop)
                         host = RuntimeHost(
                             settings=settings, db=db, run_store=run_store,
