@@ -65,9 +65,10 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # Concat export contract; regenerate on the combined schema, never pick a side.
     # v3.8.0 (2026-12-28): story_video retired ideate_topics/write_story/adapt_source;
     # drama_studio then retired ideate_topics/create_story/adapt_long_text/design_short_video.
-    "combined": "3eeb13a6561bb11b776a7af6e16a39ed28e70ead2b490c629eb019bc8ae1b9cc",
+    # editing_plan import adds assemble_episode.editing_plan; refresh projected_actions/combined.
+    "combined": "544540f0f0d950de4597f822a930a22e7a771ce9607f3080a5d06ecf8dac0cb7",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "c6607d0a85531c947f373b10da0cab9d971528b2207370ed493d636b479dea5b",
+    "projected_actions": "59b0ad80ae3f7c8ae95071066bf0fb0b61fc815afe2fdfa415a02b3f9c05ea59",
     "projected_resources": "8536f6c424e25fdd8262f8cf02bea1fcf657809d2c149f3ea75f79bcc24e1210",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

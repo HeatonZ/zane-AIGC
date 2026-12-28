@@ -32,6 +32,220 @@ function parseJsonArrayInput(raw, fieldName) {
   return parsed;
 }
 
+function editingPlanError(code, detail) {
+  const error = new Error(`${code}: ${detail}`);
+  error.code = code;
+  return error;
+}
+
+function parseEditingPlanInput(raw) {
+  let parsed = raw;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw editingPlanError("EDITING_PLAN_INVALID", "editing_plan 必须为对象或合法 JSON 对象字符串");
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw editingPlanError("EDITING_PLAN_INVALID", "editing_plan 必须为对象或 JSON 对象字符串");
+  }
+  return parsed;
+}
+
+function finiteNumber(value) {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function mediaBasename(value) {
+  const raw = typeof value === "string" ? value : fileEntryUrl(value);
+  const clean = String(raw || "").trim().split(/[?#]/, 1)[0].replace(/\\/g, "/");
+  const base = clean.slice(clean.lastIndexOf("/") + 1);
+  try {
+    return decodeURIComponent(base);
+  } catch {
+    return base;
+  }
+}
+
+function normalizeMediaBasename(value) {
+  const base = mediaBasename(value).toLowerCase().replace(/^media-\d+-/, "");
+  if (!base) return [];
+  return [...new Set([
+    base,
+    base.replace(/-[0-9a-f]{8}(?=\.[^.]+$)/, ""),
+  ].filter(Boolean))];
+}
+
+function segmentFileBasenames(file) {
+  const values = typeof file === "string"
+    ? [file]
+    : (file && typeof file === "object"
+      ? [file.name, file.url, file.previewUrl, file.path, file.locator?.value]
+      : []);
+  return values.flatMap(value => normalizeMediaBasename(value));
+}
+
+function mapEditingPlanCaptions(captions) {
+  if (captions == null) return { overlays: [], count: 0 };
+  if (typeof captions !== "object" || Array.isArray(captions)) {
+    throw editingPlanError("EDITING_PLAN_INVALID", "captions 必须为对象");
+  }
+  if (!Array.isArray(captions.cues) || captions.cues.length < 1 || captions.cues.length > 150) {
+    throw editingPlanError("EDITING_PLAN_INVALID", "captions.cues 必须为 1–150 条");
+  }
+  const style = captions.style == null ? {} : captions.style;
+  if (!style || typeof style !== "object" || Array.isArray(style)) {
+    throw editingPlanError("EDITING_PLAN_INVALID", "captions.style 必须为对象");
+  }
+  const fontSize = style.fontSize == null ? 0.032 : style.fontSize;
+  if (!finiteNumber(fontSize) || fontSize <= 0) {
+    throw editingPlanError("EDITING_PLAN_INVALID", "captions.style.fontSize 必须为正数");
+  }
+  const overlays = captions.cues.map((cue, index) => {
+    if (!cue || typeof cue !== "object" || Array.isArray(cue)) {
+      throw editingPlanError("EDITING_PLAN_INVALID", `captions.cues[${index}] 必须为对象`);
+    }
+    if (typeof cue.text !== "string" || !cue.text.trim()) {
+      throw editingPlanError("EDITING_PLAN_INVALID", `captions.cues[${index}].text 不能为空`);
+    }
+    if (!finiteNumber(cue.start) || cue.start < 0 || !finiteNumber(cue.end) || cue.end <= cue.start) {
+      throw editingPlanError("EDITING_PLAN_INVALID", `captions.cues[${index}] 的 start/end 无效`);
+    }
+    return {
+      type: "text",
+      text: cue.text.trim(),
+      startSec: cue.start,
+      endSec: cue.end,
+      position: "bottom",
+      fontSize: Math.max(1, Math.round(fontSize * 1920)),
+    };
+  });
+  return { overlays, count: overlays.length };
+}
+
+function buildEditingPlanImport(plan, target) {
+  if (!plan || typeof plan !== "object" || Array.isArray(plan)) {
+    throw editingPlanError("EDITING_PLAN_INVALID", "editing_plan 必须为对象或 JSON 对象字符串");
+  }
+  if (plan.schema !== "zane.editing_plan/v1") {
+    throw editingPlanError("EDITING_PLAN_INVALID", "editing_plan.schema 必须为 zane.editing_plan/v1");
+  }
+  if (!Array.isArray(plan.media) || plan.media.length === 0) {
+    throw editingPlanError("EDITING_PLAN_INVALID", "editing_plan.media 必须为非空数组");
+  }
+  const mediaById = new Map();
+  let videoCount = 0;
+  for (let index = 0; index < plan.media.length; index++) {
+    const media = plan.media[index];
+    if (!media || typeof media !== "object" || Array.isArray(media)) {
+      throw editingPlanError("EDITING_PLAN_INVALID", `media[${index}] 必须为对象`);
+    }
+    const id = typeof media.id === "string" ? media.id.trim() : "";
+    const kind = String(media.kind || "").trim().toLowerCase();
+    if (!id || !["video", "audio"].includes(kind) || typeof media.path !== "string" || !media.path.trim()) {
+      throw editingPlanError("EDITING_PLAN_INVALID", `media[${index}] 必须包含有效的 id/kind/path`);
+    }
+    if (mediaById.has(id)) {
+      throw editingPlanError("EDITING_PLAN_INVALID", `media[${index}].id 重复：${id}`);
+    }
+    if (kind === "video") videoCount++;
+    mediaById.set(id, { kind, path: media.path.trim() });
+  }
+  if (videoCount === 0) {
+    throw editingPlanError("EDITING_PLAN_INVALID", "editing_plan.media 至少需要 1 个 video");
+  }
+  if (!Array.isArray(plan.clips) || plan.clips.length < 1 || plan.clips.length > 60) {
+    throw editingPlanError("EDITING_PLAN_INVALID", "editing_plan.clips 必须为 1–60 条");
+  }
+  const normalizedClips = plan.clips.map((clip, index) => {
+    if (!clip || typeof clip !== "object" || Array.isArray(clip)) {
+      throw editingPlanError("EDITING_PLAN_INVALID", `clips[${index}] 必须为对象`);
+    }
+    const mediaId = typeof clip.media === "string" ? clip.media.trim() : "";
+    const media = mediaById.get(mediaId);
+    if (!media || media.kind !== "video") {
+      throw editingPlanError("EDITING_PLAN_INVALID", `clips[${index}].media 必须引用有效的 video media`);
+    }
+    const sourceIn = clip.sourceIn == null ? 0 : clip.sourceIn;
+    if (!finiteNumber(sourceIn) || sourceIn < 0) {
+      throw editingPlanError("EDITING_PLAN_INVALID", `clips[${index}].sourceIn 必须为非负数`);
+    }
+    if (!finiteNumber(clip.sourceOut) || clip.sourceOut <= sourceIn) {
+      throw editingPlanError("EDITING_PLAN_INVALID", `clips[${index}].sourceOut 必须大于 sourceIn`);
+    }
+    const speed = clip.speed == null ? 1 : clip.speed;
+    if (!finiteNumber(speed) || speed <= 0) {
+      throw editingPlanError("EDITING_PLAN_INVALID", `clips[${index}].speed 必须为正数`);
+    }
+    return {
+      mediaId,
+      mediaPath: media.path,
+      sourceIn,
+      sourceOut: clip.sourceOut,
+      durationSec: Number(((clip.sourceOut - sourceIn) / speed).toFixed(6)),
+    };
+  });
+  if (plan.audio != null && !Array.isArray(plan.audio)) {
+    throw editingPlanError("EDITING_PLAN_INVALID", "editing_plan.audio 必须为数组");
+  }
+  const unsupported = [];
+  if (Array.isArray(plan.audio) && plan.audio.length > 0) unsupported.push("audio");
+  if (Object.hasOwn(plan, "title") && plan.title != null) unsupported.push("title");
+  if (unsupported.length > 0) {
+    throw editingPlanError(
+      "EDITING_PLAN_UNSUPPORTED",
+      `editing_plan 暂不支持 ${unsupported.join("/")}；请仅导入 clips 与 captions`,
+    );
+  }
+  const captions = mapEditingPlanCaptions(plan.captions);
+
+  const completedSegments = Object.values(target.segments || {})
+    .filter(seg => seg && typeof seg.segment === "string" && seg.status === "completed"
+      && seg.sceneRunId && Array.isArray(seg.files) && seg.files.length > 0)
+    .sort((a, b) => a.segment.localeCompare(b.segment, "en", { numeric: true }));
+  const searchableSegments = completedSegments.map(seg => ({
+    segment: seg.segment,
+    basenames: new Set(seg.files.flatMap(segmentFileBasenames)),
+  }));
+  const resolvedSegments = normalizedClips.map((clip) => {
+    const candidates = normalizeMediaBasename(clip.mediaPath);
+    const matches = searchableSegments.filter(entry =>
+      candidates.some(candidate => entry.basenames.has(candidate)),
+    );
+    return matches.length === 1 ? matches[0].segment : null;
+  });
+  let usedOrderFallback = false;
+  if (resolvedSegments.some(segment => segment == null)) {
+    if (completedSegments.length === normalizedClips.length && completedSegments.length > 0) {
+      usedOrderFallback = true;
+      for (let index = 0; index < resolvedSegments.length; index++) {
+        resolvedSegments[index] = completedSegments[index].segment;
+      }
+    } else {
+      const unresolved = normalizedClips
+        .map((clip, index) => resolvedSegments[index] == null ? `clips[${index}](${clip.mediaId})` : null)
+        .filter(Boolean);
+      throw editingPlanError(
+        "EDITING_PLAN_UNMAPPED",
+        `无法把 ${unresolved.join("、")} 映射到本集已完成分段；v1 仅支持同一集已登记分段`,
+      );
+    }
+  }
+  const clips = normalizedClips.map((clip, index) => ({
+    segment: resolvedSegments[index],
+    trim_start: clip.sourceIn,
+    trim_end: clip.sourceOut,
+    duration_sec: clip.durationSec,
+  }));
+  return {
+    clips,
+    captionOverlays: captions.overlays,
+    captionsMapped: captions.count,
+    usedOrderFallback,
+  };
+}
+
 function fileEntryUrl(item) {
   if (typeof item === "string") return item;
   if (!item || typeof item !== "object") return "";
@@ -62,15 +276,40 @@ export async function rebuildEpisode({ framework, inputs, log }) {
   const inherited = resolveInheritedContext(inputs, target, seriesDoc);
   const formatPreset = resolveFormatPreset(inherited.format_preset, inherited.format_overrides);
 
-  const rawClips = parseJsonArrayInput(inputs.clips ?? inputs.edit_list, "clips");
+  let rawClips = parseJsonArrayInput(inputs.clips ?? inputs.edit_list, "clips");
   const rawOverlays = parseJsonArrayInput(inputs.overlays, "overlays");
   const rawSfx = parseJsonArrayInput(inputs.sfx_tracks, "sfx_tracks");
   const rawFx = parseJsonArrayInput(inputs.fx_events, "fx_events");
   const rawDub = parseJsonArrayInput(inputs.dub_tracks, "dub_tracks");
+  const editingPlanProvided = inputs.editing_plan != null
+    && !(typeof inputs.editing_plan === "string" && inputs.editing_plan.trim() === "");
+  if (editingPlanProvided && rawClips.length > 0) {
+    throw editingPlanError("EDITING_PLAN_CONFLICT", "clips 与 editing_plan 不能同时传入");
+  }
   const autoJCutSec = inputs.auto_j_cut_sec != null && Number.isFinite(Number(inputs.auto_j_cut_sec))
     ? Math.max(0, Math.min(2.0, Number(inputs.auto_j_cut_sec)))
     : 0.2;
   const allowPartial = inputs.allow_partial === true || inputs.completed_only === true;
+  let editingPlanImport = null;
+  let editingPlanCaptionOverlays = [];
+  let editingPlanHasCaptions = false;
+  const editingPlanWarnings = [];
+  if (editingPlanProvided) {
+    const imported = buildEditingPlanImport(parseEditingPlanInput(inputs.editing_plan), target);
+    rawClips = imported.clips;
+    editingPlanCaptionOverlays = imported.captionOverlays;
+    editingPlanHasCaptions = imported.captionsMapped > 0;
+    editingPlanImport = {
+      clips: imported.clips,
+      captionsMapped: imported.captionsMapped,
+      usedOrderFallback: imported.usedOrderFallback,
+    };
+    if (imported.usedOrderFallback) {
+      const warning = "used_order_fallback: editing_plan 媒体名无法唯一映射到本集已完成分段，已按 clips 顺序与分段顺序一一对应";
+      editingPlanWarnings.push(warning);
+      log("warn", warning, { episodeKey: key });
+    }
+  }
   let planSegments;
   let segments;
   let skippedSegments = [];
@@ -169,18 +408,21 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     segments = targetList.map(seg => seg.segment);
   }
 
-  const explicitOverlays = rawOverlays
-    .filter(ov => ov && typeof ov === "object" && typeof ov.text === "string" && ov.text.trim())
-    .map(ov => ({
-      type: String(ov.type || "text").trim().toLowerCase(),
-      text: ov.text.trim(),
-      startSec: Number.isFinite(Number(ov.start_sec ?? ov.startSec)) ? Math.max(0, Number(ov.start_sec ?? ov.startSec)) : 0,
-      endSec: Number.isFinite(Number(ov.end_sec ?? ov.endSec)) ? Math.max(0.1, Number(ov.end_sec ?? ov.endSec)) : 3,
-      position: String(ov.position || "bottom").trim(),
-      ...(Number.isFinite(Number(ov.font_size ?? ov.fontSize)) ? { fontSize: Number(ov.font_size ?? ov.fontSize) } : {}),
-      ...(typeof ov.color === "string" && ov.color.trim() ? { color: ov.color.trim() } : {}),
-    }));
-  const autoSubtitlesEnabled = inputs.auto_subtitles !== false;
+  const explicitOverlays = [
+    ...editingPlanCaptionOverlays,
+    ...rawOverlays
+      .filter(ov => ov && typeof ov === "object" && typeof ov.text === "string" && ov.text.trim())
+      .map(ov => ({
+        type: String(ov.type || "text").trim().toLowerCase(),
+        text: ov.text.trim(),
+        startSec: Number.isFinite(Number(ov.start_sec ?? ov.startSec)) ? Math.max(0, Number(ov.start_sec ?? ov.startSec)) : 0,
+        endSec: Number.isFinite(Number(ov.end_sec ?? ov.endSec)) ? Math.max(0.1, Number(ov.end_sec ?? ov.endSec)) : 3,
+        position: String(ov.position || "bottom").trim(),
+        ...(Number.isFinite(Number(ov.font_size ?? ov.fontSize)) ? { fontSize: Number(ov.font_size ?? ov.fontSize) } : {}),
+        ...(typeof ov.color === "string" && ov.color.trim() ? { color: ov.color.trim() } : {}),
+      })),
+  ];
+  const autoSubtitlesEnabled = !editingPlanHasCaptions && inputs.auto_subtitles !== false;
   let customSubtitleStyle = null;
   if (inputs.subtitle_style !== undefined && inputs.subtitle_style !== null && inputs.subtitle_style !== "") {
     if (typeof inputs.subtitle_style === "string") {
@@ -393,6 +635,8 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       file: result.url,
       result: [result.url],
       segments,
+      ...(editingPlanImport ? { editingPlanImport } : {}),
+      ...(editingPlanWarnings.length ? { warnings: editingPlanWarnings } : {}),
       ...(allowPartial ? {
         isPartial: skippedSegments.length > 0,
         skippedSegments,
