@@ -8,6 +8,7 @@ from hashlib import sha256
 from io import BytesIO
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -1257,10 +1258,12 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
 
 
 class _FakeServeManager:
-    def __init__(self, *, start_error: Exception | None = None, render_error: Exception | None = None) -> None:
+    def __init__(self, *, start_error: Exception | None = None, render_error: Exception | None = None,
+                 video_bytes: bytes = MP4) -> None:
         self.calls: list[tuple[object, ...]] = []
         self.start_error = start_error
         self.render_error = render_error
+        self.video_bytes = video_bytes
 
     async def ensure_started(self, **kwargs: object) -> None:
         self.calls.append(("ensure", kwargs))
@@ -1281,7 +1284,7 @@ class _FakeServeManager:
         self.calls.append(("video", prompt, kwargs))
         if self.render_error is not None:
             raise self.render_error
-        return MP4
+        return self.video_bytes
 
 
 class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
@@ -1580,7 +1583,13 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         guide = self.root / "runs" / str(self.run_id) / "inputs" / "files" / "previs.mp4"
         guide.parent.mkdir(parents=True, exist_ok=True)
         guide.write_bytes(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
-        manager = _FakeServeManager()
+        # Explicit none now verifies render bytes with real ffprobe. Keep the
+        # original guide/data-URI assertions, but supply an actual silent MP4.
+        rendered = self.root / "silent-render.mp4"
+        subprocess.run([shutil.which("ffmpeg"), "-v", "error", "-y", "-f", "lavfi", "-i",
+                        "color=c=blue:s=64x64:r=24:d=3", "-frames:v", "49", "-an", "-c:v", "libx264",
+                        str(rendered)], check=True, capture_output=True)
+        manager = _FakeServeManager(video_bytes=rendered.read_bytes())
         provider = await self._provider(manager=manager)
         result = await provider.execute(
             self._ctx(
