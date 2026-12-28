@@ -1641,12 +1641,14 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
     async def test_postcommit_cancel_callback_and_deadline_cannot_turn_success_into_fallback_or_rollback(self) -> None:
         from backend.domains.packages import concat_backend
         original = concat_backend._Publication.discard
+        deadline = 3.0
         for mode in ("task", "callback", "deadline"):
             cancelled = False
             execution, target, _snapshots = self.previous_export(f"postcommit-{mode}", True, emit=False)
             execution = PackageExecution("drama_studio", execution.package_run_id, self.owner, self.owner.user_id,
                                          is_cancel_requested=lambda: cancelled)
             injected = False
+            started = 0.0
 
             def discard(publication):
                 nonlocal cancelled, injected
@@ -1658,10 +1660,15 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                     elif mode == "callback":
                         cancelled = True
                     else:
-                        time.sleep(0.9)
+                        # Block past the deadline measured from the start of
+                        # this compose, without assuming how fast the fake
+                        # export itself is. The publication commit has
+                        # already happened before discard runs.
+                        time.sleep(max(deadline - (time.monotonic() - started), 0.0) + 0.2)
 
             with self.subTest(mode=mode), mock.patch.object(concat_backend._Publication, "discard", discard), \
-                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.8):
+                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", deadline):
+                started = time.monotonic()
                 pending = asyncio.create_task(self.compose(self.plan(exportBackendFallback=False), execution=execution))
                 try:
                     result = await pending
