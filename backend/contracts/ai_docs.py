@@ -10,9 +10,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
-
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE_DIR = Path(__file__).resolve().parent / "guide"
 
@@ -41,7 +41,13 @@ TOOLS_HEADER = (
 def _external_data_dir() -> Path:
     """Pick a stable scratch dir outside source_root, regardless of TMPDIR/TEMP/TMP."""
     candidates = [Path(os.environ[key]) for key in ("TMPDIR", "TEMP", "TMP") if os.environ.get(key)]
-    candidates.extend((Path.home() / ".cache", ROOT.parent))
+    try:
+        candidates.append(Path.home() / ".cache")
+    except RuntimeError:
+        # Restricted/sandboxed shells (e.g. Windows without USERPROFILE/HOME)
+        # cannot resolve Path.home(); fall through to ROOT.parent.
+        pass
+    candidates.append(ROOT.parent)
     source = ROOT.resolve()
     for candidate in candidates:
         base = candidate.resolve()
@@ -207,6 +213,94 @@ def render_ai_contracts() -> dict[str, str]:
     return {key: value.replace("\r\n", "\n") for key, value in result.items()}
 
 
+_OP_HEADING_RE = re.compile(r"^## (\S+)", re.MULTILINE)
+_TOOL_ROW_RE = re.compile(r"^\| `([A-Za-z0-9_.-]+)` \|", re.MULTILINE)
+_GUIDE_DOC_NAMES = frozenset(
+    {
+        "docs/ai-foundation.md",
+        "docs/ai-operator.md",
+        "docs/ai-operator-changelog.md",
+    }
+)
+
+
+def _format_id_list(values: list[str], *, limit: int = 8) -> str:
+    if len(values) <= limit:
+        return ", ".join(values)
+    head = ", ".join(values[:limit])
+    return f"{head} ... (+{len(values) - limit})"
+
+
+def _summarize_drift(name: str, actual: str, expected: str) -> str:
+    """Return a concise semantic summary of why a generated contract artifact drifted."""
+    if not actual:
+        return "文件缺失"
+    if name in _GUIDE_DOC_NAMES:
+        return "静态指南与 backend/contracts/guide/ 不一致"
+    if name == "docs/ai-openapi.json":
+        try:
+            actual_doc = json.loads(actual)
+            expected_doc = json.loads(expected)
+        except json.JSONDecodeError:
+            return "OpenAPI JSON 无法解析"
+        if not isinstance(actual_doc, dict) or not isinstance(expected_doc, dict):
+            return "OpenAPI 顶层结构变化"
+        actual_ops = {
+            str(item.get("opId")): item
+            for item in actual_doc.get("x-zane-operations", [])
+            if isinstance(item, dict) and item.get("opId")
+        }
+        expected_ops = {
+            str(item.get("opId")): item
+            for item in expected_doc.get("x-zane-operations", [])
+            if isinstance(item, dict) and item.get("opId")
+        }
+        added_ops = sorted(expected_ops.keys() - actual_ops.keys())
+        removed_ops = sorted(actual_ops.keys() - expected_ops.keys())
+        changed_ops = sorted(
+            op_id for op_id in (actual_ops.keys() & expected_ops.keys()) if actual_ops[op_id] != expected_ops[op_id]
+        )
+        parts: list[str] = []
+        if added_ops:
+            parts.append(f"+opId[{_format_id_list(added_ops)}]")
+        if removed_ops:
+            parts.append(f"-opId[{_format_id_list(removed_ops)}]")
+        if changed_ops:
+            parts.append(f"~opId[{_format_id_list(changed_ops)}]")
+        actual_paths = set((actual_doc.get("paths") or {}).keys())
+        expected_paths = set((expected_doc.get("paths") or {}).keys())
+        added_paths = sorted(expected_paths - actual_paths)
+        removed_paths = sorted(actual_paths - expected_paths)
+        if added_paths:
+            parts.append(f"+path[{_format_id_list(added_paths, limit=5)}]")
+        if removed_paths:
+            parts.append(f"-path[{_format_id_list(removed_paths, limit=5)}]")
+        return "; ".join(parts) if parts else "schema/组件定义或元数据变化"
+    if name == "docs/ai-operations.md":
+        actual_ops = set(_OP_HEADING_RE.findall(actual))
+        expected_ops = set(_OP_HEADING_RE.findall(expected))
+        added = sorted(expected_ops - actual_ops)
+        removed = sorted(actual_ops - expected_ops)
+        parts = []
+        if added:
+            parts.append(f"+op[{_format_id_list(added)}]")
+        if removed:
+            parts.append(f"-op[{_format_id_list(removed)}]")
+        return "; ".join(parts) if parts else "操作摘要或顺序变化"
+    if name == "docs/ai-tools.md":
+        actual_tools = set(_TOOL_ROW_RE.findall(actual))
+        expected_tools = set(_TOOL_ROW_RE.findall(expected))
+        added = sorted(expected_tools - actual_tools)
+        removed = sorted(actual_tools - expected_tools)
+        parts = []
+        if added:
+            parts.append(f"+tool[{_format_id_list(added)}]")
+        if removed:
+            parts.append(f"-tool[{_format_id_list(removed)}]")
+        return "; ".join(parts) if parts else "工具说明或入口表格变化"
+    return "内容不一致"
+
+
 def write_or_check(root: Path, *, check: bool) -> bool:
     """Write all generated documents, or return True when any document drifted."""
     contracts = render_ai_contracts()
@@ -217,14 +311,14 @@ def write_or_check(root: Path, *, check: bool) -> bool:
         if check:
             actual = target.read_text(encoding="utf-8").replace("\r\n", "\n") if target.exists() else ""
             if actual != expected:
-                print(f"AI contract drift: {name}; run bun run docs:ai")
+                summary = _summarize_drift(name, actual, expected)
+                print(f"AI contract drift: {name} ({summary}); run bun run docs:ai (or bun run check:fast:fix)")
                 drift = True
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(expected, encoding="utf-8", newline="\n")
             print(f"Generated {name}")
     return drift
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate AI contract documents from backend sources.")

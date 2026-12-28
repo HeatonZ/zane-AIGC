@@ -6,7 +6,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const fast = process.argv.slice(2).includes("--fast");
+const cliArgs = process.argv.slice(2);
+const fast = cliArgs.includes("--fast");
+const fix = cliArgs.includes("--fix") || cliArgs.includes("--sync-contracts");
 const bun = process.env.ZANE_BUN ?? "bun";
 
 function spawnScript(script, stdio) {
@@ -70,6 +72,16 @@ function runParallel(gates) {
 }
 
 const started = Date.now();
+if (fix) {
+  console.log("Syncing AI contract artifacts via `bun run docs:ai` before running static gates...\n");
+  const syncCode = await run("docs:ai", "docs:ai");
+  if (syncCode !== 0) {
+    console.error("\ndocs:ai failed; stopping before static gates.");
+    console.error(`Total ${((Date.now() - started) / 1000).toFixed(1)}s`);
+    process.exit(1);
+  }
+  console.log("");
+}
 const typeGate = fast ? "typecheck" : "build";
 console.log(`Running [${typeGate} | lint | worktree:check | docs:ai:check | docs:structure:check | test:python]` +
   (fast ? " (pre-flight only).\n" : " -> test\n"));

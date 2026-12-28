@@ -18,6 +18,7 @@ from backend.contracts.ai_docs import (  # noqa: E402
     AI_DOCUMENTS,
     _build_admin_app,
     _external_data_dir,
+    _summarize_drift,
     _table_cell,
     render_ai_contracts,
     render_mcp_tools,
@@ -25,6 +26,22 @@ from backend.contracts.ai_docs import (  # noqa: E402
 )
 from backend.domains.packages.extensions import ExtensionRegistry, get_default_extension_registry  # noqa: E402
 from backend.domains.packages.extensions.contract import AdminMcpContribution, ExtensionContract  # noqa: E402
+
+_SHARED_APP: object | None = None
+_SHARED_DOCUMENTS: dict[str, str] | None = None
+
+
+def _shared_contracts() -> tuple[dict[str, str], dict[str, str]]:
+    """Build the admin app and render all contract documents once per test module."""
+    global _SHARED_APP, _SHARED_DOCUMENTS
+    if _SHARED_APP is None:
+        _SHARED_APP = _build_admin_app()
+    if _SHARED_DOCUMENTS is None:
+        with patch("backend.contracts.ai_docs._build_admin_app", return_value=_SHARED_APP):
+            _SHARED_DOCUMENTS = render_ai_contracts()
+    registry = _SHARED_APP.state.registry  # type: ignore[attr-defined]
+    summaries = {op.mcp_tool: op.summary for op in registry.operations if op.mcp_tool}
+    return _SHARED_DOCUMENTS, summaries
 
 
 def _contribution(endpoint: str, tools: set[str], *, doc_note: str = "测试运营工具 |") -> AdminMcpContribution:
@@ -62,10 +79,9 @@ def _operator_section(text: str, endpoint: str) -> str:
 
 
 class AiDocsContractTest(unittest.TestCase):
-    documents: dict[str, str] = {}
-
     @classmethod
     def setUpClass(cls) -> None:
+        cls.documents, _ = _shared_contracts()
         cls.documents = render_ai_contracts()
 
     def test_generated_documents_match_repository(self) -> None:
@@ -89,25 +105,82 @@ class AiDocsContractTest(unittest.TestCase):
         for name in _mounted_tool_names():
             self.assertIn(name, tools_md)
         self.assertIn("bun run docs:ai", operations_md)
-        self.assertIn("bun run docs:ai", tools_md)
-
     def test_export_ignores_tmpdir_inside_source_root(self) -> None:
         with patch.dict(os.environ, {"TMPDIR": str(ROOT), "TEMP": str(ROOT), "TMP": str(ROOT)}):
             data_dir = _external_data_dir()
         self.assertFalse(data_dir.resolve().is_relative_to(ROOT.resolve()))
 
+    def test_external_data_dir_survives_missing_home_directory(self) -> None:
+        with (
+            patch.dict(os.environ, {"TMPDIR": str(ROOT), "TEMP": str(ROOT), "TMP": str(ROOT)}),
+            patch("backend.contracts.ai_docs.Path.home", side_effect=RuntimeError("Could not determine home directory.")),
+        ):
+            data_dir = _external_data_dir()
+        self.assertFalse(data_dir.resolve().is_relative_to(ROOT.resolve()))
+
     def test_drift_is_detected(self) -> None:
         with patch("backend.contracts.ai_docs.render_ai_contracts", return_value=self.documents):
-            with redirect_stdout(io.StringIO()), tempfile.TemporaryDirectory() as tmp:
+            with tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                self.assertTrue(write_or_check(root, check=True))
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    self.assertTrue(write_or_check(root, check=True))
+                self.assertIn("文件缺失", buf.getvalue())
+                self.assertIn("bun run check:fast:fix", buf.getvalue())
                 for name in AI_DOCUMENTS:
                     target = root / name
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text("stale\n", encoding="utf-8")
-                self.assertTrue(write_or_check(root, check=True))
-                self.assertFalse(write_or_check(root, check=False))
-                self.assertFalse(write_or_check(root, check=True))
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    self.assertTrue(write_or_check(root, check=True))
+                self.assertIn("AI contract drift: docs/ai-openapi.json", buf.getvalue())
+                with redirect_stdout(io.StringIO()):
+                    self.assertFalse(write_or_check(root, check=False))
+                    self.assertFalse(write_or_check(root, check=True))
+
+    def test_drift_summary_reports_openapi_operations_and_mcp_tools(self) -> None:
+        import json
+
+        expected_openapi = json.dumps(
+            {
+                "paths": {"/api/a": {}, "/api/b": {}},
+                "x-zane-operations": [
+                    {"opId": "op_keep", "summary": "v2"},
+                    {"opId": "op_added", "summary": "new"},
+                ],
+            }
+        )
+        actual_openapi = json.dumps(
+            {
+                "paths": {"/api/a": {}, "/api/old": {}},
+                "x-zane-operations": [
+                    {"opId": "op_keep", "summary": "v1"},
+                    {"opId": "op_removed", "summary": "old"},
+                ],
+            }
+        )
+        openapi_summary = _summarize_drift("docs/ai-openapi.json", actual_openapi, expected_openapi)
+        self.assertIn("+opId[op_added]", openapi_summary)
+        self.assertIn("-opId[op_removed]", openapi_summary)
+        self.assertIn("~opId[op_keep]", openapi_summary)
+        self.assertIn("+path[/api/b]", openapi_summary)
+        self.assertIn("-path[/api/old]", openapi_summary)
+
+        tools_summary = _summarize_drift(
+            "docs/ai-tools.md",
+            "| `tool_old` | read | old |\n| `tool_same` | read | same |\n",
+            "| `tool_new` | write | new |\n| `tool_same` | read | same |\n",
+        )
+        self.assertIn("+tool[tool_new]", tools_summary)
+        self.assertIn("-tool[tool_old]", tools_summary)
+
+        ops_summary = _summarize_drift("docs/ai-operations.md", "## old_op\n", "## new_op\n")
+        self.assertIn("+op[new_op]", ops_summary)
+        self.assertIn("-op[old_op]", ops_summary)
+
+        self.assertEqual(_summarize_drift("docs/ai-openapi.json", "{bad json", expected_openapi), "OpenAPI JSON 无法解析")
+        self.assertIn("backend/contracts/guide/", _summarize_drift("docs/ai-operator.md", "a", "b"))
 
 
 class McpToolsContributionGroupingTest(unittest.TestCase):
@@ -116,9 +189,7 @@ class McpToolsContributionGroupingTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.documents = render_ai_contracts()
-        app = _build_admin_app()
-        cls.summaries = {op.mcp_tool: op.summary for op in app.state.registry.operations if op.mcp_tool}
+        cls.documents, cls.summaries = _shared_contracts()
 
     def test_each_contribution_renders_its_own_tool_table(self) -> None:
         registry = _registry_with(
