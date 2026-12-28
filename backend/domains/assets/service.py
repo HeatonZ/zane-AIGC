@@ -649,12 +649,39 @@ class AssetService:
                 or not attempt or context.get("token") != attempt):
             raise ApiError(409, "ASSET_SOURCE_UNVERIFIED", "本次上传不可回收")
         target = resolve_contained_path(self._blob_root, row.blob_relpath)
-        deleted = await self._repo.delete_package_upload(
-            asset_id, owner_user_id=owner_user_id, project=project, blob_relpath=row.blob_relpath
-        )
+        quarantine = target.with_name(f".discard-{uuid.uuid4().hex}-{target.name}")
+        quarantined = False
+        if target.exists():
+            try:
+                os.replace(target, quarantine)
+            except OSError as exc:
+                raise ApiError(409, "ASSET_CLEANUP_BLOCKED", "本次上传文件正被占用，素材记录保留") from exc
+            quarantined = True
+        try:
+            deleted = await self._repo.delete_package_upload(
+                asset_id, owner_user_id=owner_user_id, project=project, blob_relpath=row.blob_relpath
+            )
+        except BaseException:
+            if quarantined:
+                self._restore_quarantined_blob(quarantine, target)
+            raise
         if not deleted:
+            if quarantined:
+                self._restore_quarantined_blob(quarantine, target)
             raise ApiError(409, "ASSET_SOURCE_UNVERIFIED", "本次上传不可回收")
-        target.unlink(missing_ok=True)
+        if quarantined:
+            try:
+                quarantine.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    @staticmethod
+    def _restore_quarantined_blob(quarantine: Path, target: Path) -> None:
+        if quarantine.exists() and not target.exists():
+            try:
+                os.replace(quarantine, target)
+            except OSError:
+                return
 
     async def update_asset(
         self, asset_id: str, req: AssetUpdateRequest, *, owner_scope: str | None = None

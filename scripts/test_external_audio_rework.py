@@ -772,6 +772,71 @@ class AttemptAssetTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((blobs / fresh_row.blob_relpath).exists())
         self.assertEqual(len([p for p in blobs.rglob("*") if p.is_file()]), 2)
 
+    async def test_locked_blob_never_loses_the_db_row_first(self):
+        from backend.domains.assets.repo import MemoryAssetRepo
+        from backend.domains.assets.service import AssetService
+        repo = MemoryAssetRepo()
+        blobs = self.root / "assets"
+        service = AssetService(repo, blob_root=blobs)
+        saved = await service.upload_asset(raw_bytes=b"locked", raw_filename_header="audio.wav", asset_id=None,
+            name="locked", kind="audio", project="drama_studio", owner_user_id="owner", expected_revision=None,
+            enforce_quota=False, package_attempt={"packageRunId": "parent", "token": "a" * 32})
+        row = await repo.get_asset(saved.assetId)
+        with patch("backend.domains.assets.service.os.replace", side_effect=PermissionError("sharing violation")):
+            with self.assertRaises(ApiError) as error:
+                await service.discard_package_upload(saved.assetId, package_run_id="parent", owner_user_id="owner",
+                    project="drama_studio", expected_sha256=sha256(b"locked").hexdigest(), attempt="a" * 32)
+        self.assertEqual(error.exception.code, "ASSET_CLEANUP_BLOCKED")
+        self.assertIsNotNone(await repo.get_asset(saved.assetId))
+        self.assertEqual((blobs / row.blob_relpath).read_bytes(), b"locked")
+
+    async def test_db_refusal_after_quarantine_restores_the_attempt_bytes(self):
+        from backend.domains.assets.repo import MemoryAssetRepo
+        from backend.domains.assets.service import AssetService
+        repo = MemoryAssetRepo()
+        blobs = self.root / "assets"
+        service = AssetService(repo, blob_root=blobs)
+        for mode in ("false", "raise"):
+            with self.subTest(mode=mode):
+                saved = await service.upload_asset(raw_bytes=b"restore-me", raw_filename_header="audio.wav", asset_id=None,
+                    name="restore", kind="audio", project="drama_studio", owner_user_id="owner", expected_revision=None,
+                    enforce_quota=False, package_attempt={"packageRunId": "parent", "token": "a" * 32})
+                row = await repo.get_asset(saved.assetId)
+                failure = AsyncMock(return_value=False) if mode == "false" else AsyncMock(side_effect=RuntimeError("db down"))
+                with patch.object(repo, "delete_package_upload", failure):
+                    with self.assertRaises(Exception) as error:
+                        await service.discard_package_upload(saved.assetId, package_run_id="parent", owner_user_id="owner",
+                            project="drama_studio", expected_sha256=sha256(b"restore-me").hexdigest(), attempt="a" * 32)
+                self.assertIsInstance(error.exception, ApiError if mode == "false" else RuntimeError)
+                self.assertIsNotNone(await repo.get_asset(saved.assetId))
+                self.assertEqual((blobs / row.blob_relpath).read_bytes(), b"restore-me")
+                self.assertEqual([p for p in blobs.rglob("*") if p.is_file() and p.name == Path(row.blob_relpath).name],
+                    [blobs / row.blob_relpath])
+
+    async def test_restore_never_overwrites_a_new_file_at_the_attempt_path(self):
+        from backend.domains.assets.repo import MemoryAssetRepo
+        from backend.domains.assets.service import AssetService
+        repo = MemoryAssetRepo()
+        blobs = self.root / "assets"
+        service = AssetService(repo, blob_root=blobs)
+        saved = await service.upload_asset(raw_bytes=b"original", raw_filename_header="audio.wav", asset_id=None,
+            name="occupied", kind="audio", project="drama_studio", owner_user_id="owner", expected_revision=None,
+            enforce_quota=False, package_attempt={"packageRunId": "parent", "token": "a" * 32})
+        row = await repo.get_asset(saved.assetId)
+        target = blobs / row.blob_relpath
+        async def refuse(_asset_id, **_kwargs):
+            target.write_bytes(b"new-owner")
+            return False
+        with patch.object(repo, "delete_package_upload", refuse):
+            with self.assertRaises(ApiError):
+                await service.discard_package_upload(saved.assetId, package_run_id="parent", owner_user_id="owner",
+                    project="drama_studio", expected_sha256=sha256(b"original").hexdigest(), attempt="a" * 32)
+        self.assertIsNotNone(await repo.get_asset(saved.assetId))
+        self.assertEqual(target.read_bytes(), b"new-owner")
+        quarantined = list(blobs.rglob(".discard-*"))
+        self.assertEqual(len(quarantined), 1)
+        self.assertEqual(quarantined[0].read_bytes(), b"original")
+
 
 if __name__ == "__main__":
     unittest.main()
