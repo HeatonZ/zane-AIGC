@@ -94,7 +94,7 @@ async function requestRerun<T>(path: string, init: RequestInit): Promise<T> {
 }
 
 export function previewWorkflowRerun(sourceRunId: string, changes: RerunRequest, signal?: AbortSignal) {
-  return requestRerun<RerunPlan>("/api/v1/runs/" + encodeURIComponent(sourceRunId) + "/rerun/preview", { method: "POST", signal, body: JSON.stringify({ changes }) });
+  return requestRerun<RerunPlan>("/api/v1/runs/" + encodeURIComponent(sourceRunId) + "/rerun/plan", { method: "POST", signal, body: JSON.stringify({ changes }) });
 }
 export function submitWorkflowRerun(sourceRunId: string, changes: RerunRequest, runId?: string, runTitle?: string) {
   return requestRerun<{ runId: string; status: "queued"; rerunPlan: RerunPlan }>("/api/v1/runs/" + encodeURIComponent(sourceRunId) + "/rerun", { method: "POST", body: JSON.stringify({ changes, ...(runId ? { runId } : {}), ...(runTitle ? { runTitle } : {}) }) });

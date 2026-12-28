@@ -96,7 +96,7 @@ export default function App({ userId }: { userId: string }) {
   const [adminRunPackages, setAdminRunPackages] = useState<AdminPackageRunRegistration[]>([]);
   const refreshAdminRunPackages = useCallback(async () => {
     try {
-      const data = await accessApi<{ codePackages?: Array<{ packageId: string; title?: string; enabled?: boolean; status?: string; adminRuns?: Record<string, unknown>; manifest?: { title?: string; adminRuns?: Record<string, unknown> } }> }>("/api/v1/packages");
+      const data = await accessApi<{ codePackages?: Array<{ packageId: string; title?: string; enabled?: boolean; status?: string; adminRuns?: Record<string, unknown>; manifest?: { title?: string; adminRuns?: Record<string, unknown> } }> }>("/api/v1/code-packages");
       setAdminRunPackages(extractAdminRunPackages(data.codePackages ?? []));
     } catch {
       // 场景包列表加载失败时不阻塞管理端主流程

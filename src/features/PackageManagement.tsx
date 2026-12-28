@@ -88,7 +88,7 @@ export default function PackageManagement({
 
   async function attempt(action: () => Promise<void>) { setError(""); try { await action(); } catch (e) { setError((e as Error).message); } }
   async function load() {
-    const data = await accessApi<{ codePackages?: CodePackageEntry[] }>("/api/v1/packages");
+    const data = await accessApi<{ codePackages?: CodePackageEntry[] }>("/api/v1/code-packages");
     setCodePackages(data.codePackages ?? []);
     onPackagesChanged?.();
   }
