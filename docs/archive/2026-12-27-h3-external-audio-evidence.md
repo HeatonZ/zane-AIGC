@@ -2,9 +2,11 @@
 
 ## 状态
 
-**Draft / C 级交付未完成。** 独立评审、delta 复审由上级安排；不升版、不 merge/deploy，不发布场景。实际基线 `753e47f94f76baa6c595b6a9f1a829dd94db1409` / 0.15.47，保留 #352 上游契约校验；不是原 brief 的 eba890f / 0.15.46。
+**Draft / C 级交付未完成。** 首轮独立评审已完成（BLOCK：流程基线）；本次返工的 delta 复审由上级安排，不 merge/deploy、不发布场景。按要求 rebase 到指定基线 `041478f5eec6ed4194eb8e35fc3e4926081f5624` / 0.15.54，分支版本为 0.15.55。原阶段基线 `753e47f94f76baa6c595b6a9f1a829dd94db1409` / 0.15.47，保留 #352 上游契约校验；不是原 brief 的 eba890f / 0.15.46。
 
 计划见 [实施计划](../superpowers/plans/2026-12-27-h3-external-audiocpp.md)，fixture 与发布边界见 [runbook](../guides/h3-external-audio-rollout.md)。最终测试提交 SHA 与本次全量结果记录在 PR 描述/Conversation，不用本页的中间结果冒充最终验证。
+
+> 2026-12-28 独立评审返工后，分支已 rebase 到指定 `origin/main` 提交 `041478f5eec6ed4194eb8e35fc3e4926081f5624`（0.15.54），仅升分支版本为 `0.15.55`。R1–R3、R5、R8 的处理见文末「独立评审返工」；下文保留各历史阶段的原始结论。
 
 ## 红 → 绿证据
 
@@ -103,3 +105,12 @@ Bun 主要缺口：旧 mock-framework 没有 voice handler 或 segment-audio tic
 6. **更丰富时序尚待测。** 多speaker在包层验证；真实多speaker WAV、显式gain/delay、帧格边界、末尾台词、多镜长轨分配需扩大CPU测试。当前统一串接完整轨、zero-delay/unity gain；未声称额外gain/delay公开入参已实现。
 7. **音源分类剩余边界。** 未验证跨包归档/跨owner/外URL/绝对路径全矩阵；现有解析器仍限制本人同包归档及固定版本素材。用户SFX支持整集，不支持produce段内SFX；此边界需明确拒绝/文档接口完善，不能静默忽略。
 8. **未做 GPU/真人实听/生产发布。** 没有调用生产GPU/Tela/audio.cpp，不证实真实模型音色/口型/质量；无独立评审/delta复审。不因CPU测试或变异成功降低验收标准。
+
+## 2026-12-28 独立评审返工（R1 / R2 / R3 / R5 / R8）
+
+- **基线与升版**：按评审要求 rebase 到 `041478f5eec6ed4194eb8e35fc3e4926081f5624`（main 版本 `0.15.54`），根版本仅改为 `0.15.55`，无跟踪锁文件需同步。三处冲突分别保留 README 的两个 main 计划入口与 H3 入口、manifest 的 `emit_editing_plan` 与本 PR 音轨/SFX 字段，以及合并 schema 上重新生成的 pure digest。`docs:ai` 不选任一侧旧 hash；最终 `projected_actions=a377e1084b589d168902755bcf6b112ed15c1758c38977a63eb5823ae7ac36ef`、`combined=c21a30b91e523a0c02e401c367a931553f4fab67e18d8be7b151cd1b4e118138`。
+- **R1 审片取消窗口**：审片 helper 接收/透传本次 AbortSignal，经 `runBoundScene` 执行；取消不被 graceful skip 吞掉。`produce` 在最终 completed 写入前再检查信号。`review-R1-red.log` 五项失败 → `review-R1-green.log` **5 pass / 0 fail**；邻域 **92 pass / 0 fail**。视觉审片中、声音审片中、审片完成后取消均不成功、不写 completed；原顺序与普通审片失败退化断言保留。
+- **R2 完整 dub 覆盖**：`requiresDialogue=true` 的未验证 raw clip 要求正增益且实测时长的 dub 区间并集覆盖整个 trimmed clip；所有缺口之和最多一个输出帧、上限 50ms（另加 `1/48000s` 数值容差）。缺轨报 `DIALOGUE_AUDIO_MISSING`，短/断裂/静音轨报 `DIALOGUE_AUDIO_INCOMPLETE`。0.1s / 1s / 2.9s / 内部缺口 / volume=0 五个反例在 `review-R2-red.log` 为红；修复后 `review-R2-neighbors-green.log` **46/46 OK**。完整/容差内/相邻轨可通过；原 1s-at-0.5s 输入保留为拒绝，原 PCM 起音/静音断言保留在不要求对白的合法邻域。这里证明时间轴覆盖，不证明 ASR 语义。
+- **R3 回收顺序**：仅本次可回收 blob 先隔离、保留字节、unlink 成功，再删 DB 行。rename 或 unlink 占用失败均报 `ASSET_CLEANUP_BLOCKED`，DB 可查询且恢复原路径；DB 拒绝/异常恢复原字节，不覆盖新出现的文件。`review-R3-red.log` 的 locked-rename 反例为红；`review-R3-unlink-red.log` 的 unlink 失败反例为红；最终 `review-R3-green.log` **26/26 OK**（含 host 邻域）。历史/foreign/revision=2/客户标签不能认证回收的原反例全部保留；没有执行真实数据删除。
+- **R5 / R8 部署前置**：runbook 明确目标主机必须有 ffprobe（缺失 H3 返回 503 `H3_RAW_PROBE_UNAVAILABLE`）；部署代码前必须迁移全部有效 H3 publication 为 `audio=none`，旧 `audio=generate` 会硬失败 400 `H3_NATIVE_AUDIO_FORBIDDEN`，无 fallback。本轮没有执行迁移/发布/部署。
+- **最终门禁**：新 head 的完整 `ci:local`、六组变异与精确 Tested SHA 将记录在 PR 描述/Conversation；以上定向结果不替代最终候选全量结果。继续 Draft，不标 Ready、不合并、不部署；真实 GPU/TTS/ASR/生产与 PostgreSQL 多进程回收仍未验证。

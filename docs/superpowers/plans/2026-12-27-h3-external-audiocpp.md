@@ -15,7 +15,7 @@
 - C 级：跨 provider、package、host、回执与媒体归属。基线 `753e47f94f76baa6c595b6a9f1a829dd94db1409` / 0.15.47，比原 brief 多 #352，保留上游。
 - 独立 worktree `feat/h3-external-audiocpp` 已由 setup-worktree.ps1 初始化；先计划提交、Draft PR，再红测实现。
 - 不改 UI、speed、Ming3 basic；不发布生产场景、不访问生产 GPU/Tela、不重启、不删历史/生产数据、不读无关用户系列/会话。
-- Draft 不升版、不合并、不部署；独立评审、delta 复审留给上级。任何红门禁直接报告。
+- 首轮 Draft 不升版、不合并、不部署；独立评审、delta 复审留给上级。任何红门禁直接报告。2026-12-28 评审返工按指示 rebase 到指定基线 `041478f` / 0.15.54，仅将根版本升至 0.15.55，仍保持 Draft、不合并、不部署。
 - 不开放 audio_input 媒体白名单；信后端 provider/receipt/实测，不信 client source 字段。无自动 SFX provider，自动 SFX 请求报错。
 
 ## Acceptance criteria
