@@ -515,8 +515,9 @@ def main(argv: list[str] | None = None) -> int:
                         executor = services["run_executor"]
                         dispatcher = RunDispatcher(
                             run_store=run_store,
-                            target_factory=lambda: RunTarget(executor=executor),
+                            target_provider=lambda: RunTarget(executor=executor),
                             project_key="default",
+                            admission_gate=admission_gate,
                         )
                         dispatcher.start()
                         resources.push_async_callback(dispatcher.stop)
