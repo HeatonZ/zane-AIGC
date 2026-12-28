@@ -65,14 +65,14 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     "base_tools": "550cccab459b0bd7cef1879ef011f230c9dbb159aba7e3a584dd7e7f73c815e9",
     # R1/R2/R3: preserve main's story and drama surface while exposing the
     # Concat export contract; regenerate on the combined schema, never pick a side.
-    # v3.8.0 (2026-12-28): story_video retired ideate_topics/write_story/adapt_source;
+    # v3.8.1 (2026-12-28): story_video keeps retired actions for HTTP admission but omits their MCP tools;
     # drama_studio then retired ideate_topics/create_story/adapt_long_text/design_short_video.
     # editing_plan import adds assemble_episode.editing_plan; refresh projected_actions/combined.
     # render_episode adds one drama_studio action schema; refresh projected_actions/combined.
     # tool-only copy rewrites drama_studio summary/description; refresh projected_resources/combined.
-    "combined": "8732317a12563c7cd4b335b543f3f7d6f1934cb1764aaaba1ec7cbaeb086938e",
+    "combined": "1724226be2a650041550e370ed868c3f97eabfd352b845d82ce7f61354350718",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "a80d24b473bf98dedc53606526174ce46b53511610cccbcbc7d2d891a02765ff",
+    "projected_actions": "dea82c3510465fac070a3fa228f8a4067213c4bc9f3c10fa99ee271361825344",
     "projected_resources": "8471ef5fe5350ef828d7697117d0125722d7322137841524b9246a942ff62f6a",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

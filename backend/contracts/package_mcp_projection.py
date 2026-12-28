@@ -111,6 +111,8 @@ def _project_package_actions(pkg: CodePackageSummary) -> list[_ProjectedAction]:
         for entry in explicit_actions:
             if not isinstance(entry, dict):
                 continue
+            if entry.get("retired") is True:
+                continue
             action_val = str(entry.get("action") or "").strip() or None
             raw_name = str(entry.get("toolName") or action_val or f"run_{pkg.packageId}")
             desc = str(entry.get("description") or f"{pkg.title}：{raw_name}")
