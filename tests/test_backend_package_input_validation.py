@@ -96,8 +96,8 @@ class PackageInputValidationTests(unittest.TestCase):
 
     def test_r3_optional_defaults_preserve_only_declared_legacy_wire_forms(self) -> None:
         fields = [
-            {"key": "auto_j_cut_sec", "type": "number", "defaultValue": 0.2},
-            {"key": "export_backend", "type": "select", "options": ["ffmpeg", "concat"], "defaultValue": "ffmpeg"},
+            {"key": "auto_j_cut_sec", "type": "number", "defaultValue": 0},
+            {"key": "export_backend", "type": "select", "options": ["ffmpeg", "concat"], "defaultValue": "concat"},
         ]
         for value in (0, 0.2, 1, 2, "0", "0.2", " 0.2 ", "bogus", "NaN", None, "", " "):
             with self.subTest(auto_j_cut_sec=value):
@@ -662,6 +662,18 @@ class HttpStartRouteContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertIn("http-ok-1", self.pkg_repo._runs)
         self.assertEqual(len(self.worker.calls), 1)
+
+    async def test_self_package_detail_exposes_concat_and_zero_defaults(self) -> None:
+        response = await self.client.get("/api/v1/self/packages/drama_studio")
+        self.assertEqual(response.status_code, 200, response.text)
+        payload = response.json()
+        self.assertEqual(payload["inputDefaults"]["export_backend"], "concat")
+        self.assertEqual(payload["inputDefaults"]["auto_j_cut_sec"], 0)
+        self.assertIs(payload["inputDefaults"]["export_backend_fallback"], True)
+        fields = {field["key"]: field for field in payload["fields"]}
+        self.assertEqual(fields["export_backend"]["defaultValue"], "concat")
+        self.assertEqual(fields["auto_j_cut_sec"]["defaultValue"], 0)
+        self.assertIs(fields["export_backend_fallback"]["defaultValue"], True)
 
     async def test_result_envelope_is_enforced_on_the_run_path(self) -> None:
         # A worker that returns a non-object payload fails the run with the structured

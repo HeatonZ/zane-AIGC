@@ -19,20 +19,69 @@ async function setup() {
 }
 
 describe("assemble_episode export_backend contract", () => {
-  test("missing, empty, null and explicit ffmpeg preserve the old export plan", async () => {
-    for (const export_backend of [undefined, "", null, "ffmpeg"]) {
+  test("missing, empty and null default to concat with fallback enabled", async () => {
+    for (const export_backend of [undefined, "", null]) {
       const mock = await setup();
-      await mock.pkg.run({ action: "assemble_episode", inputs: { ...mock.inputs, export_backend, export_backend_fallback: false } });
+      await mock.pkg.run({ action: "assemble_episode", inputs: { ...mock.inputs, export_backend } });
       expect(mock.exportPlans).toEqual([{
         kind: "episode-video", title: "导出后端测试 第1集",
         segments: [{
           runId: "source-run", files: ["/source.mp4"], audioMode: "raw",
           keepOriginalAudio: false, requiresDialogue: false,
-        }], audioLimiter: false,
+        }], audioLimiter: false, exportBackend: "concat", exportBackendFallback: true,
       }]);
-      expect(Object.hasOwn(mock.exportPlans[0], "exportBackend")).toBe(false);
-      expect(Object.hasOwn(mock.exportPlans[0], "exportBackendFallback")).toBe(false);
     }
+  });
+
+  test("explicit ffmpeg keeps the ffmpeg plan without concat-only keys", async () => {
+    const mock = await setup();
+    await mock.pkg.run({ action: "assemble_episode", inputs: { ...mock.inputs, export_backend: "ffmpeg" } });
+    expect(mock.exportPlans).toEqual([{
+      kind: "episode-video", title: "导出后端测试 第1集",
+      segments: [{
+        runId: "source-run", files: ["/source.mp4"], audioMode: "raw",
+        keepOriginalAudio: false, requiresDialogue: false,
+      }], audioLimiter: false, exportBackend: "ffmpeg",
+    }]);
+    expect(Object.hasOwn(mock.exportPlans[0], "exportBackendFallback")).toBe(false);
+  });
+
+  test("three segments with both defaults omitted produce a concat plan with zero J-cut", async () => {
+    const mock = await setup();
+    const key = episodeStoreKey(mock.inputs.series, "1");
+    const episode = (await mock.framework.store.get(key)).value;
+    episode.segments = {
+      s01: { segment: "s01", status: "completed", sceneRunId: "source-a", files: ["/a.mp4"] },
+      s02: { segment: "s02", status: "completed", sceneRunId: "source-b", files: ["/b.mp4"] },
+      s03: { segment: "s03", status: "completed", sceneRunId: "source-c", files: ["/c.mp4"] },
+    };
+    await mock.framework.store.set(key, episode);
+    await mock.pkg.run({ action: "assemble_episode", inputs: {
+      series: mock.inputs.series, episode_no: mock.inputs.episode_no,
+      auto_subtitles: false, audio_limiter: false,
+    } });
+    const plan = mock.exportPlans[0];
+    expect(plan.segments.map(entry => entry.runId)).toEqual(["source-a", "source-b", "source-c"]);
+    expect(plan.segments.every(entry => !Object.hasOwn(entry, "jCutSec"))).toBe(true);
+    expect(plan).toMatchObject({ exportBackend: "concat", exportBackendFallback: true });
+    expect(Object.hasOwn(plan, "fallbackReason")).toBe(false);
+  });
+
+  test("with the default concat backend, explicit positive J-cut is still sent for host fallback", async () => {
+    const mock = await setup();
+    const key = episodeStoreKey(mock.inputs.series, "1");
+    const episode = (await mock.framework.store.get(key)).value;
+    episode.segments = {
+      s01: { segment: "s01", status: "completed", sceneRunId: "source-a", files: ["/a.mp4"] },
+      s02: { segment: "s02", status: "completed", sceneRunId: "source-b", files: ["/b.mp4"] },
+    };
+    await mock.framework.store.set(key, episode);
+    await mock.pkg.run({ action: "assemble_episode", inputs: {
+      series: mock.inputs.series, episode_no: mock.inputs.episode_no,
+      auto_subtitles: false, audio_limiter: false, auto_j_cut_sec: 0.2,
+    } });
+    expect(mock.exportPlans[0].exportBackend).toBe("concat");
+    expect(mock.exportPlans[0].segments.map(entry => entry.jCutSec ?? 0)).toEqual([0, 0.2]);
   });
 
   test("concat opts in with a default true fallback, only exact false disables it", async () => {
@@ -106,10 +155,10 @@ describe("assemble_episode export_backend contract", () => {
     }
   });
 
-  test("default auto J-cut remains 0.2 only from the second business segment, not within subclips; zero disables it", async () => {
+  test("default auto J-cut is zero; explicit positive values stay on the second business segment only", async () => {
     for (const export_backend of [undefined, "concat"]) {
-      for (const [auto_j_cut_sec, expectedJ] of [[undefined, 0.2], [null, 0.2], [0, 0], [0.2, 0.2],
-        ["", 0], [" ", 0], ["0", 0], ["0.2", 0.2], [" 0.2 ", 0.2], ["1e-1", 0.1], ["bogus", 0.2], ["0x1", 1]]) {
+      for (const [auto_j_cut_sec, expectedJ] of [[undefined, 0], [null, 0], [0, 0], [0.2, 0.2],
+        ["", 0], [" ", 0], ["0", 0], ["0.2", 0.2], [" 0.2 ", 0.2], ["1e-1", 0.1], ["bogus", 0], ["0x1", 1]]) {
         const mock = await setup();
         const key = episodeStoreKey(mock.inputs.series, "1");
         const episode = (await mock.framework.store.get(key)).value;
@@ -145,13 +194,13 @@ describe("assemble_episode export_backend contract", () => {
   test("manifest exposes optional select and boolean through stage and MCP inputFields", () => {
     const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).zaneScenePackage;
     expect(manifest.inputs.find(field => field.key === "export_backend")).toMatchObject({
-      type: "select", options: ["ffmpeg", "concat"], defaultValue: "ffmpeg", required: false,
+      type: "select", options: ["ffmpeg", "concat"], defaultValue: "concat", required: false,
     });
     expect(manifest.inputs.find(field => field.key === "export_backend_fallback")).toMatchObject({
       type: "boolean", defaultValue: true, required: false,
     });
     expect(manifest.inputs.find(field => field.key === "auto_j_cut_sec")).toMatchObject({
-      type: "number", defaultValue: 0.2, required: false,
+      type: "number", defaultValue: 0, required: false,
     });
     const stage = manifest.presentation.workspace.multiTurn.stageActions.find(item => item.action === "assemble_episode");
     const action = manifest.mcp.actions.find(item => item.action === "assemble_episode");
