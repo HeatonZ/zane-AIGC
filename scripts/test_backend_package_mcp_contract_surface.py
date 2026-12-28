@@ -65,10 +65,11 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     "base_tools": "550cccab459b0bd7cef1879ef011f230c9dbb159aba7e3a584dd7e7f73c815e9",
     # R1/R2/R3: preserve main's story and drama surface while exposing the
     # Concat export contract; regenerate on the combined schema, never pick a side.
-    "combined": "2da48d7f3bf2f66a003798e8e96cd525d3dac3b79db6df548b44e31c8c332dea",
+    # v3.8.0 (2026-12-28): story_video retired ideate_topics/write_story/adapt_source.
+    "combined": "96e2bcc547ffb597c15f7f35037a2bcacb481b0cc0afac87bd15ab63ef402e38",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "4c85ab10629171ca58cba8dab984d8431b5605d81b395a11b50f8a74a1236687",
-    "projected_resources": "b7cd6e8156842e7d3d248ec74ff21f7e051932da5e5b904dc3a84bfa0e5a3d3d",
+    "projected_actions": "144e1ce1de22f159109ed4b786bc729d7ac804065ed308105b0b4a4067340d39",
+    "projected_resources": "8536f6c424e25fdd8262f8cf02bea1fcf657809d2c149f3ea75f79bcc24e1210",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
 BASELINE_HTTP_DIGESTS: dict[str, str] = {

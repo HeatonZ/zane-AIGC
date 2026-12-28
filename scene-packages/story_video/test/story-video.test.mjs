@@ -526,7 +526,7 @@ describe("story_video v3.2.0 — narrative craft engine, tracks, 5-beat framing 
     expect(audit.beatPlan[audit.beatPlan.length - 1].role).toBe("aftermath");
   });
 
-  test("strict narrative_gate inherited from series blocks weak stories and passes strong stories with beat roles", async () => {
+  test("narrative_gate inherited from series warns on weak stories without blocking and passes strong stories with beat roles", async () => {
     const fw = createMockFramework();
     const pkg = createPackage(fw);
 
@@ -542,16 +542,18 @@ describe("story_video v3.2.0 — narrative craft engine, tracks, 5-beat framing 
     expect(sRes.outputs.narrativeGate).toBe("strict");
     expect(sRes.outputs.trackGuide.label).toContain("悬疑");
 
-    await expect(
-      pkg.run({
-        action: "create_story",
-        inputs: {
-          series: "凌晨三点档案",
-          episode_no: "1",
-          story: "深秋细雨蒙蒙的江南老街上，老修表匠点亮暖黄的灯光，静静修表，岁月静好。",
-        },
-      })
-    ).rejects.toThrow("故事叙事门禁未通过");
+    const weakRes = await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "凌晨三点档案",
+        episode_no: "1",
+        story: "深秋细雨蒙蒙的江南老街上，老修表匠点亮暖黄的灯光，静静修表，岁月静好。",
+      },
+    });
+    expect(weakRes.outputs.narrativeAudit.passed).toBe(false);
+    expect(weakRes.outputs.warnings.some((w) => w.includes("叙事质检未通过"))).toBe(true);
+    const { storyStoreKey } = await import("../lib/state.mjs");
+    expect((await fw.store.get(storyStoreKey("凌晨三点档案", "1"))).value.narrativeAudit.passed).toBe(false);
 
     const okRes = await pkg.run({
       action: "create_story",
@@ -768,16 +770,16 @@ describe("story_video v3.4.0 — default strict gate, dense multi-hook/payoff cr
     });
     expect(sRes.outputs.narrativeGate).toBe("strict");
 
-    await expect(
-      pkg.run({
-        action: "create_story",
-        inputs: {
-          series: "默认严审测试",
-          episode_no: "1",
-          story: "老周蹲下码好蒸笼，抱起砖砌灶，划着火柴塞进灶膛，端上面条。",
-        },
-      }),
-    ).rejects.toThrow("故事叙事门禁未通过");
+    const storyRes = await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "默认严审测试",
+        episode_no: "1",
+        story: "老周蹲下码好蒸笼，抱起砖砌灶，划着火柴塞进灶膛，端上面条。",
+      },
+    });
+    expect(storyRes.outputs.narrativeAudit.passed).toBe(false);
+    expect(storyRes.outputs.warnings.length).toBeGreaterThan(0);
 
     await expect(
       pkg.run({
@@ -920,10 +922,11 @@ describe("story_video v3.4.0 — default strict gate, dense multi-hook/payoff cr
   });
 });
 
-describe("story_video v3.4.1 — locked strict gate cannot be bypassed via warn or MCP", () => {
-  test("blocks narrative_gate=warn bypass, forbids story-level downgrade from strict series, and strips narrative_gate from MCP actions", async () => {
+describe("story_video v3.4.1 — locked strict gate metadata and MCP stripping", () => {
+  test("keeps strict series narrative_gate metadata while create_story only warns, and strips narrative_gate from MCP actions", async () => {
     const fw = createMockFramework();
     const pkg = createPackage(fw);
+    const { storyStoreKey } = await import("../lib/state.mjs");
 
     await pkg.run({
       action: "create_series",
@@ -947,45 +950,39 @@ describe("story_video v3.4.1 — locked strict gate cannot be bypassed via warn 
       "站口拆了，伞还在。",
     ].join("\n");
 
-    // Attempting to pass narrative_gate="warn" must STILL be blocked
-    let caughtErr = null;
-    try {
-      await pkg.run({
-        action: "create_story",
-        inputs: {
-          series: "防绕过严审系列",
-          episode_no: "1",
-          story_track: "warm_chronicle",
-          narrative_gate: "warn",
-          hook_line: "戴帆布手套的手，折弯齐奶奶等了三十年的花伞。",
-          twist_or_insight: "以为她白等了三十年，其实对方也在找这把伞。",
-          takeaway: "有人肯等，就不算走散。",
-          story: weakFlatStory,
-        },
-      });
-    } catch (err) {
-      caughtErr = err;
-    }
-    expect(caughtErr).toBeTruthy();
-    expect(String(caughtErr.message)).toContain("故事叙事门禁未通过");
-    expect(String(caughtErr.message)).not.toContain('narrative_gate="warn"');
-    expect(String(caughtErr.message)).not.toContain('或 "off"');
+    // Passing narrative_gate=warn no longer throws, but the stored gate stays strict
+    const warnRes = await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "防绕过严审系列",
+        episode_no: "1",
+        story_track: "warm_chronicle",
+        narrative_gate: "warn",
+        hook_line: "戴帆布手套的手，折弯齐奶奶等了三十年的花伞。",
+        twist_or_insight: "以为她白等了三十年，其实对方也在找这把伞。",
+        takeaway: "有人肯等，就不算走散。",
+        story: weakFlatStory,
+      },
+    });
+    expect(warnRes.outputs.narrativeAudit.passed).toBe(false);
+    expect(warnRes.outputs.warnings.length).toBeGreaterThan(0);
+    expect((await fw.store.get(storyStoreKey("防绕过严审系列", "1"))).value.narrative_gate).toBe("strict");
 
-    // Attempting to pass narrative_gate="off" on a strict series must STILL be blocked
-    await expect(
-      pkg.run({
-        action: "create_story",
-        inputs: {
-          series: "防绕过严审系列",
-          episode_no: "1",
-          narrative_gate: "off",
-          hook_line: "戴帆布手套的手，折弯齐奶奶等了三十年的花伞。",
-          twist_or_insight: "以为她白等了三十年，其实对方也在找这把伞。",
-          takeaway: "有人肯等，就不算走散。",
-          story: weakFlatStory,
-        },
-      }),
-    ).rejects.toThrow("故事叙事门禁未通过");
+    // Passing narrative_gate=off on a strict series also only warns and keeps strict metadata
+    const offRes = await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "防绕过严审系列",
+        episode_no: "1",
+        narrative_gate: "off",
+        hook_line: "戴帆布手套的手，折弯齐奶奶等了三十年的花伞。",
+        twist_or_insight: "以为她白等了三十年，其实对方也在找这把伞。",
+        takeaway: "有人肯等，就不算走散。",
+        story: weakFlatStory,
+      },
+    });
+    expect(offRes.outputs.narrativeAudit.passed).toBe(false);
+    expect((await fw.store.get(storyStoreKey("防绕过严审系列", "1"))).value.narrative_gate).toBe("strict");
 
     // Verify MCP actions no longer expose narrative_gate in inputFields
     const fs = await import("node:fs");
@@ -999,173 +996,20 @@ describe("story_video v3.4.1 — locked strict gate cannot be bypassed via warn 
   });
 });
 
-describe("story_video v3.5.0 — built-in writing actions reusing platform scenes", () => {
-  test("ideate_topics, write_story (with auto-rewrite self-healing), adapt_source and manifest bindings", async () => {
-    const fw = createMockFramework();
-    let writeAttempt = 0;
-    const goodPunchyStory = [
-      "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
-      "“今天不签字，以后生病别指望我花一分钱！”儿子把合同拍在桌上。",
-      "亲戚们正要劝和，谁知儿媳突然冷笑，甩出一张二十万的所谓赡养账单。",
-      "她逼着老周按手印，声称老周早年欠他们夫妻的装修钱还没还清。",
-      "满桌人倒吸凉气，以为老周被逼到死角，却没想到老周反而笑了。",
-      "“账单真巧，我也带了一本。”老周从布袋里掏出三张银行转账回执。",
-      "原来三年前买房的首付三十万，全是老周偷偷垫的，还附着亲笔欠条。",
-      "儿子脸色大变伸手要抢，话音刚落，门外走进来两位公证处工作人员。",
-      "当众宣读公证遗嘱那一刻，儿子哑口无言，儿媳呆立原地脸涨得通红。",
-      "满屋亲戚瞬间改口鼓掌，嚣张的小两口灰溜溜赔礼道歉搬出了老宅。",
-      "老周端起茶杯立下规矩：养老靠手里有底牌，绝不拿晚年去赌良心。",
-    ].join("\n");
+describe("story_video v3.5.0 — retired built-in writing actions", () => {
+  test("ideate_topics, write_story and adapt_source are retired at dispatch while executor bindings remain", async () => {
+    for (const action of ["ideate_topics", "write_story", "adapt_source"]) {
+      const fw = createMockFramework();
+      const pkg = createPackage(fw);
+      const err = await pkg.run({
+        action,
+        inputs: { series: "内置编剧测试", episode_no: "1", idea: "测试", source_text: "原始长文" },
+      }).then(() => null, (e) => e);
+      expect(err).toBeInstanceOf(Error);
+      expect(err.code).toBe("STORY_CREATION_RETIRED");
+      expect(fw.sceneCalls).toHaveLength(0);
+    }
 
-    const baseList = fw.scenes.list;
-    const baseRun = fw.scenes.run;
-    fw.scenes.list = () => [
-      ...baseList(),
-      { key: "topic" },
-      { key: "story_writer" },
-      { key: "adapt" },
-    ];
-    fw.scenes.run = async ({ scene, inputValues, title }) => {
-      if (scene === "topic") {
-        fw.sceneCalls.push({ scene, inputValues, title, runId: "run-topic-1" });
-        return {
-          runId: "run-topic-1",
-          status: "completed",
-          outputs: [
-            { key: "topics_markdown", type: "text", value: "# 选题\n1. 寿宴过户反杀" },
-            { key: "top_idea", type: "text", value: "七十岁老周寿宴被逼过户，亮出公证遗嘱反杀" },
-            { key: "topics_json", type: "json", value: [{ title: "寿宴过户反杀" }] },
-          ],
-        };
-      }
-      if (scene === "story_writer") {
-        writeAttempt += 1;
-        fw.sceneCalls.push({ scene, inputValues, title, runId: `run-writer-${writeAttempt}` });
-        const draftBody = writeAttempt === 1
-          ? [
-              "老周蹲下，双手托起笼底。",
-              "他把蒸笼一层层码好。",
-              "老厨班六个人站在门外。",
-              "老班的家伙卸在墙根。",
-              "老周抱起砖，蹲在院墙外。",
-              "六个人递砖，一块块砌灶。",
-              "老周划着火柴，塞进灶膛。",
-              "灶膛里慢慢冒出火苗。",
-              "大锅里倒进两桶清水。",
-              "大家吃完面条慢慢散了。",
-            ].join("\n")
-          : goodPunchyStory;
-        return {
-          runId: `run-writer-${writeAttempt}`,
-          status: "completed",
-          outputs: [
-            { key: "series_bible", type: "text", value: "【作品名】寿宴亮底牌\n【主角】老周，七十岁退休技师" },
-            { key: "story_markdown", type: "text", value: `# 第1集\n${draftBody}` },
-            { key: "downstream_story", type: "text", value: draftBody },
-            {
-              key: "story_json",
-              type: "json",
-              value: {
-                blueprint: {
-                  series_title: "寿宴亮底牌",
-                  logline: "晚年体面靠手里有底牌，绝不拿养老去赌良心。",
-                  core_twist: "老周亮出三十万垫资欠条和公证遗嘱，彻底揭穿儿子儿媳的算计。",
-                  episode_outlines: [
-                    {
-                      episode_no: 1,
-                      opening_hook: "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
-                      payoff: "儿子当众傻眼哑口无言，小两口灰溜溜赔礼搬出老宅。",
-                    },
-                  ],
-                },
-                written_episode: {
-                  episode_no: 1,
-                  episode_title: "寿宴亮底牌",
-                  story_body: draftBody,
-                },
-              },
-            },
-          ],
-        };
-      }
-      if (scene === "adapt") {
-        fw.sceneCalls.push({ scene, inputValues, title, runId: "run-adapt-1" });
-        return {
-          runId: "run-adapt-1",
-          status: "completed",
-          outputs: [
-            { key: "adaptation_markdown", type: "text", value: "# 改编\n" + goodPunchyStory },
-            { key: "episode_1_ready", type: "text", value: goodPunchyStory },
-            {
-              key: "episodes_json",
-              type: "json",
-              value: {
-                shared_assets: [{ name: "老周", visual_anchors: "白发中山装老者" }],
-                episodes: [
-                  {
-                    episode_no: 1,
-                    episode_title: "改编第一篇",
-                    opening_hook: "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
-                    cliffhanger: "老周亮出三十万垫资欠条和公证遗嘱，彻底揭穿儿子儿媳的算计。",
-                    story_body: goodPunchyStory,
-                  },
-                ],
-              },
-            },
-          ],
-        };
-      }
-      return baseRun({ scene, inputValues, title });
-    };
-
-    const pkg = createPackage(fw);
-
-    // 1. ideate_topics
-    const topicRes = await pkg.run({
-      action: "ideate_topics",
-      inputs: { idea: "银发养老反杀", story_track: "silver_wisdom", count: 5 },
-    });
-    expect(topicRes.outputs.action).toBe("ideate_topics");
-    expect(topicRes.outputs.top_idea).toContain("老周");
-    const topicCall = fw.sceneCalls.find((c) => c.scene === "topic");
-    expect(topicCall.inputValues.emotion_tone).toBe("强反转 / 爽感");
-    expect(topicCall.inputValues.constraints).toContain("故事工坊");
-
-    // 2. write_story: first draft fails strict audit -> auto-rewrites once -> passes & saves
-    const writeRes = await pkg.run({
-      action: "write_story",
-      inputs: {
-        series: "内置编剧测试",
-        episode_no: "1",
-        story_track: "silver_wisdom",
-        idea: "七十岁老周寿宴被逼过户，亮出公证遗嘱反杀",
-      },
-    });
-    expect(writeRes.outputs.action).toBe("write_story");
-    expect(writeRes.outputs.rewriteRounds).toBe(1);
-    expect(writeRes.outputs.narrativeAudit.passed).toBe(true);
-    expect(writeRes.outputs.frameCount).toBeGreaterThanOrEqual(8);
-    expect(writeRes.outputs.series_bible).toContain("老周");
-    const writerCalls = fw.sceneCalls.filter((c) => c.scene === "story_writer");
-    expect(writerCalls.length).toBe(2);
-    expect(writerCalls[1].inputValues.premise).toContain("上轮初稿未通过严格质检");
-
-    // 3. adapt_source
-    const adaptRes = await pkg.run({
-      action: "adapt_source",
-      inputs: {
-        series: "长文改编测试",
-        episode_no: "1",
-        story_track: "silver_wisdom",
-        source_text: "原始长文素材...",
-        target_episodes: 3,
-      },
-    });
-    expect(adaptRes.outputs.action).toBe("adapt_source");
-    expect(adaptRes.outputs.narrativeAudit.passed).toBe(true);
-    expect(adaptRes.outputs.frameCount).toBeGreaterThanOrEqual(8);
-
-    // 4. Verify package.json binds topic / story_writer / adapt and exposes MCP actions without narrative_gate
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(
@@ -1180,6 +1024,7 @@ describe("story_video v3.5.0 — built-in writing actions reusing platform scene
     const mcpNames = pkgJson.zaneScenePackage.mcp.actions.map((a) => a.action);
     expect(mcpNames).toContain("ideate_topics");
     expect(mcpNames).toContain("write_story");
+    expect(mcpNames).toContain("adapt_source");
     for (const act of pkgJson.zaneScenePackage.mcp.actions) {
       expect(act.inputFields || []).not.toContain("narrative_gate");
     }
@@ -1315,9 +1160,7 @@ describe("story_video v3.5.3 — P0/P1/P2 fixes", () => {
     expect(f2.hasImage).toBe(true);
   });
 
-  test("adapt_source reads adapted_story for ep 2, strips wrapper headers on fallback, and auto-rewrites", async () => {
-    const fw = createMockFramework();
-    let adaptAttempt = 0;
+  test("evaluateStoryCraft catches a soft scenic actual first line even when hook_line is punchy", () => {
     const goodPunchy = [
       "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
       "亲戚们正要劝和，谁知儿媳突然冷笑，甩出一张二十万的所谓赡养账单。",
@@ -1328,133 +1171,13 @@ describe("story_video v3.5.3 — P0/P1/P2 fixes", () => {
       "满屋亲戚瞬间改口鼓掌，嚣张的小两口灰溜溜赔礼道歉搬出了老宅。",
       "老周端起茶杯立下规矩，养老靠手里有底牌，绝不拿晚年去赌良心。",
     ].join("\n");
-    const flatBody = [
-      "老周蹲下托起蒸笼。",
-      "他把蒸笼一层层码好。",
-      "老厨班六个人站在门外。",
-      "老班的家伙卸在墙根。",
-      "老周抱起砖蹲在墙外。",
-      "六个人递砖砌起新灶。",
-      "老周划着火柴塞进灶膛。",
-      "灶膛里慢慢冒出火苗。",
-      "大锅里倒进两桶清水。",
-      "大家吃完面条慢慢散了。",
-    ].join("\n");
-
-    const origList = fw.scenes.list.bind(fw.scenes);
-    fw.scenes.list = () => [...origList(), { key: "adapt" }];
-    fw.scenes.run = async ({ scene, inputValues }) => {
-      if (scene === "adapt") {
-        adaptAttempt += 1;
-        fw.sceneCalls.push({ scene, inputValues });
-        const ep2Body = adaptAttempt === 1 ? flatBody : goodPunchy;
-        return {
-          runId: `run-adapt-${adaptAttempt}`,
-          status: "completed",
-          outputs: [
-            { key: "adaptation_markdown", type: "text", value: "# 改编" },
-            { key: "episode_1_ready", type: "text", value: "【改编系列与本集】测试\n【前3秒抓手】钩子\n【本集改编剧情】\n这是第一集。\n【集尾断章钩子】悬念" },
-            {
-              key: "episodes_json",
-              type: "json",
-              value: {
-                episodes: [
-                  { episode_no: 1, episode_title: "第1集", opening_hook: "第一集开场。", cliffhanger: "第一集反转。", adapted_story: "第一集正文。" },
-                  { episode_no: 2, episode_title: "第2集", opening_hook: "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。", cliffhanger: "老周亮出三十万垫资欠条和公证遗嘱。", adapted_story: ep2Body },
-                ],
-              },
-            },
-          ],
-        };
-      }
-      throw new Error(`unexpected scene ${scene}`);
-    };
-
-    const pkg = createPackage(fw);
-    const res = await pkg.run({
-      action: "adapt_source",
-      inputs: {
-        series: "改编测试",
-        episode_no: "2",
-        story_track: "silver_wisdom",
-        source_text: "原始长文...",
-        style_preset: "年代写实电影",
-      },
-    });
-    expect(res.outputs.rewriteRounds).toBe(1);
-    expect(res.outputs.story).toContain("老宅过户");
-    expect(res.outputs.story).not.toContain("这是第一集");
-    expect(res.outputs.story).not.toContain("【改编系列与本集】");
-    expect(fw.sceneCalls[1].inputValues.keep_requirements).toContain("上轮初稿未通过严格质检");
-  });
-
-  test("write_story injects storyteller rules into style_tone, aligns frameCount, persists style, and catches soft actual first line", async () => {
-    const fw = createMockFramework();
-    const origList = fw.scenes.list.bind(fw.scenes);
-    fw.scenes.list = () => [...origList(), { key: "story_writer" }];
-    const goodBody = [
-      "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
-      "亲戚们正要劝和，谁知儿媳突然冷笑，甩出一张二十万的所谓赡养账单。",
-      "满桌人倒吸凉气，以为老周被逼到死角，却没想到老周反而笑了。",
-      "原来三年前买房的首付三十万，全是老周偷偷垫的，还附着亲笔欠条。",
-      "儿子脸色大变伸手要抢，话音刚落，门外走进来两位公证处工作人员。",
-      "当众宣读公证遗嘱那一刻，儿子哑口无言，儿媳呆立原地脸涨得通红。",
-      "满屋亲戚瞬间改口鼓掌，嚣张的小两口灰溜溜赔礼道歉搬出了老宅。",
-      "老周端起茶杯立下规矩，养老靠手里有底牌，绝不拿晚年去赌良心。",
-    ].join("\n");
-    fw.scenes.run = async ({ scene, inputValues }) => {
-      if (scene === "story_writer") {
-        fw.sceneCalls.push({ scene, inputValues });
-        return {
-          runId: "run-w-1",
-          status: "completed",
-          outputs: [
-            { key: "series_bible", type: "text", value: "【作品名】老周" },
-            {
-              key: "story_json",
-              type: "json",
-              value: {
-                blueprint: {
-                  series_title: "老周亮底牌",
-                  logline: "晚年体面靠底牌。",
-                  episode_outlines: [{ opening_hook: "七十岁老周被逼交出180万。", cliffhanger_or_ending: "公证遗嘱反杀。" }],
-                },
-                written_episode: { episode_no: 1, episode_title: "第1集", story_body: goodBody },
-              },
-            },
-          ],
-        };
-      }
-      throw new Error(`unexpected ${scene}`);
-    };
-
-    const pkg = createPackage(fw);
-    const res = await pkg.run({
-      action: "write_story",
-      inputs: {
-        series: "风格持久化测试",
-        episode_no: "1",
-        story_track: "silver_wisdom",
-        idea: "寿宴过户反杀",
-        style_preset: "年代写实电影",
-        style_lock: "35mm胶片颗粒",
-      },
-    });
-    expect(fw.sceneCalls[0].inputValues.style_tone).toContain("故事工坊");
-    expect(fw.sceneCalls[0].inputValues.style_tone).toContain("硬覆盖");
-    expect(res.outputs.narrativeAudit.pacing.frameCount).toBe(res.outputs.frameCount);
-
-    const summary = (await fw.store.get("story-state")).value;
-    expect(summary.series["风格持久化测试"].style_preset).toBe("年代写实电影");
-
-    // Soft scenic actual first line must be caught even when hook_line is punchy
     const audit = __test.evaluateStoryCraft({
       storyTrack: "silver_wisdom",
       hookLine: "68岁陈叔被逼交出180万拆迁款。",
       twistOrInsight: "陈叔亮出公证遗嘱反杀。",
       takeaway: "晚年靠手里有底牌。",
       payoffLine: "反派当众哑口无言灰溜溜离开。",
-      story: "清晨，街风卷灰。\n" + goodBody,
+      story: "清晨，街风卷灰。\n" + goodPunchy,
       frameCount: 10,
     });
     expect(audit.passed).toBe(false);
@@ -1626,10 +1349,7 @@ describe("story_video v3.5.4 — default mp=1 (auto), single episode, target 2m 
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "episode_count").defaultValue).toBe(1);
   });
 
-  test("write_story and adapt_source default to 1 episode, target 2m, max 3m, and STORY_TOO_LONG blocks >180s", async () => {
-    const fw = createMockFramework();
-    const origList = fw.scenes.list.bind(fw.scenes);
-    fw.scenes.list = () => [...origList(), { key: "story_writer" }, { key: "adapt" }];
+  test("evaluateStoryCraft blocks stories over 3 minutes with STORY_TOO_LONG", () => {
     const twoMinStory = [
       "68岁陈叔刚拿到180万拆迁款，儿媳就当众拍桌逼他交出老铺房本。",
       "她喊着钱必须进她账户，不签字以后生病就别指望家里人管。",
@@ -1646,76 +1366,6 @@ describe("story_video v3.5.4 — default mp=1 (auto), single episode, target 2m 
       "儿媳慌忙低头赔礼，灰溜溜退回十万定金，连夜搬出了这条老街。",
       "陈叔端起热茶立下规矩，晚年体面靠手里有底牌，绝不拿养老赌良心。",
     ].join("\n");
-
-    fw.scenes.run = async ({ scene, inputValues }) => {
-      fw.sceneCalls.push({ scene, inputValues });
-      if (scene === "story_writer") {
-        return {
-          runId: "run-w-2m",
-          status: "completed",
-          outputs: [
-            {
-              key: "story_json",
-              type: "json",
-              value: {
-                blueprint: {
-                  series_title: "老铺底牌",
-                  logline: "晚年体面靠底牌。",
-                  episode_outlines: [{ opening_hook: "68岁陈叔刚拿到180万拆迁款，儿媳就逼他交房本。", cliffhanger_or_ending: "公证员当场宣读，反派哑口无言灰溜溜离开。" }],
-                },
-                written_episode: { episode_no: 1, episode_title: "第1集", story_body: twoMinStory },
-              },
-            },
-          ],
-        };
-      }
-      if (scene === "adapt") {
-        return {
-          runId: "run-a-1ep",
-          status: "completed",
-          outputs: [
-            {
-              key: "episodes_json",
-              type: "json",
-              value: {
-                episodes: [{
-                  episode_no: 1,
-                  episode_title: "改编单集",
-                  opening_hook: "68岁陈叔刚拿到180万拆迁款，儿媳就逼他交房本。",
-                  cliffhanger: "公证员当众宣读，小两口赔礼搬出老街。",
-                  adapted_story: twoMinStory,
-                }],
-              },
-            },
-          ],
-        };
-      }
-      throw new Error(`unexpected ${scene}`);
-    };
-
-    const pkg = createPackage(fw);
-    const wRes = await pkg.run({
-      action: "write_story",
-      inputs: { series: "时长规范测试", story_track: "silver_wisdom", idea: "老铺反杀" },
-    });
-    expect(wRes.outputs.narrativeAudit.passed).toBe(true);
-    expect(wRes.outputs.narrativeAudit.pacing.estSeconds).toBeLessThanOrEqual(180);
-    const writerCall = fw.sceneCalls.find((c) => c.scene === "story_writer");
-    expect(writerCall.inputValues.mode).toBe("单集完整短故事");
-    expect(writerCall.inputValues.episode_count).toBe(1);
-    expect(writerCall.inputValues.style_tone).toContain("360–460 字");
-    expect(writerCall.inputValues.style_tone).toContain("最高严禁超过 3 分钟");
-
-    const aRes = await pkg.run({
-      action: "adapt_source",
-      inputs: { series: "时长规范测试", story_track: "silver_wisdom", source_text: "素材...", episode_seconds: 300 },
-    });
-    expect(aRes.outputs.narrativeAudit.passed).toBe(true);
-    const adaptCall = fw.sceneCalls.find((c) => c.scene === "adapt");
-    expect(adaptCall.inputValues.target_episodes).toBe(1);
-    expect(adaptCall.inputValues.episode_seconds).toBe(180);
-
-    // >3 min (estSeconds > 180, i.e. >576 non-space chars) must be blocked by STORY_TOO_LONG
     const tooLong = `${twoMinStory}\n`.repeat(2);
     const longAudit = __test.evaluateStoryCraft({
       storyTrack: "silver_wisdom",
@@ -1793,170 +1443,6 @@ describe("story_video v3.6.0 — logic review gate, constraints forwarding & rev
     const codes = audit.issues.map((it) => it.code);
     expect(codes).toContain("BIO_ONLY_OPENER");
     expect(codes).toContain("UNFULFILLED_MULTIPLIER_STAKE");
-  });
-
-  test("write_story forwards constraints/audience, auto-rewrites on story_review blocker, and passes round 2", async () => {
-    const fw = createMockFramework();
-    const origList = fw.scenes.list.bind(fw.scenes);
-    fw.scenes.list = () => [...origList(), { key: "story_writer" }, { key: "story_review" }];
-    let writerCallCount = 0;
-    let reviewCallCount = 0;
-    fw.scenes.run = async ({ scene, inputValues }) => {
-      fw.sceneCalls.push({ scene, inputValues });
-      if (scene === "story_writer") {
-        writerCallCount += 1;
-        return {
-          runId: `run-w-${writerCallCount}`,
-          status: "completed",
-          outputs: [
-            {
-              key: "story_json",
-              type: "json",
-              value: {
-                blueprint: {
-                  series_title: "沉的不是料，是水泥",
-                  logline: "晚年防坑靠较真。",
-                  episode_outlines: [
-                    { opening_hook: validStory.split("\n")[0], cliffhanger_or_ending: "假一赔三当场赔付。" },
-                  ],
-                },
-                written_episode: { episode_no: 1, episode_title: "第1集", story_body: validStory },
-              },
-            },
-          ],
-        };
-      }
-      if (scene === "story_review") {
-        reviewCallCount += 1;
-        if (reviewCallCount === 1) {
-          return {
-            runId: "run-rev-1",
-            status: "completed",
-            outputs: [
-              {
-                key: "review",
-                type: "json",
-                value: {
-                  review: {
-                    passed: false,
-                    score: 45,
-                    summary: "初稿存在反派降智漏洞",
-                    defects: [
-                      {
-                        severity: "blocker",
-                        category: "character_motivation",
-                        evidence: "放话假一赔三",
-                        detail: "缺少反派敢赌的误判理由",
-                        fix: "交代他吃准老人不敢砸",
-                      },
-                    ],
-                    rewrite_brief: "补充反派吃准老周舍不得砸坏电瓶的误判心理",
-                  },
-                },
-              },
-            ],
-          };
-        }
-        return {
-          runId: "run-rev-2",
-          status: "completed",
-          outputs: [
-            {
-              key: "review",
-              type: "json",
-              value: {
-                review: {
-                  passed: true,
-                  score: 92,
-                  summary: "逻辑自洽，常识过关",
-                  defects: [],
-                  rewrite_brief: "",
-                },
-              },
-            },
-          ],
-        };
-      }
-      throw new Error(`unexpected ${scene}`);
-    };
-
-    const pkg = createPackage(fw);
-    const res = await pkg.run({
-      action: "write_story",
-      inputs: {
-        series: "逻辑审稿测试",
-        story_track: "silver_wisdom",
-        idea: "黑心修车铺水泥电瓶",
-        audience: "50-70岁中老年短视频观众",
-        constraints: "前3秒必须是公开冲突；严禁纯水泥驱动车辆",
-      },
-    });
-    expect(res.outputs.rewriteRounds).toBe(1);
-    expect(res.outputs.logicReview.passed).toBe(true);
-    expect(res.outputs.narrativeAudit.passed).toBe(true);
-
-    const writerCalls = fw.sceneCalls.filter((c) => c.scene === "story_writer");
-    expect(writerCalls).toHaveLength(2);
-    expect(writerCalls[0].inputValues.premise).toContain("50-70岁中老年短视频观众");
-    expect(writerCalls[0].inputValues.premise).toContain("严禁纯水泥驱动车辆");
-    expect(writerCalls[0].inputValues.style_tone).toContain("50-70岁中老年短视频观众");
-    expect(writerCalls[0].inputValues.style_tone).toContain("严禁纯水泥驱动车辆");
-    expect(writerCalls[1].inputValues.style_tone).toContain("补充反派吃准老周舍不得砸坏电瓶的误判心理");
-  });
-
-  test("write_story blocks strictly when logic review blocker persists past max_rewrite_rounds", async () => {
-    const fw = createMockFramework();
-    const origList = fw.scenes.list.bind(fw.scenes);
-    fw.scenes.list = () => [...origList(), { key: "story_writer" }, { key: "story_review" }];
-    fw.scenes.run = async ({ scene }) => {
-      if (scene === "story_writer") {
-        return {
-          runId: "run-w-block",
-          status: "completed",
-          outputs: [
-            {
-              key: "story_json",
-              type: "json",
-              value: {
-                blueprint: { series_title: "测试", logline: "测试", episode_outlines: [{ opening_hook: validStory.split("\n")[0], cliffhanger_or_ending: "赔付" }] },
-                written_episode: { episode_no: 1, episode_title: "第1集", story_body: validStory },
-              },
-            },
-          ],
-        };
-      }
-      if (scene === "story_review") {
-        return {
-          runId: "run-rev-block",
-          status: "completed",
-          outputs: [
-            {
-              key: "review",
-              type: "json",
-              value: {
-                review: {
-                  passed: false,
-                  score: 30,
-                  summary: "存在硬伤",
-                  defects: [
-                    { severity: "blocker", category: "physics_or_common_sense", evidence: "水泥", detail: "纯水泥不能通电", fix: "改成旧电芯加水泥配重" },
-                  ],
-                  rewrite_brief: "修复物理常识硬伤",
-                },
-              },
-            },
-          ],
-        };
-      }
-      throw new Error(`unexpected ${scene}`);
-    };
-    const pkg = createPackage(fw);
-    await expect(
-      pkg.run({
-        action: "write_story",
-        inputs: { series: "阻断测试", story_track: "silver_wisdom", idea: "水泥电瓶", max_rewrite_rounds: 0 },
-      }),
-    ).rejects.toThrow("纯水泥不能通电");
   });
 
   test("story_review gracefully skips on invalid output and review_story never mutates story/frames/narration", async () => {
@@ -2046,9 +1532,10 @@ describe("story_video v3.6.0 — logic review gate, constraints forwarding & rev
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.7.1");
-    expect(pkgJson.zaneScenePackage.description).toContain("v3.6.1");
-    expect(pkgJson.zaneScenePackage.description).not.toContain("v3.5.4");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.8.0");
+    expect(pkgJson.zaneScenePackage.description).toContain("剧情由调用方传入");
+    expect(pkgJson.zaneScenePackage.description).toContain("三个内置创作动作已停用");
+    expect(pkgJson.zaneScenePackage.description).not.toContain("内置编剧起稿与自动改稿");
     expect(pkgJson.zaneScenePackage.executors.some((e) => e.key === "story_review" && e.sceneId === "story_logic_review")).toBe(true);
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "action").options).toContain("review_story");
     const wsAction = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "write_story");
@@ -2229,10 +1716,7 @@ describe("story_video v3.7.0 — per-track payoff decoupling, anchor cleanup, an
     }
   });
 
-  test("ideate_topics and write_story auto-inject structural anti-repetition rules from recent stored stories", async () => {
-    const fw = createMockFramework();
-    const pkg = createPackage(fw);
-
+  test("buildAntiRepetitionBlock derives structural anti-repetition rules from recent stories", () => {
     const repeatedTemplate1 = [
       "七十岁的老周刚把三百八的新车推到门口，修车铺老板就指着他鼻子骂他自己用坏的。",
       "老周不争不吵，蹲下拧开四颗螺丝，当众亮出里头的旧铁证。",
@@ -2245,170 +1729,41 @@ describe("story_video v3.7.0 — per-track payoff decoupling, anchor cleanup, an
       "围观众人炸开，工头哑口无言灰溜溜把围挡抬回原位。",
       "图纸能改，脚底板不能；不是路让着人，是人守着路。",
     ].join("\n");
-
-    // Seed two recent homogenized stories directly into store
-    const {
-      SUMMARY_KEY,
-      createEmptyStory,
-      createEmptySummary,
-      storyKey,
-      storyStoreKey,
-    } = await import("../lib/state.mjs");
-
-    const s1 = {
-      ...createEmptyStory("旧案甲", "1"),
-      title: "旧案甲标题",
-      story_track: "silver_wisdom",
-      hook_line: "七十岁的老周被老板指着鼻子骂。",
-      twist_or_insight: "老周当众亮出实物铁证。",
-      payoff_line: "老板当众傻眼退钱，街坊围上来叫好。",
-      takeaway: "纸面能改，良心不能。",
-      story: repeatedTemplate1,
-      updatedAt: "2026-12-26T08:00:00.000Z",
-    };
-    const s2 = {
-      ...createEmptyStory("旧案乙", "1"),
-      title: "旧案乙标题",
-      story_track: "counter_intuitive",
-      hook_line: "七十四岁的老周被工头一把推坐在土堆上。",
-      twist_or_insight: "老周当众亮出四十年前的花砖铁证。",
-      payoff_line: "工头哑口无言灰溜溜认栽。",
-      takeaway: "图纸能改，脚底板不能。",
-      story: repeatedTemplate2,
-      updatedAt: "2026-12-26T09:00:00.000Z",
-    };
-    await fw.store.set(storyStoreKey("旧案甲", "1"), s1);
-    await fw.store.set(storyStoreKey("旧案乙", "1"), s2);
-    const summary = createEmptySummary();
-    summary.stories[storyKey("旧案甲", "1")] = {
-      storyId: storyKey("旧案甲", "1"),
-      series: "旧案甲",
-      episode_no: "1",
-      title: s1.title,
-      updatedAt: s1.updatedAt,
-    };
-    summary.stories[storyKey("旧案乙", "1")] = {
-      storyId: storyKey("旧案乙", "1"),
-      series: "旧案乙",
-      episode_no: "1",
-      title: s2.title,
-      updatedAt: s2.updatedAt,
-    };
-    await fw.store.set(SUMMARY_KEY, summary);
-
-    const freshStory = [
-      "凌晨两点十分，气象站值班员林澈收到一条来自十年前停用监测点的异常气压读数。",
-      "站长以为只是旧传感器受潮误报，劝他直接清掉警报继续补觉。",
-      "可林澈核对过去五年台风档案时，却发现每次海湾起暗涌前六小时，这个废站都会先跳一次同样的数值。",
-      "更反常的是，传感器线路早在三年前就被拆光，根本不可能自己回传数据。",
-      "他冒雨骑车赶到防波堤，终于在铁箱后看见一个正在手动拨动机械浮标的陌生背影。",
-      "原来对方是当年负责建站的老工程师，退休后一直自费维护着这台不联网的机械水位计。",
-      "每次发现暗涌征兆，他就用备用短波台发出一串老编码，只为提醒夜班值守的年轻人提前封闸。",
-      "真相揭开后，林澈没有拆除那台旧机器，而是把它正式编进了新系统的第一道预警。",
-    ].join("\n");
-
-    const baseList = fw.scenes.list;
-    fw.scenes.list = () => [
-      ...baseList(),
-      { key: "topic" },
-      { key: "story_writer" },
-      { key: "story_review" },
+    const recentStories = [
+      {
+        title: "旧案甲标题",
+        story_track: "silver_wisdom",
+        hook_line: "七十岁的老周被老板指着鼻子骂。",
+        twist_or_insight: "老周当众亮出实物铁证。",
+        payoff_line: "老板当众傻眼退钱，街坊围上来叫好。",
+        takeaway: "纸面能改，良心不能。",
+        story: repeatedTemplate1,
+      },
+      {
+        title: "旧案乙标题",
+        story_track: "counter_intuitive",
+        hook_line: "七十四岁的老周被工头一把推坐在土堆上。",
+        twist_or_insight: "老周当众亮出四十年前的花砖铁证。",
+        payoff_line: "工头哑口无言灰溜溜认栽。",
+        takeaway: "图纸能改，脚底板不能。",
+        story: repeatedTemplate2,
+      },
     ];
 
-    fw.scenes.run = async ({ scene, inputValues, title }) => {
-      fw.sceneCalls.push({ scene, inputValues, title });
-      if (scene === "topic") {
-        return {
-          runId: "run-topic-anti-rep",
-          status: "completed",
-          outputs: [
-            { key: "topics_markdown", type: "markdown", value: "# 选题" },
-            { key: "top_idea", type: "text", value: "凌晨气象站异常编码" },
-            { key: "topics_json", type: "json", value: [{ title: "异常编码" }] },
-          ],
-        };
-      }
-      if (scene === "story_writer") {
-        return {
-          runId: "run-writer-anti-rep",
-          status: "completed",
-          outputs: [
-            {
-              key: "story_json",
-              type: "json",
-              value: {
-                blueprint: {
-                  series_title: "海湾夜哨",
-                  logline: "停用十年的监测站半夜发来警报，背后藏着老工程师十年的沉默守护。",
-                  core_twist: "信号不是机器故障，而是退休工程师手动发出的暗涌预警。",
-                },
-                written_episode: {
-                  episode_title: "停用站点的短波",
-                  story_body: freshStory,
-                },
-              },
-            },
-            { key: "story_markdown", type: "markdown", value: freshStory },
-          ],
-        };
-      }
-      if (scene === "story_review") {
-        return {
-          runId: "run-review-anti-rep",
-          status: "completed",
-          outputs: [
-            { key: "review", type: "json", value: { passed: true, score: 92, summary: "逻辑自洽", defects: [] } },
-          ],
-        };
-      }
-      throw new Error(`unexpected scene: ${scene}`);
-    };
+    const anti = __test.buildAntiRepetitionBlock(recentStories, { currentTrack: "suspense_twist" });
+    expect(anti.analyzedCount).toBe(2);
+    expect(anti.overloadedPatterns).toContain("elder_protagonist");
+    expect(anti.overloadedPatterns).toContain("public_humiliation");
+    expect(anti.overloadedPatterns).toContain("physical_evidence_reveal");
+    expect(anti.recurringNames).toContain("老周");
+    expect(anti.block).toContain("结构级防同质化禁令");
+    expect(anti.block).toContain("旧案甲标题");
+    expect(anti.block).toContain("近期高频撞车人名/称呼（本篇禁用）：老周");
 
-    // 1. ideate_topics injects anti-repetition block
-    const topicRes = await pkg.run({
-      action: "ideate_topics",
-      inputs: { idea: "城市悬念故事", story_track: "suspense_twist" },
+    const promptBlock = __test.buildStoryWriterPromptBlock("suspense_twist", {
+      antiRepetitionBlock: anti.block,
     });
-    expect(topicRes.outputs.antiRepetition.analyzedCount).toBe(2);
-    expect(topicRes.outputs.antiRepetition.overloadedPatterns).toContain("elder_protagonist");
-    expect(topicRes.outputs.antiRepetition.overloadedPatterns).toContain("public_humiliation");
-    expect(topicRes.outputs.antiRepetition.overloadedPatterns).toContain("physical_evidence_reveal");
-    expect(topicRes.outputs.antiRepetition.recurringNames).toContain("老周");
-    const topicCall = fw.sceneCalls.find((c) => c.scene === "topic");
-    expect(topicCall.inputValues.constraints).toContain("结构级防同质化禁令");
-    expect(topicCall.inputValues.constraints).toContain("旧案甲标题");
-    expect(topicCall.inputValues.constraints).toContain("老周");
-
-    // 2. write_story injects anti-repetition block into both premise and style_tone
-    const writeRes = await pkg.run({
-      action: "write_story",
-      inputs: {
-        series: "海湾夜哨",
-        episode_no: "1",
-        story_track: "suspense_twist",
-        idea: "停用十年的海湾气象监测点半夜发出异常气压信号。",
-      },
-    });
-    expect(writeRes.outputs.narrativeAudit.passed).toBe(true);
-    expect(writeRes.outputs.antiRepetition.analyzedCount).toBe(2);
-    expect(writeRes.outputs.antiRepetition.overloadedPatterns).toContain("elder_protagonist");
-    const writerCall = fw.sceneCalls.find((c) => c.scene === "story_writer");
-    expect(writerCall.inputValues.premise).toContain("结构级防同质化禁令");
-    expect(writerCall.inputValues.style_tone).toContain("结构级防同质化禁令");
-    expect(writerCall.inputValues.style_tone).toContain("近期高频撞车人名/称呼（本篇禁用）：老周");
-
-    // 3. Rewriting an existing story excludes itself from recent anti-repetition scan
-    fw.sceneCalls.length = 0;
-    const rewriteRes = await pkg.run({
-      action: "write_story",
-      inputs: {
-        series: "旧案乙",
-        episode_no: "1",
-        story_track: "suspense_twist",
-        idea: "重写为非打脸悬念版本。",
-      },
-    });
-    expect(rewriteRes.outputs.antiRepetition.recentTitles).not.toContain("旧案乙标题");
+    expect(promptBlock).toContain("结构级防同质化禁令");
+    expect(promptBlock).toContain("近期高频撞车人名/称呼（本篇禁用）：老周");
   });
 });
-

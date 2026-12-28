@@ -5,12 +5,12 @@
 import { buildFramePlan, resolveImageStyle, splitStoryIntoLines } from "../script.mjs";
 import {
   evaluateStoryCraft,
-  formatStrictGateError,
   normalizeNarrativeGate,
   resolveStoryTrack,
 } from "../narrative.mjs";
 import { normalizeMediaList } from "../sdk.mjs";
 import { mergeLogicReviewIntoAudit, runStoryLogicReview } from "../storyReview.mjs";
+import packageJson from "../../package.json";
 import {
   createEmptySeries,
   createEmptyStory,
@@ -30,6 +30,8 @@ import {
   toCompactAssetRef,
   updateDoc,
 } from "../state.mjs";
+
+const PACKAGE_VERSION = packageJson?.zaneScenePackage?.version || "";
 
 function reconcileFrames(existingFrames = [], plannedFrames = []) {
   const byId = new Map();
@@ -58,7 +60,7 @@ function applyStoryFields(doc, seriesDoc, inputs) {
   if (inputs.narrative_gate !== undefined && String(inputs.narrative_gate).trim()) {
     const seriesGate = normalizeNarrativeGate(seriesDoc?.narrative_gate, "strict");
     const requestedGate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || seriesGate);
-    // 若所属系列为 strict，禁止单篇故事通过传 warn/off 降级绕过门禁
+    // 若所属系列为 strict，单篇故事保持 strict 档位（仅记录配置，不再阻断落库）
     doc.narrative_gate = seriesGate === "strict" ? "strict" : requestedGate;
   }
   if (inputs.hook_line !== undefined) doc.hook_line = String(inputs.hook_line ?? "").trim();
@@ -167,8 +169,6 @@ function applyStoryFields(doc, seriesDoc, inputs) {
     });
   }
 
-  const inheritedSeriesGate = normalizeNarrativeGate(seriesDoc?.narrative_gate, "strict");
-  const effectiveGate = inheritedSeriesGate === "strict" ? "strict" : normalizeNarrativeGate(ctx.narrative_gate, "strict");
   if (doc.story || doc.hook_line || doc.twist_or_insight || doc.takeaway || doc.payoff_line) {
     const audit = evaluateStoryCraft({
       story: doc.story,
@@ -180,9 +180,6 @@ function applyStoryFields(doc, seriesDoc, inputs) {
       storyTrack: ctx.story_track,
       frameCount: doc.frames?.length || 6,
     });
-    if (effectiveGate === "strict" && !audit.passed) {
-      throw new Error(formatStrictGateError(audit));
-    }
     doc.narrativeAudit = audit;
   }
 
@@ -191,33 +188,35 @@ function applyStoryFields(doc, seriesDoc, inputs) {
   doc.updatedAt = now;
 }
 
-async function runOptionalCreateUpdateReview({ framework, series, episodeNo, storyDoc, seriesDoc, inputs, log }) {
-  if (!normalizeBool(inputs.auto_story_review, false)) return null;
-  if (!storyDoc.story) return null;
-  const ctx = resolveInheritedContext(seriesDoc, storyDoc, inputs);
-  const res = await runStoryLogicReview({
-    framework,
-    series,
-    episodeNo,
-    title: storyDoc.title || "",
-    story: storyDoc.story,
-    storyLines: storyDoc.storyLines || [],
-    hookLine: storyDoc.hook_line || "",
-    twistOrInsight: storyDoc.twist_or_insight || "",
-    payoffLine: storyDoc.payoff_line || "",
-    takeaway: storyDoc.takeaway || "",
-    storyTrack: ctx.story_track,
-    constraints: String(inputs.constraints ?? "").trim(),
-    seriesBible: ctx.series_bible || "",
-    symbolicPropMode: ctx.symbolic_prop_mode,
-    log,
-  });
-  return res;
+function resolveAutoStoryReviewWarning(inputs = {}) {
+  if (!normalizeBool(inputs.auto_story_review, false)) return "";
+  return "auto_story_review 已停用：语义审稿请显式调用 review_story。";
+}
+
+function buildStoryWarnings({ audit, autoReviewWarning }) {
+  const warnings = [];
+  if (autoReviewWarning) warnings.push(autoReviewWarning);
+  if (audit && !audit.passed) {
+    warnings.push(
+      `叙事质检未通过：${audit.grade} 级（${audit.score}/100，${audit.issues.length} 条改进建议），仅提示不阻断落库。`,
+    );
+  }
+  return warnings;
+}
+
+function requireCallerStory(inputs = {}) {
+  const raw = inputs.story;
+  if (raw === undefined || raw === null || String(raw).trim() === "") {
+    const err = new Error("create_story 需要调用方传入 story（逐句旁白），工坊不再代写剧情。");
+    err.code = "STORY_REQUIRED";
+    throw err;
+  }
 }
 
 export async function createStory({ framework, inputs = {}, log }) {
   const series = safeId(inputs.series, "系列名");
   const episodeNo = safeId(inputs.episode_no ?? "1", "篇号/集号");
+  requireCallerStory(inputs);
   const { doc: existingSeries, value: seriesDoc } = await loadDoc(
     framework,
     seriesStoreKey(series),
@@ -230,48 +229,13 @@ export async function createStory({ framework, inputs = {}, log }) {
     await syncSeriesSummary(framework, seriesDoc, log);
   }
 
-  const { value: prevStory } = await loadDoc(
-    framework,
-    storyStoreKey(series, episodeNo),
-    () => createEmptyStory(series, episodeNo),
-  );
-  const candidate = structuredClone(prevStory);
-  applyStoryFields(candidate, seriesDoc, inputs);
-
-  const reviewRes = await runOptionalCreateUpdateReview({
-    framework,
-    series,
-    episodeNo,
-    storyDoc: candidate,
-    seriesDoc,
-    inputs,
-    log,
-  });
-  const inheritedSeriesGate = normalizeNarrativeGate(seriesDoc?.narrative_gate, "strict");
-  const effectiveGate = inheritedSeriesGate === "strict"
-    ? "strict"
-    : normalizeNarrativeGate(inputs.narrative_gate || candidate.narrative_gate, "strict");
-  if (reviewRes && candidate.narrativeAudit) {
-    candidate.narrativeAudit = mergeLogicReviewIntoAudit(candidate.narrativeAudit, reviewRes);
-    candidate.logicReview = candidate.narrativeAudit.logicReview || null;
-    if (effectiveGate === "strict" && !candidate.narrativeAudit.passed) {
-      throw new Error(formatStrictGateError(candidate.narrativeAudit));
-    }
-  }
-
+  const autoReviewWarning = resolveAutoStoryReviewWarning(inputs);
   const { value: storyDoc } = await updateDoc(
     framework,
     storyStoreKey(series, episodeNo),
     () => createEmptyStory(series, episodeNo),
     (current) => {
       applyStoryFields(current, seriesDoc, inputs);
-      if (reviewRes && current.narrativeAudit) {
-        current.narrativeAudit = mergeLogicReviewIntoAudit(current.narrativeAudit, reviewRes);
-        current.logicReview = current.narrativeAudit.logicReview || null;
-        if (effectiveGate === "strict" && !current.narrativeAudit.passed) {
-          throw new Error(formatStrictGateError(current.narrativeAudit));
-        }
-      }
     },
     log,
   );
@@ -279,6 +243,7 @@ export async function createStory({ framework, inputs = {}, log }) {
 
   const label = storyLabel(series, episodeNo);
   const audit = storyDoc.narrativeAudit || null;
+  const warnings = buildStoryWarnings({ audit, autoReviewWarning });
   const auditSuffix = audit
     ? `；叙事质检 ${audit.grade}（${audit.score}/100${audit.issues.length ? `，${audit.issues.length} 条改进建议` : "，已通过"}）`
     : "";
@@ -286,6 +251,7 @@ export async function createStory({ framework, inputs = {}, log }) {
   return {
     outputs: {
       action: "create_story",
+      packageVersion: PACKAGE_VERSION,
       series,
       episodeNo,
       storyId: storyKey(series, episodeNo),
@@ -303,6 +269,7 @@ export async function createStory({ framework, inputs = {}, log }) {
         prompt: f.prompt,
         takeCount: f.takes.length,
       })),
+      warnings,
       message: `已创建「${label}」，共拆出 ${storyDoc.storyLines.length} 句字幕与 ${storyDoc.frames.length} 个待出静帧（${storyDoc.frames.map((f) => f.frameId).join(", ")}）${auditSuffix}。`,
     },
   };
@@ -316,50 +283,16 @@ export async function updateStory({ framework, inputs = {}, log }) {
     seriesStoreKey(series),
     () => createEmptySeries(series),
   );
-  const { value: prevStory } = await loadDoc(
-    framework,
-    storyStoreKey(series, episodeNo),
-    () => createEmptyStory(series, episodeNo),
-  );
-  const candidate = structuredClone(prevStory);
-  applyStoryFields(candidate, seriesDoc, inputs);
-
-  const reviewRes = await runOptionalCreateUpdateReview({
-    framework,
-    series,
-    episodeNo,
-    storyDoc: candidate,
-    seriesDoc,
-    inputs,
-    log,
-  });
-  const inheritedSeriesGate = normalizeNarrativeGate(seriesDoc?.narrative_gate, "strict");
-  const effectiveGate = inheritedSeriesGate === "strict"
-    ? "strict"
-    : normalizeNarrativeGate(inputs.narrative_gate || candidate.narrative_gate, "strict");
-  if (reviewRes && candidate.narrativeAudit) {
-    candidate.narrativeAudit = mergeLogicReviewIntoAudit(candidate.narrativeAudit, reviewRes);
-    candidate.logicReview = candidate.narrativeAudit.logicReview || null;
-    if (effectiveGate === "strict" && !candidate.narrativeAudit.passed) {
-      throw new Error(formatStrictGateError(candidate.narrativeAudit));
-    }
-  }
-
-  const hasNewStory = inputs.story !== undefined && String(inputs.story).trim() !== "";
+  const autoReviewWarning = resolveAutoStoryReviewWarning(inputs);
+  const hasNewStory = inputs.story !== undefined && String(inputs.story ?? "").trim() !== "";
   const { value: storyDoc } = await updateDoc(
     framework,
     storyStoreKey(series, episodeNo),
     () => createEmptyStory(series, episodeNo),
     (current) => {
       applyStoryFields(current, seriesDoc, inputs);
-      if (reviewRes && current.narrativeAudit) {
-        current.narrativeAudit = mergeLogicReviewIntoAudit(current.narrativeAudit, reviewRes);
-        current.logicReview = current.narrativeAudit.logicReview || null;
-        if (effectiveGate === "strict" && !current.narrativeAudit.passed) {
-          throw new Error(formatStrictGateError(current.narrativeAudit));
-        }
-      } else if (hasNewStory) {
-        // 正文已更新且本次未执行语义审稿时，清空旧正文遗留的审稿结论
+      if (hasNewStory) {
+        // 正文已更新，清空旧正文遗留的语义审稿结论
         current.logicReview = null;
       }
     },
@@ -367,6 +300,7 @@ export async function updateStory({ framework, inputs = {}, log }) {
   );
   await syncStorySummary(framework, storyDoc, log);
   const audit = storyDoc.narrativeAudit || null;
+  const warnings = buildStoryWarnings({ audit, autoReviewWarning });
   const auditSuffix = audit
     ? `；叙事质检 ${audit.grade}（${audit.score}/100${audit.issues.length ? `，${audit.issues.length} 条改进建议` : "，已通过"}）`
     : "";
@@ -382,6 +316,7 @@ export async function updateStory({ framework, inputs = {}, log }) {
       lineCount: storyDoc.storyLines.length,
       frameCount: storyDoc.frames.length,
       narrationStale: Boolean(storyDoc.narration?.stale),
+      warnings,
       message: `已更新「${storyLabel(series, episodeNo)}」文案与分镜规划${auditSuffix}。`,
     },
   };

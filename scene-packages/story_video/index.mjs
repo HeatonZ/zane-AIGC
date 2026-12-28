@@ -1,5 +1,5 @@
 /**
- * 故事视频（story_video v3.0.0）入口与动作路由器。
+ * 故事视频（story_video v3.8.0）入口与动作路由器。
  *
  * 兼具两种模式：
  * 1. 一键直出模式（默认 action="create_story_video"）：100% 兼容 v2.x，粘贴故事即可直出 MP4。
@@ -10,6 +10,7 @@
  *    - 静帧逐镜抽卡与选片：produce_frame / select_frame_take
  *    - 故事封面出图与选片：generate_cover / select_cover_take
  *    - 复用缓存合片：assemble_story
+ *    - ideate_topics / write_story / adapt_source 已停用，仅保留路由以返回明确的停用提示。
  */
 import { assembleStory } from "./lib/actions/assemble.mjs";
 import { generateAssets, manageAssets } from "./lib/actions/assets.mjs";
@@ -18,7 +19,6 @@ import { generateCover, selectCoverTake } from "./lib/actions/cover.mjs";
 import { produceFrame, selectFrameTake } from "./lib/actions/frames.mjs";
 import { createSeries, deleteSeries, updateSeries } from "./lib/actions/series.mjs";
 import { createStory, deleteStory, reviewStory, updateStory } from "./lib/actions/story.mjs";
-import { adaptSource, ideateTopics, writeStory } from "./lib/actions/write.mjs";
 import { presentStoryAdminRun } from "./lib/adminRuns.mjs";
 import { mergeLogicReviewIntoAudit, normalizeLogicReview } from "./lib/storyReview.mjs";
 import { createStoryVideo } from "./lib/compose.mjs";
@@ -40,12 +40,26 @@ import {
   resolveStoryTrack,
 } from "./lib/narrative.mjs";
 
+const STORY_CREATION_RETIRED_MESSAGE = "该能力已停用：剧情由调用方传入（create_story 的 story 参数），故事工坊只负责角色资产、出图、配音与合片。";
+
+function storyCreationRetiredError() {
+  const err = new Error(STORY_CREATION_RETIRED_MESSAGE);
+  err.code = "STORY_CREATION_RETIRED";
+  return err;
+}
+
 export default function createPackage(framework) {
   const handlers = {
     create_story_video: (ctx) => createStoryVideo(ctx),
-    ideate_topics: (ctx) => ideateTopics(ctx),
-    write_story: (ctx) => writeStory(ctx),
-    adapt_source: (ctx) => adaptSource(ctx),
+    ideate_topics: () => {
+      throw storyCreationRetiredError();
+    },
+    write_story: () => {
+      throw storyCreationRetiredError();
+    },
+    adapt_source: () => {
+      throw storyCreationRetiredError();
+    },
     create_series: (ctx) => createSeries(ctx),
     update_series: (ctx) => updateSeries(ctx),
     delete_series: (ctx) => deleteSeries(ctx),
