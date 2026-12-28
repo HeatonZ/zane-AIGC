@@ -26,8 +26,56 @@ def main() -> None:
     timeline: dict = {"clips": [], "tracks": [], "media": []}
     output: Path | None = None
     initialized = False
+    opened = False
     saved = False
+    needs_reopen = False
     waits = 0
+    document_path = project / "document.json"
+
+    def persist() -> None:
+        document_path.write_text(json.dumps(timeline, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+
+    def corrupt(snapshot: dict) -> dict:
+        if args.mode == "missing-clip-id":
+            snapshot["clips"][0].pop("id")
+        elif args.mode == "duplicate-clip-id":
+            snapshot["clips"][-1]["id"] = snapshot["clips"][0]["id"]
+        elif args.mode == "wrong-media-order":
+            snapshot["clips"][0]["media"] = snapshot["clips"][-1]["media"]
+        elif args.mode == "timeline-mismatch":
+            snapshot["clips"][-1]["start"] += 0.2
+        elif args.mode == "shuffled-timeline":
+            snapshot["clips"].reverse()
+        elif args.mode == "wrong-clip-count":
+            snapshot["clips"].pop()
+        elif args.mode == "non-finite-start":
+            snapshot["clips"][0]["start"] = float("nan")
+        elif args.mode == "huge-start":
+            snapshot["clips"][0]["start"] = 10 ** 400
+        elif saved and args.mode == "final-swapped-ids":
+            first, last = snapshot["clips"][0], snapshot["clips"][-1]
+            first["id"], last["id"] = last["id"], first["id"]
+        elif saved and args.mode == "final-timeline-mismatch":
+            snapshot["clips"][-1]["start"] += 0.2
+        elif saved and args.mode == "final-source-mismatch":
+            snapshot["clips"][0]["sourceStart"] += 0.2
+        elif saved and args.mode == "final-media-mismatch":
+            snapshot["clips"][0]["media"] = snapshot["clips"][-1]["media"]
+        elif args.mode == "extra-invalid-clip":
+            snapshot["clips"].append(None)
+        elif args.mode == "extra-unknown-clip":
+            snapshot["clips"].append({"id": "extra", "kind": "image", "start": 0, "duration": 1})
+        elif args.mode == "unexpected-text-clip":
+            snapshot["clips"].append({"id": "extra", "kind": "text", "start": 0, "duration": 1, "text": "unexpected"})
+        elif saved and args.mode == "caption-missing":
+            snapshot["clips"] = [clip for clip in snapshot["clips"] if clip["kind"] == "video"]
+        elif saved and args.mode == "caption-mismatch":
+            next(clip for clip in snapshot["clips"] if clip["kind"] == "text")["text"] = "wrong text"
+        elif not saved and args.mode == "initial-wrong-media":
+            snapshot["clips"][0]["media"] = snapshot["clips"][-1]["media"]
+        elif not saved and args.mode == "initial-timeline-mismatch":
+            snapshot["clips"][-1]["start"] += 0.2
+        return snapshot
 
     def record(event: str, **fields) -> None:
         with trace.open("a", encoding="utf-8") as stream:
@@ -112,6 +160,8 @@ def main() -> None:
                 continue
             project.mkdir(exist_ok=True)
             (project / "concat.lock").write_text("locked", encoding="utf-8")
+            opened = True
+            needs_reopen = False
             reply(request, {"project": {"name": "concat"}, "timeline": timeline}, tool=True)
         elif name == "media_probe":
             check_keys(arguments, {"path"})
@@ -121,6 +171,7 @@ def main() -> None:
         elif name == "media_import":
             check_keys(arguments, {"path", "file"})
             assert inside(arguments["path"]) == project
+            assert opened and not needs_reopen
             path = inside(arguments["file"])
             assert path.is_file()
             created = f"m{len(media) + 1}"
@@ -130,6 +181,7 @@ def main() -> None:
         elif name == "clips_add_sequence":
             check_keys(arguments, {"path", "mediaIds", "start"}, {"ripple", "trackId"})
             assert inside(arguments["path"]) == project
+            assert opened and not needs_reopen
             assert arguments["start"] == 0
             assert arguments["mediaIds"] and all(value in media for value in arguments["mediaIds"])
             for index, media_id in enumerate(arguments["mediaIds"]):
@@ -139,6 +191,7 @@ def main() -> None:
         elif name == "clip_trim":
             check_keys(arguments, {"path", "clipId", "edge", "delta", "ripple"})
             assert inside(arguments["path"]) == project
+            assert opened and not needs_reopen
             assert arguments["ripple"] is True
             assert arguments["edge"] in {"end", "start"}
             clip = next(clip for clip in timeline["clips"] if clip["id"] == arguments["clipId"])
@@ -167,6 +220,7 @@ def main() -> None:
         elif name == "captions_add":
             check_keys(arguments, {"path", "captions", "style", "offsetY"})
             assert inside(arguments["path"]) == project
+            assert opened and not needs_reopen
             assert arguments["captions"]
             assert "fontPath" not in arguments["style"] and "offsetY" not in arguments["style"]
             assert set(arguments["style"]) <= {"fontFamily", "fontSize", "maxWidth", "color", "background"}
@@ -175,56 +229,52 @@ def main() -> None:
                 timeline["clips"].append({"id": f"caption-{index}", "kind": "text", "text": cue["text"],
                                           "start": cue["start"], "duration": cue["end"] - cue["start"], "end": cue["end"]})
             reply(request, {"createdId": "caption-lane", "timeline": timeline}, tool=True)
-        elif name in {"project_save", "timeline_read"}:
+        elif name == "project_save":
             check_keys(arguments, {"path"})
             assert inside(arguments["path"]) == project
-            snapshot = json.loads(json.dumps(timeline))
-            if name == "project_save":
+            assert opened
+            persist()
+            saved = True
+            needs_reopen = True
+            reply(request, {}, tool=True)
+        elif name == "project_close":
+            check_keys(arguments, {"path"}, {"save"})
+            assert inside(arguments["path"]) == project
+            assert opened
+            if arguments.get("save") is True:
+                persist()
                 saved = True
-            if name == "timeline_read":
-                if args.mode == "missing-clip-id":
-                    snapshot["clips"][0].pop("id")
-                elif args.mode == "duplicate-clip-id":
-                    snapshot["clips"][-1]["id"] = snapshot["clips"][0]["id"]
-                elif args.mode == "wrong-media-order":
-                    snapshot["clips"][0]["media"] = snapshot["clips"][-1]["media"]
-                elif args.mode == "timeline-mismatch":
-                    snapshot["clips"][-1]["start"] += 0.2
-                elif args.mode == "shuffled-timeline":
-                    snapshot["clips"].reverse()
-                elif args.mode == "wrong-clip-count":
-                    snapshot["clips"].pop()
-                elif args.mode == "non-finite-start":
-                    snapshot["clips"][0]["start"] = float("nan")
-                elif args.mode == "huge-start":
-                    snapshot["clips"][0]["start"] = 10 ** 400
-                elif saved and args.mode == "final-swapped-ids":
-                    first, last = snapshot["clips"][0], snapshot["clips"][-1]
-                    first["id"], last["id"] = last["id"], first["id"]
-                elif saved and args.mode == "final-timeline-mismatch":
-                    snapshot["clips"][-1]["start"] += 0.2
-                elif saved and args.mode == "final-source-mismatch":
-                    snapshot["clips"][0]["sourceStart"] += 0.2
-                elif saved and args.mode == "final-media-mismatch":
-                    snapshot["clips"][0]["media"] = snapshot["clips"][-1]["media"]
-                elif args.mode == "extra-invalid-clip":
-                    snapshot["clips"].append(None)
-                elif args.mode == "extra-unknown-clip":
-                    snapshot["clips"].append({"id": "extra", "kind": "image", "start": 0, "duration": 1})
-                elif args.mode == "unexpected-text-clip":
-                    snapshot["clips"].append({"id": "extra", "kind": "text", "start": 0, "duration": 1, "text": "unexpected"})
-                elif saved and args.mode == "caption-missing":
-                    snapshot["clips"] = [clip for clip in snapshot["clips"] if clip["kind"] == "video"]
-                elif saved and args.mode == "caption-mismatch":
-                    next(clip for clip in snapshot["clips"] if clip["kind"] == "text")["text"] = "wrong text"
-                elif not saved and args.mode == "initial-wrong-media":
-                    snapshot["clips"][0]["media"] = snapshot["clips"][-1]["media"]
-                elif not saved and args.mode == "initial-timeline-mismatch":
-                    snapshot["clips"][-1]["start"] += 0.2
-            reply(request, {"timeline": snapshot} if name == "timeline_read" else {}, tool=True)
+            opened = False
+            needs_reopen = False
+            timeline = {"clips": [], "tracks": [], "media": []}
+            media.clear()
+            reply(request, {}, tool=True)
+        elif name == "project_open":
+            check_keys(arguments, {"path"})
+            assert inside(arguments["path"]) == project
+            assert not opened
+            assert document_path.is_file()
+            timeline = json.loads(document_path.read_text(encoding="utf-8"))
+            media.clear()
+            media.update({item["id"]: Path(item["path"]) for item in timeline["media"]})
+            opened = True
+            needs_reopen = False
+            reply(request, {"project": {"name": "concat"}, "timeline": timeline}, tool=True)
+        elif name == "timeline_read":
+            check_keys(arguments, {"path"})
+            assert inside(arguments["path"]) == project
+            assert opened
+            if needs_reopen:
+                reply(request, {"error": {"code": "not_reopened",
+                                          "message": "the saved document must be reopened before it can be verified"}},
+                      tool=True, error=True)
+                continue
+            snapshot = corrupt(json.loads(json.dumps(timeline)))
+            reply(request, {"timeline": snapshot}, tool=True)
         elif name == "export_start":
             check_keys(arguments, {"path", "output"}, {"codec", "crf", "preset"})
             assert inside(arguments["path"]) == project
+            assert opened and not needs_reopen
             output = inside(arguments["output"])
             assert output == project / "episode.mp4"
             if args.mode == "busy":

@@ -712,6 +712,8 @@ async def export_episode(
                 await client.tool("captions_add", {"path": str(project_dir), "captions": captions["cues"], "style": style,
                                                    "offsetY": captions["style"].get("offsetY", 0.34)})
             await client.tool("project_save", {"path": str(project_dir)})
+            await client.tool("project_close", {"path": str(project_dir), "save": False})
+            await client.tool("project_open", {"path": str(project_dir)})
             snapshot = _validated_timeline(
                 (await client.tool("timeline_read", {"path": str(project_dir)})).get("timeline"),
                 plan, imported, trimmed=True, clip_ids=clip_ids,

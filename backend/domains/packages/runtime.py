@@ -1207,12 +1207,13 @@ class PackageRuntime:
         if not isinstance(backend, str) or backend not in ("ffmpeg", "concat"):
             raise ApiError(400, "INVALID_EXPORT_PLAN", "exportBackend 只接受 ffmpeg 或 concat")
         if backend == "concat":
-            cancel = asyncio.Event()
-            return await self._compose_episode_active(plan, execution, cancel)
+            return await self._compose_episode_active(plan, execution, None)
         async with execution_cancel(execution) as cancel:
             return await self._compose_episode_active(plan, execution, cancel)
 
-    async def _compose_episode_active(self, plan: dict[str, Any], execution: PackageExecution, cancel: asyncio.Event) -> dict[str, Any]:
+    async def _compose_episode_active(
+        self, plan: dict[str, Any], execution: PackageExecution, cancel: asyncio.Event | None,
+    ) -> dict[str, Any]:
         backend = plan.get("exportBackend", "ffmpeg")
         if not isinstance(backend, str) or backend not in ("ffmpeg", "concat"):
             raise ApiError(400, "INVALID_EXPORT_PLAN", "exportBackend 只接受 ffmpeg 或 concat")
@@ -1250,6 +1251,14 @@ class PackageRuntime:
                           503 if fallback_reason in ("concat_unavailable", "concat_busy") else 502)
                 raise ApiError(status, "PACKAGE_COMPOSITION_FAILED", f"Concat 导出失败：{fallback_reason}")
 
+        if cancel is None:
+            async with execution_cancel(execution) as fallback_cancel:
+                return await self._compose_episode_ffmpeg_result(plan, execution, fallback_cancel, fallback_reason)
+        return await self._compose_episode_ffmpeg_result(plan, execution, cancel, fallback_reason)
+
+    async def _compose_episode_ffmpeg_result(
+        self, plan: dict[str, Any], execution: PackageExecution, cancel: asyncio.Event, fallback_reason: str | None,
+    ) -> dict[str, Any]:
         result = await self._compose_episode_ffmpeg(plan, execution, cancel)
         target = self._export_path(execution.package_run_id, _EPISODE_FILENAME)
         editing_receipt = result.get("editingPlan") or {}

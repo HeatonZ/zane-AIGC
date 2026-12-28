@@ -104,3 +104,11 @@
 - 旧 `ef817c9`/`29a67a7` 的 ci:local、真实 smoke、变异与评审证据不沿用；本轮精确 head 的定向测试、变异、真实 Concat trim smoke、ci:local 与 PR Tested SHA 随后记录在 PR #363。
 - 本轮真实隔离 native trim smoke（与提交源码一致，仅测试文件差异不参与运行时）：两段 3s 合成 320x180/24fps H.264+AAC，尾剪 -0.75 / 头剪 +0.5、ripple=true，输出 4.75s（视频+音轨）、原生 text caption（0.2s 起 1.8s）、receipt SHA `7216d4f7…` 与成片一致、Concat 0.2.14（build `ef21b1520bb7` 文档来源）、无 FFmpeg 合成调用（仅 ffprobe 探测）、无 job/backup/临时残留。
 - 提交后取消/截止回归不再假设 fake 导出快于固定 0.8s：改为按实测 compose 起点推导阻塞时长（3s deadline），同一断言保留。
+
+## `3ed7d64` 独立评审 BLOCK 修复
+
+- 保存重开：`project_save` 后 `project_close(save:false)` + `project_open` 从磁盘重开，再 `timeline_read` 校验并由重开项目 `export_start`；fake peer 维护 opened/needs_reopen 与持久 document，保存后未重开的读取按 `not_reopened` 拒绝。先红后绿：去掉 close 或 open 各自让宿主流回归失败。
+- effective per-clip：`effective_episode_audio_cuts` 改用与渲染相同的 `has_audio and (keep_audio ?? global)` 谓词；verified mixed clip 在全局 `keepOriginalAudio=false` 时仍报告实际 J/L。单元测试同时断言渲染 filtergraph 的 atrim/adelay，runtime 混合场景回归断言输出数组。
+- 回退取消：Concat 回退 FFmpeg 时重新进入 `execution_cancel`，不再使用无人驱动的空事件；callback-only 取消返回 409、及时中止且无成片/回执/临时残留。红测先超时，接线后通过。
+- 非阻塞 residual 明确保留：默认 FFmpeg 路径仍在成片 `os.replace` 后写 `edit_result.json`，不宣称两文件崩溃原子配对；本轮不改。
+- 旧 `3ed7d64` 的 CI/评审证据不用于本轮；新 head 重跑定向、变异、真实 smoke 与 ci:local 后更新 PR。

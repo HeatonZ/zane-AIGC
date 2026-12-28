@@ -82,7 +82,8 @@ def effective_episode_audio_cuts(
     effective_l: list[float] = []
     for clip, (start, end, duration) in zip(clips, bounds, strict=True):
         actual_j = actual_l = 0.0
-        if clip.has_audio and keep_original_audio and original_volume > 0:
+        keep_clip_audio = clip.has_audio and (keep_original_audio if clip.keep_audio is None else clip.keep_audio)
+        if keep_clip_audio and original_volume > 0:
             timeline_start, _source_start, _source_end, audio_duration = _episode_jl_audio_bounds(clip, start, end, video_start)
             actual_j = video_start - timeline_start
             actual_l = max(0.0, min(total_duration, timeline_start + audio_duration) - (video_start + duration))

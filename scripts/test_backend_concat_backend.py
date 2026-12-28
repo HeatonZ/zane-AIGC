@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+import shutil
 import sys
 import tempfile
 import threading
@@ -289,6 +290,57 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(path.parent == root / "concat" for path in self.probe_calls))
         self.assertNotIn("editingPlan", result)
         await self.assert_clean()
+
+    async def test_saved_project_is_closed_and_reopened_before_final_timeline_validation(self) -> None:
+        result = await self.compose(self.plan(exportBackendFallback=False))
+        self.assertEqual(result["exportBackend"], "concat")
+        events = [item["event"] for item in self.events()]
+        save = events.index("project_save")
+        close = events.index("project_close", save)
+        reopen = events.index("project_open", close)
+        final_read = next(index for index in range(reopen + 1, len(events)) if events[index] == "timeline_read")
+        export = events.index("export_start", final_read)
+        self.assertLess(save, close)
+        self.assertLess(close, reopen)
+        self.assertLess(reopen, final_read)
+        self.assertLess(final_read, export)
+        close_arguments = next(item["arguments"] for item in self.events() if item["event"] == "project_close")
+        self.assertIs(close_arguments.get("save"), False)
+        self.assertEqual(self.ffmpeg_calls, [])
+        await self.assert_clean()
+
+    async def test_fake_peer_rejects_saved_timeline_until_the_project_is_reopened(self) -> None:
+        from backend.domains.packages import concat_backend
+        job_root = self.target.parent / ".concat-job-reopen-protocol"
+        self.target.parent.mkdir(parents=True, exist_ok=True)
+        job_root.mkdir()
+        project = job_root / "concat"
+        project.mkdir()
+        client = concat_backend._McpClient(job_root)
+        try:
+            with mock.patch.dict(os.environ, {"CONCAT_MCP_COMMAND": self.command()}):
+                await client.start()
+                welcome = await client.request("initialize", {
+                    "protocolVersion": "2025-06-18", "capabilities": {},
+                    "clientInfo": {"name": "reopen-test", "version": "1"},
+                })
+                self.assertEqual(welcome["serverInfo"]["version"], "0.2.14")
+                await client.notify("notifications/initialized")
+                await client.tool("project_create", {
+                    "location": str(job_root), "name": "concat",
+                    "video": {"width": 720, "height": 1280, "rateNum": 24, "rateDen": 1, "colorSpace": "sdr"},
+                })
+                await client.tool("project_save", {"path": str(project)})
+                with self.assertRaises(concat_backend.ConcatBackendError) as caught:
+                    await client.tool("timeline_read", {"path": str(project)})
+                self.assertIn("not_reopened", str(caught.exception))
+                await client.tool("project_close", {"path": str(project), "save": False})
+                await client.tool("project_open", {"path": str(project)})
+                reopened = await client.tool("timeline_read", {"path": str(project)})
+                self.assertEqual(reopened["timeline"]["clips"], [])
+        finally:
+            await client.close()
+            shutil.rmtree(job_root, ignore_errors=True)
 
     async def test_text_captions_are_sent_as_one_batch_using_real_mcp_style_schema(self) -> None:
         result = await self.compose(self.plan(overlays=[
@@ -604,6 +656,22 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(result["audioLimiter"], False)
         await self.assert_clean()
 
+    async def test_effective_jl_for_verified_mixed_clip_follows_per_clip_keep_audio(self) -> None:
+        ticket = {"packageRunId": "source-parent", "ticket": "a" * 32, "dialogueFingerprint": "fp-1"}
+        plan = self.plan(exportBackend="ffmpeg", keepOriginalAudio=False, segments=[
+            {"runId": "source-run", "files": [self.urls[0]], "audioMode": "raw", "trimStart": 0, "trimEnd": 2},
+            {"runId": "source-run", "files": [self.urls[1]], "audioMode": "external", "audioTicket": ticket,
+             "trimStart": 0, "trimEnd": 2, "jCutSec": 0.2, "lCutSec": 0.3},
+            {"runId": "source-run", "files": [self.urls[0]], "audioMode": "raw", "trimStart": 0, "trimEnd": 2},
+        ])
+        verify = mock.AsyncMock(return_value={"dialogueFingerprint": "fp-1"})
+        with mock.patch("backend.domains.packages.runtime.verify_mixed_clip", verify):
+            result = await self.compose(plan)
+        self.assertEqual(result["exportBackend"], "ffmpeg")
+        self.assertEqual(result.get("effectiveJCutSec"), [0, 0.2, 0])
+        self.assertEqual(result.get("effectiveLCutSec"), [0, 0.1, 0])
+        await self.assert_clean()
+
     async def test_final_native_timeline_validation_rejects_identity_source_media_or_timing_before_export(self) -> None:
         for mode, reason in (("final-swapped-ids", "concat_failed:clip_ids"),
                              ("final-timeline-mismatch", "concat_failed:timeline_mismatch"),
@@ -838,6 +906,43 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         active.cancel()
         with self.assertRaises(asyncio.CancelledError):
             await active
+        await self.assert_clean()
+
+    async def test_concat_fallback_ffmpeg_observes_callback_cancellation_without_residue(self) -> None:
+        started = asyncio.Event()
+        observed = {"event": None, "cancelled": False}
+        base_process = self.fake_process
+
+        async def process(command, **kwargs):
+            if "ffprob" in Path(command[0]).name:
+                return await base_process(command, **kwargs)
+            event = kwargs.get("cancel_event")
+            observed["event"] = event
+            started.set()
+            for _attempt in range(500):
+                if event is not None and event.is_set():
+                    observed["cancelled"] = True
+                    raise ApiError(409, "RUN_CANCELLED", "视频后处理已取消")
+                await asyncio.sleep(0.01)
+            raise AssertionError("ffmpeg fallback never received cancellation")
+
+        cancelled = False
+        execution = PackageExecution("drama_studio", "fallback-cancel", self.owner, self.owner.user_id,
+                                     is_cancel_requested=lambda: cancelled)
+        with mock.patch("backend.domains.packages.runtime.run_process", side_effect=process):
+            pending = asyncio.create_task(self.compose(self.plan(audioLimiter=True), execution=execution))
+            await asyncio.wait_for(started.wait(), 5)
+            cancelled = True
+            cancelled_at = time.monotonic()
+            with self.assertRaises(ApiError) as caught:
+                await asyncio.wait_for(pending, 3)
+            self.assertEqual(caught.exception.status_code, 409)
+            self.assertEqual(caught.exception.code, "RUN_CANCELLED")
+            self.assertLess(time.monotonic() - cancelled_at, 2)
+        self.assertTrue(observed["cancelled"])
+        self.assertIsInstance(observed["event"], asyncio.Event)
+        self.assertFalse(self.target.exists())
+        self.assertFalse((self.target.parent / "edit_result.json").exists())
         await self.assert_clean()
 
     async def test_cancel_while_waiting_for_the_lock_creates_no_job_and_preserves_lock_owner(self) -> None:

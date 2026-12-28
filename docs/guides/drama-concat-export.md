@@ -53,7 +53,7 @@ Concat 可表达子集的示例参数：
 2. 每个 clip 先尾剪：`clip_trim {edge:"end", delta:-(media.duration-sourceOut), ripple:true}`。
 3. 再头剪：`clip_trim {edge:"start", delta:+sourceIn, ripple:true}`；零 delta 不调用。
 4. 原生 ripple 使后续 clips 闭合跟随，不手工猜 clip 移位语义。重复 media 的每次出现仍使用独立 clipId。
-5. 保存后再次读取并校验视频 start/duration/sourceStart、ID/media 和字幕内容/时间；容差为一个画布帧加 1ms。保留完整视频与 text clip 快照。超出容差或缺失/重复 ID 明确失败，不导出错误时间线。
+5. `project_save` 后必须 `project_close`（不再保存内存态）再 `project_open` 从磁盘重开，然后 `timeline_read` 校验视频 start/duration/sourceStart、ID/media 和字幕内容/时间；容差为一个画布帧加 1ms。保留完整视频与 text clip 快照。Concat 的 `timeline_read`/`export_start` 只作用于打开项目的 active timeline，未重开就读取不能证明持久化文档正确；超出容差或缺失/重复 ID 明确失败，不导出错误时间线。
 
 例如 3s 素材 `sourceIn=0.5, sourceOut=2.25`：尾剪 delta=-0.75，再头剪 delta=+0.5，片长为 1.75s；后续完整 3s clip 从 1.75s 开始，总长 4.75s。
 
@@ -68,11 +68,15 @@ Concat 可表达子集的示例参数：
 
 FFmpeg 的有效秒数与原 filtergraph 共用音视频裁剪边界计算；不修改原声起止、编码或滤镜参数。数组长度是解析后的 MP4 clips 数量，不一定等于业务分段数量。
 
+effective 计算与渲染使用同一个 per-clip 保留原声谓词：全局 `keepOriginalAudio=false` 时，verified mixed clip 的 `keep_audio=true` 仍会保留原声并计入实际 J/L，不会返回 0；反之被静音或丢弃原声的 clip 仍为 0。
+
 ## 宿主隔离、回执与清理
 
 包 worker 的静态能力门禁不变，JS/沙箱不启动任何进程。只有宿主 `PackageRuntime.write_export → _compose_episode` 启动 `concat.exe --mcp headless`；stdio 为 newline-delimited JSON-RPC，协议 `2025-06-18`。默认命令是安装目录下的 Concat，可用 `CONCAT_MCP_COMMAND` 覆盖为路径、带引号命令或 JSON argv 数组；无 shell 执行。
 
 每个 run 在导出根内创建独立 `.concat-job-<uuid>/concat`，`CONCAT_MCP_ROOTS` 只指向该 job；计划写入器复制 media 到内部 `editing_media/`。Concat-only `asyncio.Lock` 并发 1，可串行等候；FFmpeg 不等此锁。
+
+Concat 不支持/失败/超时回退 FFmpeg 时，回退分支重新接入同一 `execution_cancel` 取消源（不再使用无人驱动的空事件）；callback-only 取消会及时中止回退并清理临时文件，最长不会拖到合成超时。
 
 Concat 导出到 job 内 `episode.mp4`，ffprobe 验证可读、视频流、音轨和正时长；复制到目标临时文件、计算 SHA256，再逐文件 `os.replace` 发布同名 `episode.mp4` 和 `edit_result.json`。`editResult.sha256` 是回执文件 SHA，回执的 `outputSha256` 是视频 SHA。
 

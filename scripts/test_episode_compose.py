@@ -58,6 +58,25 @@ class EpisodeComposeTest(unittest.TestCase):
                     "effectiveJCutSec": [0, 0], "effectiveLCutSec": [0, 0],
                 })
 
+    def test_effective_audio_cuts_follow_per_clip_keep_audio_when_global_keep_is_false(self) -> None:
+        from backend.domains.packages import episode_compose
+        clips = [
+            EpisodeClipSpec(Path("first.mp4"), 4, True, 0, 4, keep_audio=False),
+            EpisodeClipSpec(Path("mixed.mp4"), 4, True, 0, 2, 0.2, 0.3, keep_audio=True),
+            EpisodeClipSpec(Path("last.mp4"), 2, False, 0, 2, keep_audio=False),
+        ]
+        result = episode_compose.effective_episode_audio_cuts(
+            clips, keep_original_audio=False, original_volume=1,
+        )
+        self.assertEqual(result, {"effectiveJCutSec": [0, 0.2, 0], "effectiveLCutSec": [0, 0.1, 0]})
+        command, _duration = build_episode_ffmpeg_args(
+            ffmpeg="ffmpeg", clips=clips, output_path=Path("out.mp4"), width=320, height=180,
+            keep_original_audio=False, audio_limiter=False,
+        )
+        graph = command[command.index("-filter_complex") + 1]
+        self.assertIn("atrim=start=0.000:end=2.300", graph)
+        self.assertIn("adelay=3800|3800", graph)
+
     def test_plain_concat_does_not_trigger_nle_pipeline(self) -> None:
         self.assertFalse(needs_nle_pipeline({
             "kind": "episode-video",
