@@ -1,8 +1,7 @@
 /**
- * 故事工坊内置编剧/起稿动作：ideate_topics / write_story / adapt_source。
- * 直接复用平台底层写作场景（topic_ideation / story_creation / long_text_adaptation），
- * 注入故事工坊 v3.4+ 高密钩子/爽点/温情纪实硬规范，并在 write_story / adapt_source 落库前
- * 执行 strict 叙事质检 + 自动重写自愈（最多 2 轮）。
+ * 已停用（v3.8.0）：内置剧情创作动作 ideate_topics / write_story / adapt_source。
+ * index.mjs 的 dispatch 不再进入本文件，而是直接抛出 STORY_CREATION_RETIRED；
+ * 剧情改由调用方传入 create_story 的 story 参数。本文件实现保留，供未来恢复时重建。
  */
 import {
   buildAntiRepetitionBlock,
