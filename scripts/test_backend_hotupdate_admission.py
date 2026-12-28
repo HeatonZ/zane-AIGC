@@ -501,7 +501,7 @@ class AdmissionGateTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(production=settings.is_production, same_store=candidate is store, require_main=require_main):
                 with self.assertRaisesRegex(ValueError, "isolated host"):
                     RuntimeHost(
-                        settings=settings, db=self.db, run_store=candidate, scheduler=None, cancel_registry=None,
+                        settings=settings, db=self.db, run_store=candidate,
                         require_main_provenance=require_main, admission_gate=self.gate,
                     )
 

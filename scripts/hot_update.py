@@ -8,8 +8,6 @@ Subcommands map onto the loopback control plane plus local snapshot creation:
     validate ask the host to build and validate a snapshot without promoting it
     apply    promote a snapshot and poll status until the new generation is live
     status   print the host's current status as JSON
-    rollback switch back to a retained generation
-    gc       delete snapshot directories under an update root that /status no longer references
 
 All HTTP calls go through ``httpx`` and read the Bearer token from
 ``<data_dir>/runtime/control.json``. The token is never written to stdout or stderr.
@@ -513,21 +511,6 @@ def _cmd_admission(args: argparse.Namespace) -> int:
         print(json.dumps(_parse_json(_raise_for_response(response)), indent=2, sort_keys=True))
     return 0
 
-
-def _cmd_rollback(args: argparse.Namespace) -> int:
-    drain = bool(getattr(args, "drain", False))
-    drain_timeout = float(getattr(args, "drain_timeout", DEFAULT_DRAIN_TIMEOUT_SECONDS))
-    timeout = max(HTTP_TIMEOUT_SECONDS, drain_timeout + 60.0) if drain else HTTP_TIMEOUT_SECONDS
-    payload: dict[str, Any] = {"generationId": args.generation_id}
-    if drain:
-        payload["drain"] = True
-        payload["drainTimeoutSeconds"] = drain_timeout
-    with _client(args, timeout=timeout) as client:
-        response = _raise_for_response(_request(client, "POST", "/rollback", json=payload))
-        print(json.dumps(_parse_json(response, context=" (rollback)"), indent=2, sort_keys=True))
-    return 0
-
-
 def _snapshot_dirs(update_root: Path) -> list[Path]:
     """Snapshot directories under ``update_root`` (a directory holding manifest.json)."""
     found: list[Path] = []
@@ -846,13 +829,6 @@ def build_parser() -> argparse.ArgumentParser:
     admission.add_argument("--expected-source-sha")
     admission.add_argument("--expected-phase", choices=("open", "draining", "sealed"))
     admission.set_defaults(func=_cmd_admission)
-
-    rollback = sub.add_parser("rollback", parents=[common], help="roll back to a retained generation")
-    rollback.add_argument("--generation-id", required=True)
-    rollback.add_argument("--drain", action="store_true")
-    rollback.add_argument("--drain-timeout", type=float, default=DEFAULT_DRAIN_TIMEOUT_SECONDS)
-    rollback.set_defaults(func=_cmd_rollback)
-
     gc = sub.add_parser("gc", parents=[common], help="delete unreferenced snapshots under an update root")
     gc.add_argument("--update-root", default=None)
     gc.set_defaults(func=_cmd_gc)

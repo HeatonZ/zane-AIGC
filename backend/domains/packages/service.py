@@ -604,12 +604,14 @@ class CodePackageService:
     def _now_iso(self) -> str:
         return self._clock().astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
-    def _load_one_manifest(self, pkg_id: str) -> LoadedPackageManifest | None:
-        if self._packages_root is None or not self._packages_root.is_dir():
-            return None
+    @property
+    def packages_root(self) -> Path | None:
+        return self._packages_root
+
+    def _load_manifest_from_root(self, root: Path, pkg_id: str) -> LoadedPackageManifest | None:
         if not _PKG_ID_RE.fullmatch(pkg_id):
             raise ApiError(400, "INVALID_PACKAGE_ID", "场景包 ID 格式无效")
-        pkg_dir = resolve_contained_path(self._packages_root, pkg_id)
+        pkg_dir = resolve_contained_path(root, pkg_id)
         pkg_json_path = pkg_dir / "package.json"
         if not pkg_json_path.is_file():
             return None
@@ -665,17 +667,46 @@ class CodePackageService:
             outputs=outputs,
         )
 
+    def _load_one_manifest(self, pkg_id: str) -> LoadedPackageManifest | None:
+        if self._packages_root is None or not self._packages_root.is_dir():
+            return None
+        return self._load_manifest_from_root(self._packages_root, pkg_id)
+
+    def validate_packages_root(self, new_root: Path) -> dict[str, LoadedPackageManifest]:
+        """Validate all scene package manifests under ``new_root`` without mutating live state."""
+        resolved = new_root.resolve()
+        if not resolved.is_dir():
+            raise ApiError(400, "PACKAGES_ROOT_MISSING", f"场景包目录不存在: {resolved}")
+        loaded: dict[str, LoadedPackageManifest] = {}
+        for child in sorted(resolved.iterdir(), key=lambda p: p.name):
+            if not child.is_dir() or not _PKG_ID_RE.fullmatch(child.name):
+                continue
+            man = self._load_manifest_from_root(resolved, child.name)
+            if man is not None:
+                loaded[child.name] = man
+        return loaded
+
+    def swap_packages_root(
+        self,
+        new_root: Path,
+        *,
+        manifests: dict[str, LoadedPackageManifest] | None = None,
+    ) -> list[LoadedPackageManifest]:
+        """Atomically switch ``_packages_root`` and ``_manifests`` to a validated root."""
+        resolved = new_root.resolve()
+        loaded = manifests if manifests is not None else self.validate_packages_root(resolved)
+        self._packages_root = resolved
+        self._manifests = loaded
+        setter = getattr(self._worker, "set_file_access_root", None)
+        if callable(setter):
+            setter(resolved)
+        return list(loaded.values())
+
     def reload_all(self) -> list[LoadedPackageManifest]:
         if self._packages_root is None or not self._packages_root.is_dir():
             self._manifests.clear()
             return []
-        loaded: dict[str, LoadedPackageManifest] = {}
-        for child in sorted(self._packages_root.iterdir(), key=lambda p: p.name):
-            if not child.is_dir() or not _PKG_ID_RE.fullmatch(child.name):
-                continue
-            man = self._load_one_manifest(child.name)
-            if man is not None:
-                loaded[child.name] = man
+        loaded = self.validate_packages_root(self._packages_root)
         self._manifests = loaded
         return list(loaded.values())
 

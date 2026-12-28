@@ -1,4 +1,4 @@
-"""Layering, AST/tokenize cleanliness, export identity, and hot-update loader tests for package_mcp split."""
+"""Layering, AST/tokenize cleanliness, and export identity tests for package_mcp split."""
 from __future__ import annotations
 
 import ast
@@ -9,7 +9,6 @@ import tokenize
 import unittest
 
 from backend.contracts import package_mcp, package_mcp_projection, package_mcp_tools
-from backend.hotupdate.loader import rewrite_backend_imports
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRACTS_DIR = ROOT / "backend" / "contracts"
@@ -241,7 +240,7 @@ class PackageMcpLayeringTests(unittest.TestCase):
             self.assertIsInstance(val, ast.Constant)
             self.assertIs(val.value, False)  # type: ignore[union-attr]
 
-    def test_hot_update_loader_rewrite_and_no_dynamic_imports(self) -> None:
+    def test_no_dynamic_imports(self) -> None:
         files = sorted(CONTRACTS_DIR.glob("package_mcp*.py"))
         self.assertEqual(
             {p.name for p in files},
@@ -249,10 +248,6 @@ class PackageMcpLayeringTests(unittest.TestCase):
         )
         for path in files:
             src = path.read_text(encoding="utf-8")
-            rewritten = rewrite_backend_imports(src, "_zane_gen_contract_test")
-            self.assertEqual(len(rewritten.splitlines()), len(src.splitlines()), path.name)
-            compile(rewritten, str(path), "exec")
-
             tree = ast.parse(src)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Call):

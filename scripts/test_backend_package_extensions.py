@@ -222,13 +222,6 @@ class ExtensionDiscoveryTests(unittest.TestCase):
                 if name not in before and name.startswith("backend.domains.packages.extensions."):
                     del sys.modules[name]
 
-    def test_extensions_init_source_passes_snapshot_dynamic_import_check(self) -> None:
-        from backend.hotupdate.loader import rewrite_backend_imports
-
-        ext_init = Path(__file__).resolve().parent.parent / "backend" / "domains" / "packages" / "extensions" / "__init__.py"
-        rewritten = rewrite_backend_imports(ext_init.read_text(encoding="utf-8"), "_zane_gen_test")
-        self.assertIn("def discover_extensions(", rewritten)
-
     def test_default_directory_discovers_business_contracts_and_singleton(self) -> None:
         discover_extensions, get_default = self._load_discovery_api()
         reg = discover_extensions()
@@ -260,78 +253,6 @@ class ExtensionDiscoveryTests(unittest.TestCase):
         self.assertEqual(reg.for_package("story_video").export_video_filename, "story.mp4")
         self.assertFalse(reg.for_package("story_video").export_strict_video)
 
-    def test_generation_namespace_discovery(self) -> None:
-        from backend.hotupdate.loader import GenerationFinder
-
-        with tempfile.TemporaryDirectory() as tmp:
-            snap = Path(tmp)
-            bdir = snap / "backend"
-            pkg_dir = bdir / "domains" / "packages" / "extensions"
-            pkg_dir.mkdir(parents=True)
-            for init_path, src in (
-                (bdir / "__init__.py", '"""snap backend"""\n'),
-                (bdir / "domains" / "__init__.py", '"""snap domains"""\n'),
-                (bdir / "domains" / "packages" / "__init__.py", '"""snap packages"""\n'),
-            ):
-                init_path.write_text(src, encoding="utf-8")
-
-            real_ext_dir = Path(__file__).resolve().parent.parent / "backend" / "domains" / "packages" / "extensions"
-            for fname in ("contract.py", "__init__.py"):
-                (pkg_dir / fname).write_bytes((real_ext_dir / fname).read_bytes())
-            (pkg_dir / "drama.py").write_text(textwrap.dedent("""\
-                from .contract import ExtensionContract
-
-                CONTRACTS = (
-                    ExtensionContract(
-                        package_ids=("drama_studio",),
-                        user_state=True, asset_save=True, creation_fence=True,
-                        export_kinds=("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips"),
-                        export_video_filename="episode.mp4", export_strict_video=True,
-                        presentation_repair=lambda pres: None,
-                    ),
-                    ExtensionContract(
-                        package_ids=("drama_episode",),
-                        user_state=True, asset_save=True, creation_fence=False,
-                        export_kinds=("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips"),
-                        export_video_filename="episode.mp4", export_strict_video=True,
-                    ),
-                )
-                """), encoding="utf-8")
-            (pkg_dir / "story_video.py").write_text(textwrap.dedent("""\
-                from .contract import ExtensionContract
-
-                CONTRACTS = (
-                    ExtensionContract(
-                        package_ids=("story_video",),
-                        user_state=True, asset_save=True, creation_fence=False,
-                        export_kinds=("story-video", "story-timeline"),
-                        export_video_filename="story.mp4", export_strict_video=False,
-                    ),
-                )
-                """), encoding="utf-8")
-
-            prefix = "_zane_gen_ext_b1_test"
-            finder = GenerationFinder(snap, prefix, {})
-            sys.meta_path.insert(0, finder)
-            try:
-                ext_pkg = importlib.import_module(f"{prefix}.backend.domains.packages.extensions")
-                self.assertTrue(ext_pkg.__name__.startswith(f"{prefix}.backend."))
-                reg = ext_pkg.discover_extensions()
-                self.assertEqual(reg.package_ids(), BUSINESS_PACKAGE_IDS)
-                self.assertEqual(len(reg.contracts()), 3)
-                c = reg.for_package("drama_studio")
-                self.assertIsNotNone(c)
-                self.assertEqual(c.export_video_filename, "episode.mp4")
-                self.assertTrue(callable(c.presentation_repair))
-                self.assertIn(f"{prefix}.backend.domains.packages.extensions.drama", sys.modules)
-                self.assertIn(f"{prefix}.backend.domains.packages.extensions.story_video", sys.modules)
-            finally:
-                sys.meta_path.remove(finder)
-                for name in list(sys.modules):
-                    if name == prefix or name.startswith(f"{prefix}."):
-                        del sys.modules[name]
-            self.assertFalse(any(n == prefix or n.startswith(f"{prefix}.") for n in sys.modules))
-            self.assertNotIn(finder, sys.meta_path)
 
 
 class PlatformAstCleanlinessTests(unittest.TestCase):

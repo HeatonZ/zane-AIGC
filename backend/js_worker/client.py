@@ -248,6 +248,10 @@ class BunJsWorkerClient:
         self._local_export_root = local_export_root.resolve() if local_export_root is not None else None
         self._memory_limit_mb = memory_limit_mb
 
+    def set_file_access_root(self, new_root: Path | None) -> None:
+        """Atomically update the root directory exposed to host.fs callbacks."""
+        self._file_access_root = new_root.resolve() if new_root is not None else None
+
     def _resolve_fs_path(self, rel_path: str) -> Path:
         if self._file_access_root is None:
             raise JsWorkerError("FILE_ACCESS_DISABLED", "未配置文件访问根目录，禁止读取主机文件")

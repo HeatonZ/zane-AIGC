@@ -25,7 +25,7 @@ from backend.engine.dispatcher import RunDispatcher, RunTarget
 from backend.engine.executor import WorkflowExecutor
 from backend.engine.queue import MemoryRunStore
 from backend.engine.scheduler import ResourceScheduler
-from backend.hotupdate.cancel import CancelRegistry
+from backend.engine.cancel import CancelRegistry
 
 
 class _FakeRunStore:

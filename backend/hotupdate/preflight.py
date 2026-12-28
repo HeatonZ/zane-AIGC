@@ -1,4 +1,4 @@
-"""Fast git-diff eligibility checks and naming helpers for hot-update CLI."""
+"""Fast git-diff eligibility checks and naming helpers for scene-package hot-reload."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -9,14 +9,6 @@ import re
 import subprocess
 from typing import Any
 
-from backend.hotupdate.frontend import is_frontend_path
-from backend.hotupdate.policy import (
-    PROTECTED_BACKEND_FILES,
-    _DEPENDENCY_DECLARATION_FILES,
-    _MIGRATIONS_DIR,
-    _OPTIONAL_SNAPSHOT_LOCKS,
-    package_without_version_bytes,
-)
 from backend.hotupdate.snapshot import GIT_TIMEOUT_SECONDS, HotUpdateError
 
 _HOST_FILES = frozenset(
@@ -27,9 +19,31 @@ _HOST_FILES = frozenset(
     }
 )
 _HOST_PREFIX = "backend/hotupdate/"
+_FRONTEND_EXACT_PATHS = frozenset({"index.html", "frontend/source.mjs", "package.json"})
+_FRONTEND_PREFIX_PATHS = ("src/", "public/")
+_DEPENDENCY_DECLARATION_FILES = frozenset(
+    {
+        "pyproject.toml",
+        "uv.lock",
+        "requirements.txt",
+        "requirements-dev.txt",
+        "backend/requirements.txt",
+        "bun.lock",
+        "bun.lockb",
+        "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
+    }
+)
+_MIGRATIONS_DIR = "backend/db/migrations"
 _HOTUPDATE_ALLOWED_PREFIXES = ("scene-packages/", "docs/", ".github/")
 _HOTUPDATE_ALLOWED_EXACT = frozenset({"AGENTS.md", "README.md"})
 _SAFE_RELEASE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _is_frontend_path(relative: str) -> bool:
+    normalized = relative.replace("\\", "/").lstrip("./")
+    return normalized in _FRONTEND_EXACT_PATHS or normalized.startswith(_FRONTEND_PREFIX_PATHS)
 
 
 def _is_hotupdate_allowed_path(path: str) -> bool:
@@ -89,11 +103,15 @@ def _package_only_version_changed(repo_root: Path, current_sha: str, target_sha:
     if cur_raw is None or cand_raw is None:
         return False
     try:
-        cur_policy = package_without_version_bytes(cur_raw)
-        cand_policy = package_without_version_bytes(cand_raw)
-        return cur_policy == cand_policy
-    except (HotUpdateError, RecursionError):
+        cur = json.loads(cur_raw.decode("utf-8"))
+        cand = json.loads(cand_raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
         return False
+    if not isinstance(cur, dict) or not isinstance(cand, dict):
+        return False
+    cur.pop("version", None)
+    cand.pop("version", None)
+    return cur == cand
 
 
 def _diff_changed_files(repo_root: Path, current_sha: str, target_sha: str) -> list[str]:
@@ -119,9 +137,10 @@ def analyze_hotupdate_eligibility(
     current_sha: str | None,
     target_sha: str,
     *,
-    frontend_managed: bool = True,
+    frontend_managed: bool = False,
 ) -> dict[str, Any]:
-    """Classify whether advancing from ``current_sha`` to ``target_sha`` can hot-update."""
+    """Classify whether advancing from ``current_sha`` to ``target_sha`` can hot-reload packages."""
+    del frontend_managed
     target_version = read_commit_package_version(repo_root, target_sha)
     suggested_release_id = build_auto_release_id(repo_root, target_sha)
 
@@ -158,9 +177,6 @@ def analyze_hotupdate_eligibility(
         }
 
     changed_files = _diff_changed_files(repo_root, current_sha, target_sha)
-    protected = set(PROTECTED_BACKEND_FILES)
-    dep_files = set(_DEPENDENCY_DECLARATION_FILES)
-    lock_files = set(_OPTIONAL_SNAPSHOT_LOCKS)
     migration_prefix = f"{_MIGRATIONS_DIR}/"
 
     restart_reasons: list[str] = []
@@ -168,16 +184,14 @@ def analyze_hotupdate_eligibility(
     frontend_changed = False
     host_changed = False
     for path in changed_files:
-        if path in protected:
-            restart_reasons.append(f"protected runtime file changed: {path}")
-        elif path in dep_files or path in lock_files:
+        if path in _DEPENDENCY_DECLARATION_FILES:
             restart_reasons.append(f"dependency declaration/lock changed: {path}")
         elif path.startswith(migration_prefix) and path.endswith(".sql"):
             restart_reasons.append(f"database migration changed: {path}")
         elif path == "package.json":
             if not _package_only_version_changed(repo_root, current_sha, target_sha):
                 restart_reasons.append("package.json changed outside top-level version")
-        elif is_frontend_path(path):
+        elif _is_frontend_path(path):
             frontend_changed = True
             restart_reasons.append(f"frontend file changed (restart required): {path}")
         elif not _is_hotupdate_allowed_path(path):
@@ -186,14 +200,9 @@ def analyze_hotupdate_eligibility(
         if path in _HOST_FILES or path.startswith(_HOST_PREFIX):
             host_changed = True
 
-    if frontend_changed and not frontend_managed:
-        warnings.append(
-            "frontend files changed, but host is running without managed frontend hot-update; "
-            "UI changes require a host restart to take effect"
-        )
     if host_changed:
         warnings.append(
-            "hot-update host/launcher code changed; running host keeps its boot-time host policy until restart"
+            "host/launcher code changed; running host keeps its boot-time code until restart"
         )
     can_hot_update = len(restart_reasons) == 0
     return {
@@ -205,7 +214,7 @@ def analyze_hotupdate_eligibility(
         "targetVersion": target_version,
         "suggestedReleaseId": suggested_release_id,
         "frontendChanged": frontend_changed,
-        "willRebuildFrontend": bool(frontend_changed and frontend_managed and can_hot_update),
+        "willRebuildFrontend": False,
         "restartReasons": restart_reasons,
         "warnings": warnings,
         "changedFiles": changed_files,

@@ -23,7 +23,7 @@ from backend.engine.executor import WorkflowExecutor, _resolve_ref, diff_run_wir
 from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, RunSubmissionUnconfirmed, StoredRun, StoredSubscription
 from backend.engine.rerun import plan_rerun
 from backend.engine.scene_expand import expand_workflow_scenes
-from backend.hotupdate.cancel import CancelRegistry
+from backend.engine.cancel import CancelRegistry
 
 from .asset_media import (
     AssetMediaReader,

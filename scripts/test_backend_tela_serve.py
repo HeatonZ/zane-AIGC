@@ -877,13 +877,10 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_host_owned_tela_manager_survives_generation_close_and_stops_on_host_close(self) -> None:
         from types import SimpleNamespace
-        from backend.hotupdate.cancel import CancelRegistry
+        from backend.engine.cancel import CancelRegistry
         from backend.hotupdate.host import RuntimeHost
-        from backend.hotupdate.policy import PROTECTED_BACKEND_FILES
         from backend.engine.queue import MemoryRunStore
         from backend.engine.scheduler import ResourceScheduler
-
-        self.assertIn("backend/engine/tela_serve.py", PROTECTED_BACKEND_FILES)
 
         manager, _order, _payloads, _spawned = self._manager()
         await self._started(manager)
@@ -900,8 +897,7 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(process.terminated)
         self.assertIsNotNone(manager._process)
 
-        # RuntimeHost shares the same host-owned manager in every GenerationBuildContext
-        # and stops it when the host itself closes.
+        # RuntimeHost retains the host-owned manager and exposes it on the host.
         from backend.core.config import BackendSettings
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -909,16 +905,13 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
                 settings=BackendSettings(source_root=root / "src", data_dir=root / "data", release_id="v-test"),
                 db=None,
                 run_store=MemoryRunStore(),
-                scheduler=ResourceScheduler(),
-                cancel_registry=CancelRegistry(),
                 tela_serve_manager=manager,
             )
-            ctx1 = host._build_context(release_id="v1")
-            ctx2 = host._build_context(release_id="v2")
-            self.assertIs(ctx1.tela_serve_manager, manager)
-            self.assertIs(ctx2.tela_serve_manager, manager)
-
+            self.assertIs(host.tela_serve_manager, manager)
             await host.close()
+        self.assertFalse(process.terminated)
+        self.assertIsNotNone(manager._process)
+        await manager.stop()
         self.assertTrue(process.terminated)
         self.assertIsNone(manager._process)
 

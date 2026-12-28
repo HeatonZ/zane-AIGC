@@ -253,31 +253,12 @@ class AutoUpdaterTests(unittest.IsolatedAsyncioTestCase):
         snap0 = updates / "baseline"
         create_snapshot(repo, base_sha, snap0, release_id="base", provenance_mode="main", update_root=updates)
         settings = BackendSettings(source_root=repo, data_dir=root / "data", release_id="base")
-
-        def build_gen(_ctx: Any) -> dict[str, Any]:
-            return {
-                "admin_app": _make_app(public=False),
-                "public_app": _make_app(public=True),
-                "executor": types.SimpleNamespace(execute_claimed=self._noop),
-                "close": lambda: None,
-            }
-
-        class _Loader:
-            def load_build_module(self) -> Any:
-                return types.SimpleNamespace(build_generation=build_gen)
-
-            def unload(self) -> None:
-                return None
-
         host = RuntimeHost(
             settings=settings,
             db=db or _IdleDb(),
             run_store=_FakeRunStore(),
-            scheduler=object(),
-            cancel_registry=object(),
-            loader_factory=lambda _s, _g: _Loader(),
             update_root=updates,
-            retain_seconds=60.0,
+            dispatcher=types.SimpleNamespace(in_flight=0, running=True),
         )
         await host.start(snap0, release_id="base")
         self.addAsyncCleanup(host.close)
@@ -330,16 +311,16 @@ class AutoUpdaterTests(unittest.IsolatedAsyncioTestCase):
             bad_sha = _commit_on_target(repo, base_sha, "scene-packages/drama_studio/index.mjs", "export const v = 2;", "pkg feat")
 
             calls = 0
-            orig_hot_update = host.hot_update
+            orig_reload = host.reload_packages
 
             async def flaky(*args: Any, **kwargs: Any) -> dict[str, Any]:
                 nonlocal calls
                 calls += 1
                 if calls == 1:
                     raise RuntimeError("boom")
-                return await orig_hot_update(*args, **kwargs)
+                return await orig_reload(*args, **kwargs)
 
-            host.hot_update = flaky  # type: ignore[method-assign]
+            host.reload_packages = flaky  # type: ignore[method-assign]
             updater = AutoUpdater(host, AutoUpdaterConfig(enabled=True), fetch_fn=lambda *_a: bad_sha)
             r1 = await updater.check_once(manual=False)
             self.assertEqual(r1["state"], "failed")
