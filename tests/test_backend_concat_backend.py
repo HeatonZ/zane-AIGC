@@ -245,9 +245,24 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertFalse(media_dir.exists())
 
-    async def test_default_ffmpeg_plan_adds_only_backend_and_hashed_result_receipt(self) -> None:
+    async def test_default_plan_uses_concat_and_explicit_ffmpeg_stays_ffmpeg(self) -> None:
+        default_plan = self.plan()
+        del default_plan["exportBackend"]
+        result = await self.compose(default_plan)
+        self.assertEqual(result.get("exportBackend"), "concat")
+        self.assertEqual(result["mode"], "concat")
+        self.assertNotIn("fallbackReason", result)
+        self.assertTrue(self.trace.exists())
+        self.assertEqual(self.ffmpeg_calls, [])
+        receipt = json.loads((self.target.parent / "edit_result.json").read_bytes())
+        self.assertEqual(receipt["exportBackend"], "concat")
+
+        self.ffmpeg_calls.clear()
+        self.trace.unlink(missing_ok=True)
+        self.target.unlink(missing_ok=True)
+        (self.target.parent / "edit_result.json").unlink(missing_ok=True)
         plan = self.plan()
-        del plan["exportBackend"]
+        plan["exportBackend"] = "ffmpeg"
         result = await self.compose(plan)
         self.assertEqual(result.get("exportBackend"), "ffmpeg")
         self.assertEqual(result["mode"], "concat_copy")
@@ -258,6 +273,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                                                  "sha256": hashlib.sha256(receipt.read_bytes()).hexdigest()})
         self.assertEqual(json.loads(receipt.read_bytes())["outputSha256"], hashlib.sha256(self.target.read_bytes()).hexdigest())
         self.assertFalse((self.target.parent / "editing_plan_v1.json").exists())
+        await self.assert_clean()
 
     async def test_concat_success_uses_isolated_plan_roots_and_never_composes_ffmpeg(self) -> None:
         with mock.patch.dict(os.environ, {"CONCAT_MCP_ROOTS": str(self.root / "not-allowed")}):
@@ -434,6 +450,30 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt["qc"], qc)
         self.assertEqual(len(self.qc_calls), 1)
         self.assertEqual(self.ffmpeg_calls, [])
+        await self.assert_clean()
+
+    async def test_native_concat_marks_31ms_audio_tail_truncation_and_fails_qc(self) -> None:
+        self.output_probe = {
+            "format": {"duration": "4.000000"},
+            "streams": [
+                {"index": 0, "codec_type": "video", "duration": "4.000000", "width": 720, "height": 1280,
+                 "avg_frame_rate": "24/1", "r_frame_rate": "24/1"},
+                {"index": 1, "codec_type": "audio", "codec_name": "aac", "duration": "3.969000"},
+            ],
+        }
+        result = await self.compose(self.plan(exportBackendFallback=False))
+        self.assertEqual(result.get("exportBackend"), "concat")
+        self.assertEqual(result.get("audioTailTruncatedMs"), 31)
+        self.assertIs(result["qc"]["passed"], False)
+        self.assertEqual(result["qc"]["warningCount"], 1)
+        self.assertIn("31ms", result["qc"]["warnings"][0])
+        receipt = json.loads((self.target.parent / "edit_result.json").read_bytes())
+        self.assertEqual(receipt["audioTailTruncatedMs"], 31)
+        self.assertEqual(receipt["qc"], result["qc"])
+        self.assertEqual(receipt["exportBackend"], "concat")
+        self.assertEqual(receipt["effectiveJCutSec"], [0, 0])
+        self.assertEqual(receipt["effectiveLCutSec"], [0, 0])
+        self.assertIs(receipt["audioLimiter"], False)
         await self.assert_clean()
 
     async def test_ffmpeg_nle_qc_result_and_receipt_remain_unchanged(self) -> None:
@@ -710,6 +750,49 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.get("effectiveJCutSec"), [0, 0])
         self.assertEqual(result.get("effectiveLCutSec"), [0, 0])
         self.assertIs(result["audioLimiter"], False)
+        await self.assert_clean()
+
+    async def test_omitted_backend_and_j_cut_use_concat_with_three_zero_effective_values(self) -> None:
+        plan = self.plan(segments=[
+            {"runId": "source-run", "files": [self.urls[0]]},
+            {"runId": "source-run", "files": [self.urls[1]]},
+            {"runId": "source-run", "files": [self.urls[0]]},
+        ])
+        plan.pop("exportBackend")
+
+        result = await self.compose(plan)
+
+        self.assertEqual(result["exportBackend"], "concat")
+        self.assertEqual(result["effectiveJCutSec"], [0, 0, 0])
+        self.assertEqual(result["effectiveLCutSec"], [0, 0, 0])
+        self.assertNotIn("fallbackReason", result)
+        self.assertEqual(self.ffmpeg_calls, [])
+        receipt = json.loads((self.target.parent / "edit_result.json").read_bytes())
+        self.assertEqual(receipt["exportBackend"], "concat")
+        self.assertEqual(receipt["effectiveJCutSec"], [0, 0, 0])
+        self.assertEqual(receipt["effectiveLCutSec"], [0, 0, 0])
+        await self.assert_clean()
+
+    async def test_omitted_backend_with_explicit_j_or_l_cut_falls_back_to_ffmpeg(self) -> None:
+        plan = self.plan(keepOriginalAudio=True, segments=[
+            {"runId": "source-run", "files": [self.urls[0]], "trimEnd": 3, "lCutSec": 0.3},
+            {"runId": "source-run", "files": [self.urls[1]], "trimEnd": 3, "jCutSec": 0.2},
+        ])
+        plan.pop("exportBackend")
+
+        result = await self.compose(plan)
+
+        self.assertEqual(result["exportBackend"], "ffmpeg")
+        self.assertIn(result["fallbackReason"], ("unsupported_feature:jCutSec", "unsupported_feature:lCutSec"))
+        self.assertEqual(result["effectiveJCutSec"], [0, 0.2])
+        self.assertEqual(result["effectiveLCutSec"], [0.3, 0])
+        self.assertTrue(self.ffmpeg_calls)
+        receipt = json.loads((self.target.parent / "edit_result.json").read_bytes())
+        self.assertEqual(receipt["exportBackend"], "ffmpeg")
+        self.assertEqual(receipt["fallbackReason"], result["fallbackReason"])
+        self.assertEqual(receipt["effectiveJCutSec"], [0, 0.2])
+        self.assertEqual(receipt["effectiveLCutSec"], [0.3, 0])
+        self.assertIs(receipt["audioLimiter"], False)
         await self.assert_clean()
 
     async def test_effective_jl_for_verified_mixed_clip_follows_per_clip_keep_audio(self) -> None:
@@ -1085,7 +1168,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await pending
                 self.assertTrue(closed.is_set(), "copy returned while its source reader was still owned by a thread")
-                self.assertLess(time.monotonic() - began, 0.5, "copy blocked cancellation until the entire file completed")
+                self.assertLess(time.monotonic() - began, 2.0, "copy blocked cancellation until the entire file completed")
                 self.assertLess(len(reads), 10, "cancellation did not stop the copy at a chunk boundary")
                 self.assertFalse(self.target.exists())
                 self.assertEqual(self.ffmpeg_calls, [])

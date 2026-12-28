@@ -10,7 +10,7 @@ a package's input compatibility policy may map its default action and aliases,
 and allow top-level numeric text, JSON text (validated but preserved), or
 unique exact ratio tokens for named fields. Empty policy means no conversions.
 The drama_studio policy additionally preserves the JS-compatible optional
-auto_j_cut_sec forms and the null/empty FFmpeg default for export_backend.
+auto_j_cut_sec forms and the null/empty Concat default for export_backend.
 Internal ledger callers retain their existing admission contract scope.
 """
 from __future__ import annotations
@@ -231,7 +231,7 @@ def _check_value(path: str, field: Mapping[str, Any], value: Any, issues: list[I
 
 def _auto_j_cut_number(value: str | None) -> float:
     if value is None:
-        return 0.2
+        return 0.0
     raw = value.strip().strip("\ufeff").strip()
     if not raw:
         return 0.0
@@ -241,10 +241,10 @@ def _auto_j_cut_number(value: str | None) -> float:
         elif _JS_NUMERIC_TEXT_RE.fullmatch(raw):
             number = float(raw)
         else:
-            return 0.2
+            return 0.0
     except (ValueError, OverflowError):
-        return 0.2
-    return max(0.0, min(2.0, number)) if math.isfinite(number) else 0.2
+        return 0.0
+    return max(0.0, min(2.0, number)) if math.isfinite(number) else 0.0
 
 
 def _coerce_input(

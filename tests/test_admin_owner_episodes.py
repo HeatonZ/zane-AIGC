@@ -579,7 +579,9 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(exports[2]["overlays"], exports[0]["overlays"])
         for plan in exports:
             self.assertNotIn("keepOriginalAudio", plan)
-            self.assertEqual(plan["audioLimiter"], exports[0]["audioLimiter"])
+            # audioLimiter is optional in the JS export plan; default J-cut=0 must
+            # not make an otherwise plain plan invent a limiter.
+            self.assertEqual(plan.get("audioLimiter"), True if plan.get("overlays") else None)
             self.assertEqual(plan["segments"], exports[0]["segments"])
         self.assertEqual((await self.repo.kv_get(PACKAGE, key)).value["segments"]["S1"]["activeTakeId"], "first")
         self.assertEqual(await self.repo.kv_get(PACKAGE, "card:sample-b/" + self.shard), other)

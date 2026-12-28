@@ -2,13 +2,13 @@
 
 ## 选择后端
 
-`drama_studio.assemble_episode` 在工作台 stage、用户/管理端包运行和包级/根 MCP dispatch 使用同一宿主导出服务。`export_backend` 可选 `ffmpeg`（默认）或 `concat`；缺省、null、空串或显式 `ffmpeg` 保留旧 export plan，不添加后端键。其他值（包括空白、大小写错误）拒绝。
+`drama_studio.assemble_episode` 在工作台 stage、用户/管理端包运行和包级/根 MCP dispatch 使用同一宿主导出服务。`export_backend` 可选 `concat`（默认）或 `ffmpeg`；缺省、null、空串选择 `concat`，显式 `ffmpeg` 始终进入原 FFmpeg 精剪/快拼路径。其他值（包括空白、大小写错误）拒绝。
 
 `export_backend_fallback` 默认 true，仅精确 false 禁止回退；它只影响 Concat，不改变 FFmpeg 参数、自动字幕或可选编辑计划语义。
 
-`auto_j_cut_sec` 是 manifest、整集合片 stage 与 MCP action 的可选 number，**默认保持 0.2 秒**，范围按既有规则夹取到 0–2。自动值仅加在第二个业务分段起的第一个 subclip；首段和同一分段内部的后续 subclips 不加。传 **0 关闭自动 J-cut**。显式剪辑单的 J/L cut 仍按旧规则处理，本 R3 不重写这些规则。
+`auto_j_cut_sec` 是 manifest、整集合片 stage 与 MCP action 的可选 number，**默认 0 秒（关闭自动 J-cut）**，范围按既有规则夹取到 0–2。显式传正值时，自动值仅加在第二个业务分段起的第一个 subclip；首段和同一分段内部的后续 subclips 不加。传 **0 关闭自动 J-cut**。显式剪辑单的 J/L cut 仍按旧规则处理，本 R3 不重写这些规则。
 
-HTTP/MCP admission 使用包＋顶层字段兼容白名单：此可选字段的历史字符串保持原样交给既有 JS `Number` 规则；null/缺省仍为 0.2，空串/空白串按旧规则为 0，非有限或非法数字字符串仍按旧规则为 0.2。`export_backend` 的 null/空串同样保留至 JS，仍选择 FFmpeg；仅空白的 backend 非法。其他包、嵌套字段、required 字段和输出不使用这条白名单，其他 optional number/select 的 null/空白拒绝语义不变。
+HTTP/MCP admission 使用包＋顶层字段兼容白名单：此可选字段的历史字符串保持原样交给既有 JS `Number` 规则；null/缺省、空串/空白串、非有限或非法数字字符串均按新默认 0 校验并交给 JS。`export_backend` 的 null/空串同样保留至 JS，选择默认 `concat`；仅空白的 backend 非法。其他包、嵌套字段、required 字段和输出不使用这条白名单，其他 optional number/select 的 null/空白拒绝语义不变。
 
 Concat 可表达子集的示例参数：
 
@@ -24,7 +24,7 @@ Concat 可表达子集的示例参数：
 }
 ```
 
-此示例是显式关闭自动 J-cut，并非修改默认。默认 0.2 或未关闭 limiter 的请求不能被 Concat 静默消掉；无法表达就明确回退或报错。
+此示例显式列出默认值，便于审查；不传 `auto_j_cut_sec` 同样是 0。未关闭 limiter 的请求不能被 Concat 静默消掉；无法表达就明确回退或报错。
 
 ## v1 边界与回退
 
@@ -43,7 +43,7 @@ Concat 可表达子集的示例参数：
 | 导出/准备阶段超时 | `concat_timeout` |
 | 原生工具/响应/输出/时间线失败 | `concat_failed:<短原因>` |
 
-多个不支持项同时出现时按稳定优先级报告一个原因；不把 J/L、limiter 或其他后期效果静默改成可表达值。回退结果为 `exportBackend:"ffmpeg"`，使用原来的 FFmpeg filtergraph/编码参数，另带 `fallbackReason`。`fallback=false` 时不跑 FFmpeg：不支持项返回 400、unavailable/busy 返回 503、timeout 返回 504、其他 Concat 失败返回 502，错误中包含相同原因。
+多个不支持项同时出现时按稳定优先级报告一个原因；不把 J/L、limiter 或其他后期效果静默改成可表达值。回退结果为 `exportBackend:"ffmpeg"`，使用原来的 FFmpeg filtergraph/编码参数，另带 `fallbackReason`。验收要求显式 J/L > 0 的默认 concat 请求必须回退到 ffmpeg，并保留实际 effective 值。`fallback=false` 时不跑 FFmpeg：不支持项返回 400、unavailable/busy 返回 503、timeout 返回 504、其他 Concat 失败返回 502，错误中包含相同原因。
 
 ## 原生裁剪
 
@@ -65,6 +65,8 @@ Concat 可表达子集的示例参数：
 - `effectiveLCutSec`：同序数组，表示原声超过对应视频 clip 结尾且仍在最终成片范围内的长度，受素材源尾、J-cut 后实际音频跨度与最终片长限制。
 - `audioLimiter`：实际编码分支是否启用 limiter，不是原请求值。FFmpeg 快拼为 false；精剪返回实际值。无可听原声、静音或丢弃原声的 clip 有效 J/L 为 0。
 - Concat 成功的 effective J/L 全为 0、limiter=false；若请求不满足这些条件，不能返回伪造成功，必须给 `fallbackReason` 或明确错误。
+
+Concat 回执还写入 `audioTailTruncatedMs`：当 ffprobe 显示音频流比视频流短且源尾无法由 Concat 0.2.14 独立保留时，记录精确短差并把 `qc.passed` 置为 false、写入 warning；不得插入静音或延长视频伪装成修复。若 Concat 能保留真实源尾，则不产生该字段。
 
 FFmpeg 的有效秒数与原 filtergraph 共用音视频裁剪边界计算；不修改原声起止、编码或滤镜参数。数组长度是解析后的 MP4 clips 数量，不一定等于业务分段数量。
 
@@ -92,7 +94,7 @@ Concat 不支持/失败/超时回退 FFmpeg 时，回退分支重新接入同一
 
 Concat 导出到 job 内 `episode.mp4`，ffprobe 验证可读、视频流、音轨和正时长；复制到目标临时文件、计算 SHA256，再逐文件 `os.replace` 发布同名 `episode.mp4` 和 `edit_result.json`。`editResult.sha256` 是回执文件 SHA，回执的 `outputSha256` 是视频 SHA。
 
-`edit_result.json` 包含 `planSchema`、`planSha256`、`output`、`outputMtime`、`outputSha256`、`concatVersion`、`concatBuildCommit`、`concatBuildCommitSource`、`ffprobe`、完整 `timelineSnapshot`、`exportBackend`，以及可用时的 advisory `qc`。build commit `ef21b1520bb7` 来自 [Concat MCP 文档](https://github.com/jub0t/Concat/blob/ef21b1520bb7/docs/MCP.md)；MCP 只报告 0.2.14，不声称运行二进制回报了该 commit。可选持久编辑计划有自己的路径/SHA，媒体被冻结后保留同样的 sourceIn/sourceOut，不重复预裁。
+`edit_result.json` 包含 `planSchema`、`planSha256`、`output`、`outputMtime`、`outputSha256`、`concatVersion`、`concatBuildCommit`、`concatBuildCommitSource`、`ffprobe`、完整 `timelineSnapshot`、`exportBackend`、实际 `audioLimiter`、`effectiveJCutSec/effectiveLCutSec`、回退时的 `fallbackReason`、可用时的 advisory `qc`，以及发生音频尾截断时的 `audioTailTruncatedMs`。build commit `ef21b1520bb7` 来自 [Concat MCP 文档](https://github.com/jub0t/Concat/blob/ef21b1520bb7/docs/MCP.md)；MCP 只报告 0.2.14，不声称运行二进制回报了该 commit。可选持久编辑计划有自己的路径/SHA，媒体被冻结后保留同样的 sourceIn/sourceOut，不重复预裁。
 
 原生 Concat 的 job/工程和媒体都已物化在本次 run 的 job root 内，持久编辑计划不再输出“需要把 run export directory 复制到 CONCAT_MCP_ROOTS 并重算 planSha256”的手工搬迁提示；该提示只在真正的可搬迁编辑包/未物化许可根场景（FFmpeg/transfer 计划）保留。
 

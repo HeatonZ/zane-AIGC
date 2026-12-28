@@ -70,9 +70,9 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # editing_plan import adds assemble_episode.editing_plan; refresh projected_actions/combined.
     # render_episode adds one drama_studio action schema; refresh projected_actions/combined.
     # tool-only copy rewrites drama_studio summary/description; refresh projected_resources/combined.
-    "combined": "1724226be2a650041550e370ed868c3f97eabfd352b845d82ce7f61354350718",
+    "combined": "f9bb0e2d6cf40b5cb3d01fb88e2cf658646785560e7547495365f60ab28d8abe",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "dea82c3510465fac070a3fa228f8a4067213c4bc9f3c10fa99ee271361825344",
+    "projected_actions": "283187ed464eed4707d60dd03a3bee9481407817c9a1d2843d80e4e17a681f79",
     "projected_resources": "8471ef5fe5350ef828d7697117d0125722d7322137841524b9246a942ff62f6a",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
@@ -761,11 +761,11 @@ class PackageMcpContractSurfaceTest(unittest.IsolatedAsyncioTestCase):
         properties = assemble.input_schema["properties"]
         self.assertEqual(properties["export_backend"]["type"], "string")
         self.assertEqual(properties["export_backend"]["enum"], ["ffmpeg", "concat"])
-        self.assertEqual(properties["export_backend"]["default"], "ffmpeg")
+        self.assertEqual(properties["export_backend"]["default"], "concat")
         self.assertEqual(properties["export_backend_fallback"]["type"], "boolean")
         self.assertIs(properties["export_backend_fallback"]["default"], True)
         self.assertEqual(properties["auto_j_cut_sec"]["type"], "number")
-        self.assertEqual(properties["auto_j_cut_sec"]["default"], 0.2)
+        self.assertEqual(properties["auto_j_cut_sec"]["default"], 0)
         self.assertEqual(list(assemble.required_fields), ["series", "episode_no"])
 
     async def test_http_surface_baseline_digests(self) -> None:
