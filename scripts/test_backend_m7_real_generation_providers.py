@@ -277,7 +277,7 @@ class TestV2RealGenerationProviders(unittest.TestCase):
                 async def fast_wait_for(awaitable, timeout=None):
                     return await orig_wait_for(awaitable, timeout=0.001 if timeout else timeout)
 
-                with mock.patch("backend.engine.providers.core.asyncio.wait_for", side_effect=fast_wait_for):
+                with mock.patch("backend.engine.providers.mcp_tool.asyncio.wait_for", side_effect=fast_wait_for):
                     outcome = await provider.execute(
                         self._ctx(
                             inputs={"prompt": "a red panda"},
@@ -363,7 +363,7 @@ class TestV2RealGenerationProviders(unittest.TestCase):
             async def fast_wait_for(awaitable, timeout=None):
                 return await orig_wait_for(awaitable, timeout=0.001 if timeout else timeout)
 
-            with mock.patch("backend.engine.providers.core.asyncio.wait_for", side_effect=fast_wait_for):
+            with mock.patch("backend.engine.providers.mcp_tool.asyncio.wait_for", side_effect=fast_wait_for):
                 outcome = await provider.execute(
                     self._ctx(
                         inputs={"prompt": "should not submit"},

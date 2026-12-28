@@ -35,7 +35,7 @@
 
 | 优先级 | 分层 | 范围 | 退场路径 |
 | :--- | :--- | :--- | :--- |
-| **P0** | Layer 1：story25 旧 MCP 兼容域 | `backend/domains/compat/`（8 个旧工具名） | 加 `ZANE_ENABLE_STORY25_COMPAT` 开关 + `compat.story25.hit` 告警日志 → 观察 7–14 天零命中 → 整目录物理删除（L2 冷切换） |
+| **P0** | Layer 1：story25 旧 MCP 兼容域 | `backend/domains/compat/`（8 个旧工具名） | 已物理删除（历史退场完成） |
 | **P1** | Layer 2：业务域重复 `*_compat` 路由别名 | `list_admin_packages_compat`、`preview_run_rerun_compat`、`read_asset_version_preview_compat` | 前端先切到正式路由（L1）并上线 → 删除后端 3 个重复路由别名与更新单测/文档（L2 冷切换）；其余 12 个仍作为前端唯一主入口的 `*_compat` 路由按主路由维护，切窗时再正名 |
 | **P2** | Layer 3：场景包输入兼容策略与退役标签 | `extensions/drama.py`、`extensions/story_video.py` | 补齐兼容命中观测后按包版本逐项移除零命中别名与退役动作标签 |
 | **P3** | Layer 4：`compatibilityOnly: true` 退役能力节点 | `src/lib/contracts/capabilities.ts` 及旧兼容样例 | 先查生产 PostgreSQL 确认活跃草稿与发布快照零引用，再移入归档或清理 |

@@ -142,7 +142,7 @@ class MusicProviderTest(unittest.IsolatedAsyncioTestCase):
             return (0, b"metrics.wall_ms=1200\n", b"")
 
         run_id = uuid4()
-        with patch("backend.engine.providers.core.run_process", side_effect=_fake_run_process):
+        with patch("backend.engine.providers.music.run_process", side_effect=_fake_run_process):
             res = await self.provider.execute(
                 ProviderContext(
                     run_id=run_id,
@@ -172,7 +172,7 @@ class MusicProviderTest(unittest.IsolatedAsyncioTestCase):
             Path(argv[argv.index("--out") + 1]).write_bytes(_make_wav_bytes())
             return 0, b"", b""
         run_id = uuid4()
-        with patch("backend.engine.providers.core.run_process", side_effect=spawn):
+        with patch("backend.engine.providers.music.run_process", side_effect=spawn):
             result = await self.provider.execute(ProviderContext(run_id=run_id, step_id="bgm", item_key="0",
                 inputs={"prompt": "piano"}, config={}, cancel_event=asyncio.Event()))
         self.assertEqual(result.status, "completed", result.error_message)
@@ -185,7 +185,7 @@ class MusicProviderTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt["sha256"], sha256(_make_wav_bytes()).hexdigest())
 
     async def test_fail_closed_on_cli_error_and_invalid_wav(self) -> None:
-        with patch("backend.engine.providers.core.run_process", new=AsyncMock(return_value=(1, b"", b"CUDA OOM"))):
+        with patch("backend.engine.providers.music.run_process", new=AsyncMock(return_value=(1, b"", b"CUDA OOM"))):
             res = await self.provider.execute(
                 ProviderContext(run_id=uuid4(), step_id="bgm", item_key="0", inputs={"prompt": "ambient"}, config={}, cancel_event=asyncio.Event())
             )
@@ -196,7 +196,7 @@ class MusicProviderTest(unittest.IsolatedAsyncioTestCase):
             Path(argv[argv.index("--out") + 1]).write_bytes(b"NOT_A_WAV")
             return (0, b"", b"")
 
-        with patch("backend.engine.providers.core.run_process", side_effect=_bad_wav):
+        with patch("backend.engine.providers.music.run_process", side_effect=_bad_wav):
             res2 = await self.provider.execute(
                 ProviderContext(run_id=uuid4(), step_id="bgm", item_key="0", inputs={"prompt": "ambient"}, config={}, cancel_event=asyncio.Event())
             )

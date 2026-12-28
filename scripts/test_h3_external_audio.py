@@ -74,7 +74,7 @@ class H3NoneTests(unittest.IsolatedAsyncioTestCase):
     async def test_reproduction_merged_audio_cannot_bypass(self):
         provider, manager = await self.h3(self.video())
         # Exercise execute after reproduction parameter resolution, not manifest.
-        with patch("backend.engine.providers.core.merge_reproduce_from_meta", return_value=(
+        with patch("backend.engine.providers.tela.merge_reproduce_from_meta", return_value=(
             {"role": "ref2va"}, {"prompt": "cat", "frames": 73, "audio": "generate"}
         )):
             result = await provider.execute(self._ctx("ref2va", config={"reproduceFrom": {"filename": "old-pub"}}))
@@ -130,7 +130,7 @@ class H3NoneTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_non_h3_reproduced_none_uses_final_serialized_fields(self):
         provider, manager = await self.non_h3(self.video())
-        with patch("backend.engine.providers.core.merge_reproduce_from_meta", return_value=(
+        with patch("backend.engine.providers.tela.merge_reproduce_from_meta", return_value=(
             {"role": "ref2va"}, {"prompt": "cat", "frames": 73, "audio": "none"}
         )):
             result = await provider.execute(self._ctx("ref2va", config={"reproduceFrom": {"filename": "old-pub"}}))
@@ -160,7 +160,7 @@ class H3NoneTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_non_h3_explicit_none_without_ffprobe_has_no_none_receipt(self):
         provider, _ = await self.non_h3(self.video())
-        with patch.dict("os.environ", {"FFPROBE_PATH": ""}), patch("backend.engine.providers.core.shutil.which", return_value=None):
+        with patch.dict("os.environ", {"FFPROBE_PATH": ""}), patch("backend.engine.providers.tela.shutil.which", return_value=None):
             result = await provider.execute(self._ctx("ref2va", inputs={"frames": 73, "audio": "none"}))
         self.assertEqual(result.error_code, "TELA_RAW_PROBE_UNAVAILABLE")
         self.assertFalse(self._media_path("mp4").exists())
