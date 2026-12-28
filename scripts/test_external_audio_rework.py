@@ -790,6 +790,25 @@ class AttemptAssetTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(await repo.get_asset(saved.assetId))
         self.assertEqual((blobs / row.blob_relpath).read_bytes(), b"locked")
 
+    async def test_unlink_failure_keeps_the_attempt_queryable_and_recoverable(self):
+        from backend.domains.assets.repo import MemoryAssetRepo
+        from backend.domains.assets.service import AssetService
+        repo = MemoryAssetRepo()
+        blobs = self.root / "assets"
+        service = AssetService(repo, blob_root=blobs)
+        saved = await service.upload_asset(raw_bytes=b"unlink-locked", raw_filename_header="audio.wav", asset_id=None,
+            name="unlink-locked", kind="audio", project="drama_studio", owner_user_id="owner", expected_revision=None,
+            enforce_quota=False, package_attempt={"packageRunId": "parent", "token": "a" * 32})
+        row = await repo.get_asset(saved.assetId)
+        with patch("backend.domains.assets.service.Path.unlink", side_effect=PermissionError("sharing violation")):
+            with self.assertRaises(ApiError) as error:
+                await service.discard_package_upload(saved.assetId, package_run_id="parent", owner_user_id="owner",
+                    project="drama_studio", expected_sha256=sha256(b"unlink-locked").hexdigest(), attempt="a" * 32)
+        self.assertEqual(error.exception.code, "ASSET_CLEANUP_BLOCKED")
+        self.assertIsNotNone(await repo.get_asset(saved.assetId))
+        self.assertEqual((await service.get_asset(saved.assetId, owner_scope="owner")).assetId, saved.assetId)
+        self.assertEqual((blobs / row.blob_relpath).read_bytes(), b"unlink-locked")
+
     async def test_db_refusal_after_quarantine_restores_the_attempt_bytes(self):
         from backend.domains.assets.repo import MemoryAssetRepo
         from backend.domains.assets.service import AssetService
