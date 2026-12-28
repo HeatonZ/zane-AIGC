@@ -93,7 +93,7 @@ test("旧服务缺少局部重做路由时明确要求重启，绝不回退为�
     await assert.rejects(submit(), (error: unknown) => error instanceof ApiError && error.code === "RERUN_UNAVAILABLE" && /重启/.test(error.message));
   }
   assert.deepEqual(paths, [
-    "/api/v1/runs/" + runId + "/rerun/preview",
+    "/api/v1/runs/" + runId + "/rerun/plan",
     "/api/v1/runs/" + runId + "/rerun",
   ]);
 });

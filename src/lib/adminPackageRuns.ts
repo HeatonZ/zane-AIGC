@@ -84,7 +84,7 @@ export interface AdminPackageRunDetailResponse extends AdminPackageRunSummary {
 
 export type PackageRunStatusFilter = "all" | "running" | "completed" | "failed";
 
-/** 从 /api/v1/packages 响应中提取声明了 adminRuns.enabled 的已启用场景包。 */
+/** 从 /api/v1/code-packages 响应中提取声明了 adminRuns.enabled 的已启用场景包。 */
 export function extractAdminRunPackages(
   packages: Array<{
     packageId: string;

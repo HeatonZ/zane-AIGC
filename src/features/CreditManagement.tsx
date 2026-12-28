@@ -36,7 +36,7 @@ export default function CreditManagement() {
   async function loadBatches() { setBatches((await accessApi<{ batches: Batch[] }>("/api/v1/redeem-batches")).batches); }
   /**
    * 绑定服务下拉框的数据源。
-   * 管理端 `/api/v1/packages` 返回的是代码包注册项：ID 在 `packageId`、显示名在
+   * 管理端 `/api/v1/code-packages` 返回的是代码包注册项：ID 在 `packageId`、显示名在
    * `manifest.title`。早先这里按 `id`/`title` 读，两个都是 undefined，下拉框只剩
    * 一对空括号——不是没数据，是字段名读错了。
    *
@@ -45,7 +45,7 @@ export default function CreditManagement() {
    * 否则管理员只会看到空括号，无从判断是没包还是接口挂了。
    */
   async function loadServices() {
-    const data = await accessApi<{ packages?: Array<Record<string, unknown>> }>("/api/v1/packages");
+    const data = await accessApi<{ packages?: Array<Record<string, unknown>> }>("/api/v1/code-packages");
     const options: ServiceOption[] = [];
     for (const entry of data.packages ?? []) {
       const id = typeof entry.packageId === "string" ? entry.packageId : "";
