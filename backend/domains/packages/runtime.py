@@ -11,9 +11,10 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
+import time
 from typing import Any
 from urllib.parse import quote, unquote, urlencode
-from uuid import uuid4
+from uuid import UUID, uuid4
 from weakref import WeakValueDictionary
 from zipfile import ZipFile
 
@@ -510,16 +511,43 @@ class PackageRuntime:
                             raise
                         # Only an exact pre-write refusal may retry, using the original UUID.
                         await wait_for_admission(None, scene_timeout)
-                while run.status in ("queued", "running", "cancelling"):
-                    if execution.is_cancel_requested is not None and execution.is_cancel_requested():
-                        await self._cancel(run_id, execution)
-                        raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消")
-                    if gate is not None and run.status == "queued" and gate.uncertain:
-                        await wait_for_admission(run_id, scene_timeout)
+                sub_factory = getattr(self._runs, "subscribe_run", None)
+                sub_ctx = sub_factory(UUID(run_id)) if callable(sub_factory) else None
+                if sub_ctx is not None:
+                    async with sub_ctx as run_event:
+                        last_db_check = 0.0
+                        while run.status in ("queued", "running", "cancelling"):
+                            if execution.is_cancel_requested is not None and execution.is_cancel_requested():
+                                await self._cancel(run_id, execution)
+                                raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消")
+                            if gate is not None and run.status == "queued" and gate.uncertain:
+                                await wait_for_admission(run_id, scene_timeout)
+                                run_event.clear()
+                                run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
+                                last_db_check = time.monotonic()
+                                continue
+                            now = time.monotonic()
+                            if last_db_check == 0.0 or run_event.is_set() or (now - last_db_check) >= 5.0:
+                                run_event.clear()
+                                run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
+                                last_db_check = time.monotonic()
+                                if run.status not in ("queued", "running", "cancelling"):
+                                    break
+                            try:
+                                await asyncio.wait_for(run_event.wait(), timeout=0.25)
+                            except asyncio.TimeoutError:
+                                pass
+                else:
+                    while run.status in ("queued", "running", "cancelling"):
+                        if execution.is_cancel_requested is not None and execution.is_cancel_requested():
+                            await self._cancel(run_id, execution)
+                            raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消")
+                        if gate is not None and run.status == "queued" and gate.uncertain:
+                            await wait_for_admission(run_id, scene_timeout)
+                            run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
+                            continue
+                        await asyncio.sleep(0.25)
                         run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
-                        continue
-                    await asyncio.sleep(0.25)
-                    run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
                 if run.status == "waiting":
                     await self._cancel(run_id, execution)
                     raise ApiError(409, "PACKAGE_SCENE_REVIEW_REQUIRED", "绑定场景需要人工审核，已取消子运行")

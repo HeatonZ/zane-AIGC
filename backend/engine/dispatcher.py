@@ -12,6 +12,7 @@ import asyncio
 from contextlib import nullcontext
 from collections.abc import Callable
 from dataclasses import dataclass
+import time
 from typing import Any
 from uuid import uuid4
 
@@ -47,6 +48,8 @@ class RunDispatcher:
         *,
         project_key: str = "default",
         poll_interval: float = 0.05,
+        idle_poll_interval: float = 2.0,
+        recover_interval: float = 5.0,
         lease_seconds: int = 30,
         admission_gate: Any | None = None,
     ) -> None:
@@ -54,6 +57,8 @@ class RunDispatcher:
         self._target_provider = target_provider
         self._project_key = project_key
         self._poll_interval = max(0.001, float(poll_interval))
+        self._idle_poll_interval = max(0.01, float(idle_poll_interval))
+        self._recover_interval = max(0.0, float(recover_interval))
         self._lease_seconds = int(lease_seconds)
         self._admission_gate = admission_gate
         self._loop_task: asyncio.Task[None] | None = None
@@ -99,8 +104,24 @@ class RunDispatcher:
 
     async def _claim_loop(self) -> None:
         backoff_seconds = 0.05
+        last_recover = -float("inf")
+        subscribe_queued = getattr(self.run_store, "subscribe_queued", None)
+        if callable(subscribe_queued):
+            async with subscribe_queued() as queued_event:
+                await self._run_claim_loop(queued_event, backoff_seconds, last_recover)
+        else:
+            await self._run_claim_loop(None, backoff_seconds, last_recover)
+
+    async def _run_claim_loop(
+        self,
+        queued_event: asyncio.Event | None,
+        backoff_seconds: float,
+        last_recover: float,
+    ) -> None:
         while not self._stopping:
             try:
+                if queued_event is not None:
+                    queued_event.clear()
                 if self._admission_gate is not None:
                     await self._admission_gate.recheck_ownership()
                 scope = self._admission_gate.claiming() if self._admission_gate is not None else nullcontext(True)
@@ -116,7 +137,10 @@ class RunDispatcher:
                             task.add_done_callback(self._tasks.discard)
                             backoff_seconds = 0.05
                             continue
-                        await self.run_store.recover_expired(self._project_key, limit=32)
+                        now = time.monotonic()
+                        if now - last_recover >= self._recover_interval:
+                            await self.run_store.recover_expired(self._project_key, limit=32)
+                            last_recover = now
                 backoff_seconds = 0.05
             except asyncio.CancelledError:
                 raise
@@ -133,7 +157,13 @@ class RunDispatcher:
                 await asyncio.sleep(backoff_seconds)
                 backoff_seconds = min(backoff_seconds * 2, 5.0)
                 continue
-            await asyncio.sleep(self._poll_interval)
+            if queued_event is not None:
+                try:
+                    await asyncio.wait_for(queued_event.wait(), timeout=self._idle_poll_interval)
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(self._poll_interval)
 
     async def _execute(self, claimed: Any, target: RunTarget) -> None:
         target.on_start()

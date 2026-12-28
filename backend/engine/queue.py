@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -256,6 +256,45 @@ class RunStore(Protocol):
     async def list_outbox_for_subscription(self, subscription_id: str) -> list[StoredWakeOutbox]: ...
 
 
+class _RunNotifier:
+    """In-process post-commit wakeups for run status observers and the dispatcher."""
+
+    def __init__(self) -> None:
+        self._run_waiters: dict[UUID, set[asyncio.Event]] = {}
+        self._queued_waiters: set[asyncio.Event] = set()
+
+    @asynccontextmanager
+    async def subscribe_run(self, run_id: UUID) -> AsyncIterator[asyncio.Event]:
+        event = asyncio.Event()
+        waiters = self._run_waiters.setdefault(run_id, set())
+        waiters.add(event)
+        try:
+            yield event
+        finally:
+            waiters.discard(event)
+            if not waiters:
+                self._run_waiters.pop(run_id, None)
+
+    @asynccontextmanager
+    async def subscribe_queued(self) -> AsyncIterator[asyncio.Event]:
+        event = asyncio.Event()
+        self._queued_waiters.add(event)
+        try:
+            yield event
+        finally:
+            self._queued_waiters.discard(event)
+
+    def notify_run(self, run_id: UUID) -> None:
+        waiters = self._run_waiters.get(run_id)
+        if waiters:
+            for event in tuple(waiters):
+                event.set()
+
+    def notify_queued(self) -> None:
+        for event in tuple(self._queued_waiters):
+            event.set()
+
+
 class MemoryRunStore:
     """In-memory transactional run queue + credit balance + wake outbox for isolated testing."""
 
@@ -263,6 +302,7 @@ class MemoryRunStore:
         self._credit_repo = credit_repo
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._lock = asyncio.Lock()
+        self._notifier = _RunNotifier()
         self._runs: dict[UUID, StoredRun] = {}
         self._run_lease_dt: dict[UUID, datetime | None] = {}
         self._claim_tokens: set[UUID] = set()
@@ -273,6 +313,11 @@ class MemoryRunStore:
         self._outbox: dict[str, StoredWakeOutbox] = {}
         self._outbox_unique: set[tuple[str, str]] = set()
 
+    def subscribe_run(self, run_id: UUID) -> AbstractAsyncContextManager[asyncio.Event]:
+        return self._notifier.subscribe_run(run_id)
+
+    def subscribe_queued(self) -> AbstractAsyncContextManager[asyncio.Event]:
+        return self._notifier.subscribe_queued()
     def _now_dt(self) -> datetime:
         return self._clock().astimezone(timezone.utc)
 
@@ -400,7 +445,10 @@ class MemoryRunStore:
             self._run_lease_dt[run_id] = None
             self._append_event(run_id, "run.queued", {"status": "queued", "sceneId": scene_id})
             self._emit_transition_and_outbox(row)
-            return deepcopy(row)
+            result = deepcopy(row)
+        self._notifier.notify_run(run_id)
+        self._notifier.notify_queued()
+        return result
 
     async def get_run(self, run_id: UUID) -> StoredRun | None:
         row = self._runs.get(run_id)
@@ -474,7 +522,9 @@ class MemoryRunStore:
             self._run_lease_dt[cur.run_id] = lease_dt
             self._append_event(cur.run_id, "run.started", {"status": "running", "claimToken": str(claim_token)})
             self._emit_transition_and_outbox(nxt)
-            return deepcopy(nxt)
+            result = deepcopy(nxt)
+        self._notifier.notify_run(result.run_id)
+        return result
 
     async def renew_lease(self, run_id: UUID, claim_token: UUID, lease_seconds: int) -> StoredRun:
         async with self._lock:
@@ -499,6 +549,7 @@ class MemoryRunStore:
                 and self._run_lease_dt.get(r.run_id) is not None
                 and self._run_lease_dt[r.run_id] <= now_dt  # type: ignore[operator]
             ][:limit]
+            recovered_ids: list[UUID] = []
             for cur in expired:
                 nxt = replace(
                     cur,
@@ -512,7 +563,10 @@ class MemoryRunStore:
                 self._run_lease_dt[cur.run_id] = None
                 self._append_event(cur.run_id, "run.stale", {"status": "stale", "reason": "lease_expired"})
                 self._emit_transition_and_outbox(nxt)
-            return len(expired)
+                recovered_ids.append(cur.run_id)
+        for rid in recovered_ids:
+            self._notifier.notify_run(rid)
+        return len(recovered_ids)
 
     async def save_progress(
         self,
@@ -544,7 +598,9 @@ class MemoryRunStore:
             nxt = replace(cur, revision=cur.revision + 1, snapshot=merged_snap, updated_at=self._now())
             self._runs[run_id] = nxt
             self._append_event(run_id, event_type, event_payload)
-            return deepcopy(nxt)
+            result = deepcopy(nxt)
+        self._notifier.notify_run(run_id)
+        return result
 
     async def enter_waiting(
         self,
@@ -575,7 +631,9 @@ class MemoryRunStore:
             self._run_lease_dt[run_id] = None
             self._append_event(run_id, "run.waiting", {"status": "waiting", "reviewId": review_id, "stepId": step_id})
             self._emit_transition_and_outbox(nxt)
-            return deepcopy(nxt)
+            result = deepcopy(nxt)
+        self._notifier.notify_run(run_id)
+        return result
 
     async def resolve_review(
         self,
@@ -615,35 +673,39 @@ class MemoryRunStore:
                 self._runs[run_id] = nxt
                 self._append_event(run_id, "run.review_approved", {"reviewId": review_id, "status": "queued"})
                 self._emit_transition_and_outbox(nxt)
-                return deepcopy(nxt)
-
-            # Reject -> cancel & refund full reserved credits
-            charged = int(cur.settled_credits)
-            if cur.max_reserved_credits > 0 and cur.owner_user_id is not None and self._credit_repo is not None:
-                refund = max(0, cur.max_reserved_credits - charged)
-                await self._credit_repo.apply_delta(
-                    user_id=cur.owner_user_id,
-                    delta_units=refund,
-                    kind="settle",
-                    ref_type="run",
-                    ref_id=str(run_id),
-                    idempotency_key=f"run_settle:{run_id}",
-                    actor_user_id=actor_user_id,
-                    note=f"审核驳回退款 {run_id}",
+                result = deepcopy(nxt)
+            else:
+                # Reject -> cancel & refund full reserved credits
+                charged = int(cur.settled_credits)
+                if cur.max_reserved_credits > 0 and cur.owner_user_id is not None and self._credit_repo is not None:
+                    refund = max(0, cur.max_reserved_credits - charged)
+                    await self._credit_repo.apply_delta(
+                        user_id=cur.owner_user_id,
+                        delta_units=refund,
+                        kind="settle",
+                        ref_type="run",
+                        ref_id=str(run_id),
+                        idempotency_key=f"run_settle:{run_id}",
+                        actor_user_id=actor_user_id,
+                        note=f"审核驳回退款 {run_id}",
+                    )
+                nxt = replace(
+                    cur,
+                    status="cancelled",
+                    review_id=None,
+                    settled_credits=charged,
+                    revision=cur.revision + 1,
+                    snapshot=next_snap,
+                    updated_at=self._now(),
                 )
-            nxt = replace(
-                cur,
-                status="cancelled",
-                review_id=None,
-                settled_credits=charged,
-                revision=cur.revision + 1,
-                snapshot=next_snap,
-                updated_at=self._now(),
-            )
-            self._runs[run_id] = nxt
-            self._append_event(run_id, "run.cancelled", {"reviewId": review_id, "status": "cancelled", "reason": "review_rejected"})
-            self._emit_transition_and_outbox(nxt)
-            return deepcopy(nxt)
+                self._runs[run_id] = nxt
+                self._append_event(run_id, "run.cancelled", {"reviewId": review_id, "status": "cancelled", "reason": "review_rejected"})
+                self._emit_transition_and_outbox(nxt)
+                result = deepcopy(nxt)
+        self._notifier.notify_run(run_id)
+        if result.status == "queued":
+            self._notifier.notify_queued()
+        return result
 
     async def request_cancel(self, run_id: UUID, *, reason: str = "cancelled_by_user") -> StoredRun:
         async with self._lock:
@@ -669,32 +731,34 @@ class MemoryRunStore:
                 self._run_lease_dt[run_id] = None
                 self._append_event(run_id, "run.cancelling", {"status": "cancelling", "reason": reason})
                 self._emit_transition_and_outbox(nxt)
-                return deepcopy(nxt)
-
-            # queued or waiting -> immediate cancelled + single-tx refund settlement
-            if cur.max_reserved_credits > 0 and cur.owner_user_id is not None and self._credit_repo is not None:
-                await self._credit_repo.apply_delta(
-                    user_id=cur.owner_user_id,
-                    delta_units=cur.max_reserved_credits,
-                    kind="settle",
-                    ref_type="run",
-                    ref_id=str(run_id),
-                    idempotency_key=f"run_settle:{run_id}",
-                    actor_user_id=cur.owner_user_id,
-                    note=f"取消退款 {run_id}",
+                result = deepcopy(nxt)
+            else:
+                # queued or waiting -> immediate cancelled + single-tx refund settlement
+                if cur.max_reserved_credits > 0 and cur.owner_user_id is not None and self._credit_repo is not None:
+                    await self._credit_repo.apply_delta(
+                        user_id=cur.owner_user_id,
+                        delta_units=cur.max_reserved_credits,
+                        kind="settle",
+                        ref_type="run",
+                        ref_id=str(run_id),
+                        idempotency_key=f"run_settle:{run_id}",
+                        actor_user_id=cur.owner_user_id,
+                        note=f"取消退款 {run_id}",
+                    )
+                nxt = replace(
+                    cur,
+                    status="cancelled",
+                    review_id=None,
+                    settled_credits=0,
+                    revision=cur.revision + 1,
+                    updated_at=self._now(),
                 )
-            nxt = replace(
-                cur,
-                status="cancelled",
-                review_id=None,
-                settled_credits=0,
-                revision=cur.revision + 1,
-                updated_at=self._now(),
-            )
-            self._runs[run_id] = nxt
-            self._append_event(run_id, "run.cancelled", {"status": "cancelled", "reason": reason})
-            self._emit_transition_and_outbox(nxt)
-            return deepcopy(nxt)
+                self._runs[run_id] = nxt
+                self._append_event(run_id, "run.cancelled", {"status": "cancelled", "reason": reason})
+                self._emit_transition_and_outbox(nxt)
+                result = deepcopy(nxt)
+        self._notifier.notify_run(run_id)
+        return result
 
     async def finalize_run(
         self,
@@ -761,7 +825,9 @@ class MemoryRunStore:
                 evt_payload["error"] = deepcopy(error_payload)
             self._append_event(run_id, f"run.{final_status}", evt_payload)
             self._emit_transition_and_outbox(nxt)
-            return deepcopy(nxt)
+            result = deepcopy(nxt)
+        self._notifier.notify_run(run_id)
+        return result
 
     async def list_events(self, run_id: UUID, *, after_sequence: int = -1, limit: int = 200) -> list[StoredRunEvent]:
         evts = [e for e in self._events.get(run_id, []) if e.sequence > after_sequence]
@@ -932,6 +998,13 @@ class PostgresRunStore:
     def __init__(self, db: Database, *, admission_gate: Any | None = None) -> None:
         self._db = db
         self.admission_gate = admission_gate
+        self._notifier = _RunNotifier()
+
+    def subscribe_run(self, run_id: UUID) -> AbstractAsyncContextManager[asyncio.Event]:
+        return self._notifier.subscribe_run(run_id)
+
+    def subscribe_queued(self) -> AbstractAsyncContextManager[asyncio.Event]:
+        return self._notifier.subscribe_queued()
 
     @staticmethod
     def _run(r: tuple[Any, ...]) -> StoredRun:
@@ -1164,7 +1237,9 @@ class PostgresRunStore:
             row = self._run(inserted)
             await self._append_event_tx(cur, run_id, "run.queued", {"status": "queued", "sceneId": scene_id})
             await self._emit_transition_and_outbox_tx(cur, row)
-            return row
+        self._notifier.notify_run(row.run_id)
+        self._notifier.notify_queued()
+        return row
 
     async def get_run(self, run_id: UUID) -> StoredRun | None:
         async with self._db.read_only_tx() as cur:
@@ -1284,7 +1359,8 @@ class PostgresRunStore:
             row = self._run(r)
             await self._append_event_tx(cur, row.run_id, "run.started", {"status": "running", "claimToken": str(claim_token)})
             await self._emit_transition_and_outbox_tx(cur, row)
-            return row
+        self._notifier.notify_run(row.run_id)
+        return row
 
     async def renew_lease(self, run_id: UUID, claim_token: UUID, lease_seconds: int) -> StoredRun:
         async with self._db.write_tx() as cur:
@@ -1329,7 +1405,9 @@ class PostgresRunStore:
             for row in recovered:
                 await self._append_event_tx(cur, row.run_id, "run.stale", {"status": "stale", "reason": "lease_expired"})
                 await self._emit_transition_and_outbox_tx(cur, row)
-            return len(recovered)
+        for row in recovered:
+            self._notifier.notify_run(row.run_id)
+        return len(recovered)
 
     async def save_progress(
         self,
@@ -1385,7 +1463,9 @@ class PostgresRunStore:
                 (str(run_id), step_id, step_index, step_status, json.dumps(step_snapshot, ensure_ascii=False)),
             )
             await self._append_event_tx(cur, run_id, event_type, event_payload)
-            return self._run(out)
+            row = self._run(out)
+        self._notifier.notify_run(row.run_id)
+        return row
 
     async def enter_waiting(
         self,
@@ -1426,7 +1506,8 @@ class PostgresRunStore:
             )
             await self._append_event_tx(cur, run_id, "run.waiting", {"status": "waiting", "reviewId": review_id, "stepId": step_id})
             await self._emit_transition_and_outbox_tx(cur, row)
-            return row
+        self._notifier.notify_run(row.run_id)
+        return row
 
     async def resolve_review(
         self,
@@ -1466,28 +1547,30 @@ class PostgresRunStore:
                 row = self._run(out)
                 await self._append_event_tx(cur, run_id, "run.review_approved", {"reviewId": review_id, "status": "queued"})
                 await self._emit_transition_and_outbox_tx(cur, row)
-                return row
-
-            if cur_row.max_reserved_credits > 0 and cur_row.owner_user_id is not None:
-                await self._settle_credits_tx(
-                    cur, cur_row.owner_user_id, run_id, cur_row.max_reserved_credits, cur_row.settled_credits, actor_user_id, f"审核驳回退款 {run_id}"
+            else:
+                if cur_row.max_reserved_credits > 0 and cur_row.owner_user_id is not None:
+                    await self._settle_credits_tx(
+                        cur, cur_row.owner_user_id, run_id, cur_row.max_reserved_credits, cur_row.settled_credits, actor_user_id, f"审核驳回退款 {run_id}"
+                    )
+                await cur.execute(
+                    f"""
+                    UPDATE runs
+                    SET status = 'cancelled', review_id = NULL, revision = revision + 1,
+                        snapshot_jsonb = %s::jsonb, updated_at = clock_timestamp()
+                    WHERE run_id = %s
+                    RETURNING {self._RUN_COLS}
+                    """,
+                    (json.dumps(next_snap, ensure_ascii=False), str(run_id)),
                 )
-            await cur.execute(
-                f"""
-                UPDATE runs
-                SET status = 'cancelled', review_id = NULL, revision = revision + 1,
-                    snapshot_jsonb = %s::jsonb, updated_at = clock_timestamp()
-                WHERE run_id = %s
-                RETURNING {self._RUN_COLS}
-                """,
-                (json.dumps(next_snap, ensure_ascii=False), str(run_id)),
-            )
-            out = await cur.fetchone()
-            assert out is not None
-            row = self._run(out)
-            await self._append_event_tx(cur, run_id, "run.cancelled", {"reviewId": review_id, "status": "cancelled", "reason": "review_rejected"})
-            await self._emit_transition_and_outbox_tx(cur, row)
-            return row
+                out = await cur.fetchone()
+                assert out is not None
+                row = self._run(out)
+                await self._append_event_tx(cur, run_id, "run.cancelled", {"reviewId": review_id, "status": "cancelled", "reason": "review_rejected"})
+                await self._emit_transition_and_outbox_tx(cur, row)
+        self._notifier.notify_run(row.run_id)
+        if row.status == "queued":
+            self._notifier.notify_queued()
+        return row
 
     async def _settle_credits_tx(
         self,
@@ -1554,28 +1637,28 @@ class PostgresRunStore:
                 row = self._run(out)
                 await self._append_event_tx(cur, run_id, "run.cancelling", {"status": "cancelling", "reason": reason})
                 await self._emit_transition_and_outbox_tx(cur, row)
-                return row
-
-            if cur_row.max_reserved_credits > 0 and cur_row.owner_user_id is not None:
-                await self._settle_credits_tx(
-                    cur, cur_row.owner_user_id, run_id, cur_row.max_reserved_credits, 0, cur_row.owner_user_id, f"取消退款 {run_id}"
+            else:
+                if cur_row.max_reserved_credits > 0 and cur_row.owner_user_id is not None:
+                    await self._settle_credits_tx(
+                        cur, cur_row.owner_user_id, run_id, cur_row.max_reserved_credits, 0, cur_row.owner_user_id, f"取消退款 {run_id}"
+                    )
+                await cur.execute(
+                    f"""
+                    UPDATE runs
+                    SET status = 'cancelled', review_id = NULL, settled_credits = 0,
+                        revision = revision + 1, updated_at = clock_timestamp()
+                    WHERE run_id = %s
+                    RETURNING {self._RUN_COLS}
+                    """,
+                    (str(run_id),),
                 )
-            await cur.execute(
-                f"""
-                UPDATE runs
-                SET status = 'cancelled', review_id = NULL, settled_credits = 0,
-                    revision = revision + 1, updated_at = clock_timestamp()
-                WHERE run_id = %s
-                RETURNING {self._RUN_COLS}
-                """,
-                (str(run_id),),
-            )
-            out = await cur.fetchone()
-            assert out is not None
-            row = self._run(out)
-            await self._append_event_tx(cur, run_id, "run.cancelled", {"status": "cancelled", "reason": reason})
-            await self._emit_transition_and_outbox_tx(cur, row)
-            return row
+                out = await cur.fetchone()
+                assert out is not None
+                row = self._run(out)
+                await self._append_event_tx(cur, run_id, "run.cancelled", {"status": "cancelled", "reason": reason})
+                await self._emit_transition_and_outbox_tx(cur, row)
+        self._notifier.notify_run(row.run_id)
+        return row
 
     async def finalize_run(
         self,
@@ -1633,7 +1716,8 @@ class PostgresRunStore:
                 evt_payload["error"] = deepcopy(error_payload)
             await self._append_event_tx(cur, run_id, f"run.{final_status}", evt_payload)
             await self._emit_transition_and_outbox_tx(cur, row)
-            return row
+        self._notifier.notify_run(row.run_id)
+        return row
 
     async def list_events(self, run_id: UUID, *, after_sequence: int = -1, limit: int = 200) -> list[StoredRunEvent]:
         async with self._db.read_only_tx() as cur:
