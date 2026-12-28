@@ -1,6 +1,7 @@
 """Extension contracts for the short-drama packages."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from ..operator_episode import (
@@ -13,7 +14,7 @@ from ..operator_episode import (
 )
 from ..runtime import _EPISODE_FILENAME
 from ..segment_audio import export_segment_audio
-from .contract import AdminMcpContribution, ExtensionContract, InputCompatibilityPolicy
+from .contract import AdminMcpContribution, ExtensionContract, InputCompatibilityPolicy, OutcomeEvidence
 
 
 # Original platform title labels; keep these values distinct from admin-view copy.
@@ -93,6 +94,49 @@ _DRAMA_INPUT_COMPATIBILITY = InputCompatibilityPolicy(
 )
 
 
+def _drama_segment(ledger: Mapping[str, Any], segment: Any) -> dict[str, Any] | None:
+    if not isinstance(segment, str) or not segment:
+        return None
+    segments = ledger.get("segments")
+    if not isinstance(segments, Mapping):
+        return None
+    record = segments.get(segment)
+    return record if isinstance(record, dict) else None
+
+
+def _confirm_drama_outcome(evidence: OutcomeEvidence) -> bool:
+    ledger = evidence.ledger if isinstance(evidence.ledger, Mapping) else {}
+    inputs = evidence.inputs if isinstance(evidence.inputs, Mapping) else {}
+    if evidence.action == "select_take":
+        take_id = inputs.get("take_id")
+        segment = _drama_segment(ledger, inputs.get("segment"))
+        return (
+            isinstance(take_id, str)
+            and bool(take_id)
+            and segment is not None
+            and segment.get("activeTakeId") == take_id
+        )
+    if evidence.action == "produce_segment":
+        segment = _drama_segment(ledger, inputs.get("segment"))
+        run_id = evidence.package_run_id
+        if segment is None or not isinstance(run_id, str) or not run_id:
+            return False
+        takes = segment.get("takes")
+        if not isinstance(takes, list):
+            return False
+        return any(
+            isinstance(take, dict)
+            and take.get("packageRunId") == run_id
+            and take.get("status") == "completed"
+            and bool(take.get("files"))
+            for take in takes
+        )
+    if evidence.action == "assemble_episode":
+        file = evidence.reported_file
+        return isinstance(file, str) and bool(file) and ledger.get("mergedFile") == file
+    return False
+
+
 CONTRACTS: tuple[ExtensionContract, ...] = (
     ExtensionContract(
         package_ids=("drama_studio",),
@@ -107,6 +151,7 @@ CONTRACTS: tuple[ExtensionContract, ...] = (
         admin_mcp=_DRAMA_ADMIN_MCP,
         action_labels=dict(LEGACY_ACTION_LABELS),
         input_compatibility=_DRAMA_INPUT_COMPATIBILITY,
+        confirm_outcome=_confirm_drama_outcome,
     ),
     ExtensionContract(
         package_ids=("drama_episode",),
@@ -118,5 +163,6 @@ CONTRACTS: tuple[ExtensionContract, ...] = (
         export_strict_video=True,
         presentation_repair=None,
         action_labels=dict(LEGACY_ACTION_LABELS),
+        confirm_outcome=_confirm_drama_outcome,
     ),
 )

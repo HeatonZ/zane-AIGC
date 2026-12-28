@@ -39,6 +39,23 @@ class InputCompatibilityPolicy:
 
 
 @dataclass(frozen=True, slots=True)
+class OutcomeEvidence:
+    """Platform-computed evidence for confirming one fenced business-ledger write.
+
+    `package_id`, `action`, `package_run_id`, `inputs` and `ledger` are platform
+    authoritative values. `reported_file` is the only value derived from worker
+    output: a non-empty string from `result.outputs.file`, otherwise `None`.
+    """
+
+    package_id: str
+    action: str
+    package_run_id: str
+    inputs: Mapping[str, Any]
+    ledger: Mapping[str, Any]
+    reported_file: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class ExtensionContract:
     """Declares which platform capabilities a business package opts into."""
 
@@ -54,6 +71,7 @@ class ExtensionContract:
     export_handlers: Mapping[str, ExportHandler] = field(default_factory=dict)
     action_labels: Mapping[str, str] = field(default_factory=dict)
     input_compatibility: InputCompatibilityPolicy = field(default_factory=InputCompatibilityPolicy)
+    confirm_outcome: Callable[[OutcomeEvidence], bool] | None = None
 
 
 class ExtensionRegistry:
