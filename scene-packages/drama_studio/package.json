@@ -156,6 +156,35 @@
         "placeholder": "描述本段镜头动作、情绪与对白；不接收结构化 shots 分镜稿。"
       },
       {
+        "key": "shots",
+        "type": "json",
+        "label": "批量出片镜头表（render_episode 必填 JSON 数组；格式 [{segment, brief?, beats?, dialogue?, storyboard_image?, target_seconds?, ...produce_segment 输入}]）",
+        "required": false
+      },
+      {
+        "key": "batch_size",
+        "type": "number",
+        "label": "批量出片单批镜数（1–6，默认 4；超过 6 自动按 6 夹取）",
+        "required": false,
+        "minimum": 1,
+        "defaultValue": 4
+      },
+      {
+        "key": "cursor",
+        "type": "number",
+        "label": "批量出片续跑游标（shots 数组下标，默认 0；续跑传上一批返回的 nextCursor）",
+        "required": false,
+        "minimum": 0,
+        "defaultValue": 0
+      },
+      {
+        "key": "prepare_assets",
+        "type": "boolean",
+        "label": "批量出片前先执行一次视觉定妆（默认 false；开启后本批逐镜共用定妆结果）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
         "key": "continuity_note",
         "type": "textarea",
         "label": "上一段结束时的画面状态（可选）",
@@ -1111,6 +1140,18 @@
               ]
             },
             {
+              "action": "render_episode",
+              "label": "批量出片（分批）",
+              "description": "按 shots 镜头表逐镜调用 produce_segment，一次最多 batch_size 镜（1–6，默认 4）；返回 nextCursor 与剩余镜数供续跑，失败镜单独返回，可后续用 produce_segment 重试",
+              "scope": "episode",
+              "inputFields": [
+                "shots",
+                "batch_size",
+                "cursor",
+                "prepare_assets"
+              ]
+            },
+            {
               "action": "assemble_episode",
               "label": "3. 整集合片",
               "description": "把本集已出片分段合成 MP4。开启 allow_partial 可先预览已完成分段粗剪；关闭自动字幕不会给对白另加文字。",
@@ -1520,6 +1561,25 @@
             "series",
             "episode_no",
             "segment"
+          ],
+          "billable": true
+        },
+        {
+          "action": "render_episode",
+          "toolName": "render_episode",
+          "description": "按 shotlist 批量出片：一次最多 batch_size 镜，逐镜 produce_segment；失败镜单独返回，可用 next_cursor 继续",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "shots",
+            "batch_size",
+            "cursor",
+            "prepare_assets"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no",
+            "shots"
           ],
           "billable": true
         },

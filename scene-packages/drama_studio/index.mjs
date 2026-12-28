@@ -16,6 +16,7 @@ import { adaptSource, createStory, ideateTopics } from "./lib/actions/ideate.mjs
 import { inspectEpisode, resetStaleSegments } from "./lib/actions/inspect.mjs";
 import { designPlan } from "./lib/actions/plan.mjs";
 import { runSegment, selectTake, trimTake, upscaleSegment } from "./lib/actions/produce.mjs";
+import { renderEpisodeBatch } from "./lib/actions/render_batch.mjs";
 import { reviewSegment, reviewStory } from "./lib/actions/review.mjs";
 import { createSeries, deleteSeries, updateSeries } from "./lib/actions/series.mjs";
 import { generateStoryboard } from "./lib/actions/storyboard.mjs";
@@ -46,6 +47,7 @@ export default function createPackage(framework) {
     review_segment: (ctx) => reviewSegment(ctx),
     run_segment: (ctx) => runSegment(ctx),
     produce_segment: (ctx) => runSegment(ctx),
+    render_episode: (ctx) => renderEpisodeBatch(ctx),
     select_take: (ctx) => selectTake(ctx),
     trim_take: (ctx) => trimTake(ctx),
     render_voice_tracks: (ctx) => renderVoiceTracks(ctx),
