@@ -87,18 +87,6 @@ def register_package_routes(registry: OperationRegistry, service: CodePackageSer
         return await service.list_admin_packages()
 
     @registry.operation(
-        op_id="list_admin_packages_compat",
-        method="GET",
-        path="/api/v1/packages",
-        access="admin",
-        summary="前端管理面读取已加载代码场景包列表（兼容 /api/v1/packages 读入口）",
-        response_model=CodePackageListResponse,
-        tags=("packages",),
-    )
-    async def list_admin_packages_compat(_ctx: RequestContext) -> CodePackageListResponse:
-        return await service.list_admin_packages()
-
-    @registry.operation(
         op_id="update_code_package_config",
         method="PATCH",
         path="/api/v1/code-packages/{package_id}",

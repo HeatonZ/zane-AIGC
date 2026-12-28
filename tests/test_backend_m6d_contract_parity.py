@@ -150,13 +150,15 @@ class TestM6dContractParity(unittest.TestCase):
                     transport=httpx.ASGITransport(app=app),
                     base_url="http://127.0.0.1:8799",
                 ) as ac:
-                    # 1. Packages GET /api/v1/packages + PATCH + POST 410 preservation
-                    r_pkgs = await ac.get("/api/v1/packages", headers=adm_h)
+                    # 1. Packages GET /api/v1/code-packages + PATCH + POST 410 preservation (GET /api/v1/packages removed -> 405)
+                    r_pkgs = await ac.get("/api/v1/code-packages", headers=adm_h)
                     self.assertEqual(r_pkgs.status_code, 200)
                     pkgs = r_pkgs.json()
                     self.assertEqual(pkgs["codePackages"][0]["packageId"], "alpha_pkg")
                     self.assertEqual(pkgs["codePackages"][0]["status"], "ok")
                     self.assertEqual(pkgs["codePackages"][0]["manifest"]["title"], "Alpha Service")
+                    r_old_pkgs = await ac.get("/api/v1/packages", headers=adm_h)
+                    self.assertEqual(r_old_pkgs.status_code, 405)
                     r_410 = await ac.post("/api/v1/packages", headers=adm_h, json={})
                     self.assertEqual((r_410.status_code, r_410.json()["code"]), (410, "CONFIG_PACKAGE_RETIRED"))
 
@@ -205,7 +207,7 @@ class TestM6dContractParity(unittest.TestCase):
                     self.assertIn("totals", r_rec.json())
                     self.assertIsInstance(r_rec.json()["accounts"], list)
 
-                    # 4. Assets page/envelope/versions/preview & MIME detection
+                    # 4. Assets page/envelope/versions/media & MIME detection
                     r_up = await ac.post(
                         "/api/v1/assets/upload?createId=ast-img-1&kind=image&category=character&group=hero",
                         headers={**adm_h, "X-File-Name": "hero.png", "Content-Type": "application/octet-stream"},
@@ -232,9 +234,13 @@ class TestM6dContractParity(unittest.TestCase):
                     self.assertEqual(r_aver_p.json()["versions"][0]["reference"]["assetId"], "ast-img-1")
                     r_aver_1 = await ac.get("/api/v1/assets/ast-img-1/versions/1", headers=adm_h)
                     self.assertEqual(r_aver_1.json()["version"]["version"], 1)
-                    r_prev = await ac.get("/api/v1/assets/ast-img-1/versions/1/preview", headers=adm_h)
-                    self.assertEqual(r_prev.status_code, 200)
-                    self.assertEqual(r_prev.headers["content-type"], "image/png")
+                    r_media = await ac.get("/api/v1/assets/ast-img-1/versions/1/media", headers=adm_h)
+                    self.assertEqual(r_media.status_code, 200)
+                    self.assertEqual(r_media.headers["content-type"], "image/png")
+                    r_old_prev_adm = await ac.get("/api/v1/assets/ast-img-1/versions/1/preview", headers=adm_h)
+                    self.assertEqual(r_old_prev_adm.status_code, 404)
+                    r_old_prev_u1 = await ac.get("/api/v1/assets/ast-img-1/versions/1/preview", headers=u1_h)
+                    self.assertEqual(r_old_prev_u1.status_code, 404)
 
                     # Legacy asset missing mimeType -> inferred from originalName/filename
                     legacy_blob = data_dir / "assets" / "blobs" / "legacy.jpg"
@@ -359,7 +365,7 @@ class TestM6dContractParity(unittest.TestCase):
                     )
                     self.assertEqual(r_ud.json()["draft"]["userId"], u1.user_id)
 
-                    # 7. Runs parity: runs list, detail, rerun/preview, SSE delta-v1, run media & traversal block
+                    # 7. Runs parity: runs list, detail, rerun/plan, SSE delta-v1, run media & traversal block
                     rid = str(uuid.uuid4())
                     media_dir = proj_dir / ".zane" / "runs" / rid / "outputs" / "media"
                     media_dir.mkdir(parents=True, exist_ok=True)
@@ -472,7 +478,7 @@ class TestM6dContractParity(unittest.TestCase):
                         run_snapshot=claimed.snapshot,
                     )
                     r_step_overrides = await ac.post(
-                        f"/api/v1/runs/{claim_run_id}/rerun/preview",
+                        f"/api/v1/runs/{claim_run_id}/rerun/plan",
                         headers=adm_h,
                         json={"changes": {"stepOverrides": [{"stepId": "clip-step", "promptTemplate": "edited"}]}},
                     )
@@ -481,12 +487,18 @@ class TestM6dContractParity(unittest.TestCase):
                     self.assertEqual(r_step_overrides.json()["steps"][0]["action"], "run")
 
                     r_prev_rerun = await ac.post(
-                        f"/api/v1/runs/{claim_run_id}/rerun/preview",
+                        f"/api/v1/runs/{claim_run_id}/rerun/plan",
                         headers=adm_h,
                         json={"changes": {"rerunSteps": [{"stepId": "clip-step"}]}},
                     )
                     self.assertEqual(r_prev_rerun.status_code, 200)
                     self.assertEqual(r_prev_rerun.json()["steps"][0]["stepId"], "clip-step")
+                    r_old_rerun_prev = await ac.post(
+                        f"/api/v1/runs/{claim_run_id}/rerun/preview",
+                        headers=adm_h,
+                        json={"changes": {"rerunSteps": [{"stepId": "clip-step"}]}},
+                    )
+                    self.assertEqual(r_old_rerun_prev.status_code, 404)
                     r_bad_rm = await ac.get(f"/api/v1/runs/{rid}/media/..%2Fsecret.png", headers=adm_h)
                     self.assertIn(r_bad_rm.status_code, (400, 404))
 
