@@ -61,7 +61,7 @@ def _build_admin_app() -> Any:
     from backend.domains.credits.repo import MemoryCreditRepo
     from backend.engine.queue import MemoryRunStore
     from backend.engine.scheduler import ResourceScheduler
-    from backend.hotupdate.cancel import CancelRegistry
+    from backend.engine.cancel import CancelRegistry
     from backend.runtime.build import GenerationBuildContext, build_apps, build_services
 
     data_dir = _external_data_dir()

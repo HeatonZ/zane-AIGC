@@ -1,4 +1,4 @@
-"""Host-owned cancellation events shared by every hot-update generation."""
+"""Process-local cancellation events shared between the run service and executor."""
 from __future__ import annotations
 
 import asyncio
@@ -14,9 +14,8 @@ def _cancel_key(run_id: UUID | str) -> str:
 class CancelRegistry:
     """Process-local registry of per-run cancellation events.
 
-    Shared by the runtime host across generation loaders. Deliberately free of
-    engine imports so old and new generations can communicate through it
-    without creating layering cycles.
+    Deliberately free of engine imports so callers can signal and await
+    cancellation without creating layering cycles.
 
     The registry only retains events for runs that are executing right now:
     ``signal`` never creates an entry, and ``clear`` drops the entry when the

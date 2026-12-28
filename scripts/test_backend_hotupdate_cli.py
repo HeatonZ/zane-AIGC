@@ -229,7 +229,7 @@ class HotUpdateCliTests(unittest.TestCase):
             "--from-commit", ui_sha, "--commit", prot_sha, "--skip-preflight",
         ])
         self.assertEqual(code, 2)
-        self.assertIn("protected runtime file changed", json.dumps(json.loads(out)["restartReasons"]))
+        self.assertIn("non-package file changed", json.dumps(json.loads(out)["restartReasons"]))
 
     def test_deploy_noop_and_fail_fast(self) -> None:
         client = _FakeControlClient(current_sha=self.base_sha)

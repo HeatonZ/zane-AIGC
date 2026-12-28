@@ -373,7 +373,7 @@ class AutoUpdater:
                 and getattr(gate, "pause_enabled", False)
                 and getattr(gate, "allow_release_switch", False)
             )
-            await self._host.hot_update(
+            await self._host.reload_packages(
                 dest,
                 release_id=release_id,
                 expected_sha=target_sha,

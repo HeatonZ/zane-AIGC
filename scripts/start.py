@@ -22,7 +22,7 @@ HERE = Path(__file__).resolve().parents[1]
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from backend.hotupdate.frontend import (
+from backend.runtime.frontend import (
     FrontendUnavailable,
     assert_clean_frontend_env as _assert_clean_frontend_env,
     frontend_env as _frontend_env,
@@ -484,30 +484,54 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     scheduler = ResourceScheduler()
                     control_srv = None
-                    auto_updater = None
                     if baseline is not None:
                         import secrets
 
-                        from backend.hotupdate.cancel import CancelRegistry
+                        from backend.engine.cancel import CancelRegistry
+                        from backend.engine.dispatcher import RunDispatcher, RunTarget
                         from backend.hotupdate.control import create_control_app
                         from backend.hotupdate.host import RuntimeHost
-                        from backend.hotupdate.router import GenerationRouter
+                        from backend.runtime.build import GenerationBuildContext, build_apps, build_services
 
                         update_root, snapshot, deploy_sha, dirty = baseline
+                        fe_handle = None
+                        if fe_factory is not None:
+                            fe_handle = fe_factory(snapshot, settings.release_id)
+                            resources.callback(fe_handle.release)
+                            build_options["static_proxy"] = fe_handle.proxy
+                            build_options["frontend_ready"] = True
 
+                        context = GenerationBuildContext(
+                            settings=settings, generation_settings=settings, db=db, run_store=run_store,
+                            scheduler=scheduler, cancel_registry=CancelRegistry(), data_dir=settings.data_dir,
+                            packages_root=snapshot / "scene-packages", assets_root=resolved_assets,
+                            bun_executable=settings.bun_executable, admission_gate=admission_gate, **build_options,
+                        )
+                        services = build_services(context)
+                        admin_app, pub_app = build_apps(
+                            context, services, manage_worker_lifecycle=False,
+                            public_enabled=settings.public_port is not None,
+                        )
+                        executor = services["run_executor"]
+                        dispatcher = RunDispatcher(
+                            run_store=run_store,
+                            target_factory=lambda: RunTarget(executor=executor),
+                            project_key="default",
+                        )
+                        dispatcher.start()
+                        resources.push_async_callback(dispatcher.stop)
                         host = RuntimeHost(
-                            settings=settings, db=db, run_store=run_store, scheduler=scheduler,
-                            cancel_registry=CancelRegistry(), manage_db_lifecycle=not managed_database,
+                            settings=settings, db=db, run_store=run_store,
+                            package_service=services.get("package_service"),
+                            dispatcher=dispatcher,
                             auto_migrate=args.auto_migrate, baseline_dirty=dirty,
-                            packages_root=resolved_packages, assets_root=resolved_assets,
+                            packages_root=snapshot / "scene-packages",
                             update_root=update_root, require_main_provenance=args.require_main_provenance,
                             deploy_main_sha=deploy_sha, admission_gate=admission_gate,
-                            frontend_factory=fe_factory, **build_options,
+                            tela_serve_manager=services.get("tela_serve_manager"),
                         )
                         resources.push_async_callback(host.close)
                         await host.start(snapshot, release_id=settings.release_id)
-                        admin_app = GenerationRouter(host, audience="admin")
-                        pub_app = GenerationRouter(host, audience="public")
                         token = secrets.token_urlsafe(32)
                         control_srv = _server(create_control_app(host, token=token), "127.0.0.1", args.control_port,
                                               proxy_headers=False)

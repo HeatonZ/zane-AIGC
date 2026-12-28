@@ -25,7 +25,7 @@ from .contracts import (
 from .queue import RunStore, StoredRun, _iso
 from .scheduler import ResourceScheduler, StepWaitCancelled
 
-from backend.hotupdate.cancel import CancelRegistry
+from .cancel import CancelRegistry
 
 
 LEASE_RENEW_INTERVAL_SECONDS = 10.0

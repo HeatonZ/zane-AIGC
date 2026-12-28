@@ -1,9 +1,8 @@
-"""Managed isolated Bun frontend processes for hot-updatable generations."""
+"""Managed isolated Bun frontend processes for the single-host launcher."""
 from __future__ import annotations
 
 from collections.abc import Callable
 from contextlib import contextmanager
-import hashlib
 import http.client
 import json
 import os
@@ -15,53 +14,12 @@ import tempfile
 import threading
 from typing import Any
 
-from backend.hotupdate.snapshot import HotUpdateError, load_manifest
-
 _BLOCKED_FRONTEND_PREFIXES = ("PG", "ZANE_QWEN_", "ZANE_SOURCE_SMOKE_", "ZANE_ADMIN_", "ZANE_DATABASE_")
 _BLOCKED_FRONTEND_KEYS = frozenset({"PYTHONPATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"})
-_FRONTEND_EXACT_PATHS = frozenset({"index.html", "frontend/source.mjs", "package.json"})
-_FRONTEND_PREFIX_PATHS = ("src/", "public/")
 
 
 class FrontendUnavailable(Exception):
     """Raised when the isolated Bun frontend cannot be started or verified."""
-
-
-def is_frontend_path(relative: str) -> bool:
-    """Return True if a repository-relative POSIX path affects the browser bundle."""
-    normalized = relative.replace("\\", "/").lstrip("./")
-    return normalized in _FRONTEND_EXACT_PATHS or normalized.startswith(_FRONTEND_PREFIX_PATHS)
-
-
-def _frontend_file_hashes(snapshot_root: Path) -> dict[str, str]:
-    try:
-        manifest = load_manifest(snapshot_root)
-    except HotUpdateError:
-        hashes: dict[str, str] = {}
-        root = snapshot_root.resolve()
-        for rel in _FRONTEND_EXACT_PATHS:
-            path = root / rel
-            if path.is_file() and not path.is_symlink():
-                hashes[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
-        for prefix in _FRONTEND_PREFIX_PATHS:
-            directory = root / prefix.rstrip("/")
-            if not directory.is_dir() or directory.is_symlink():
-                continue
-            for path in sorted(directory.rglob("*")):
-                if path.is_file() and not path.is_symlink():
-                    rel = path.relative_to(root).as_posix()
-                    hashes[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
-        return hashes
-    return {
-        rel: digest
-        for rel, digest in manifest.files.items()
-        if is_frontend_path(rel)
-    }
-
-
-def frontend_snapshot_changed(current_snapshot: Path, candidate_snapshot: Path) -> bool:
-    """Return True when frontend-affecting files differ between two snapshots."""
-    return _frontend_file_hashes(current_snapshot) != _frontend_file_hashes(candidate_snapshot)
 
 
 def frontend_env(
@@ -191,7 +149,7 @@ def make_static_proxy(frontend_port: int):
 
 
 class ManagedFrontend:
-    """Reference-counted isolated Bun frontend process shared by generations with identical UI."""
+    """Reference-counted isolated Bun frontend process."""
 
     def __init__(
         self,
