@@ -132,6 +132,22 @@ async def with_deadline(
             watcher.result()
             raise asyncio.CancelledError()
         if task not in done:
+            if is_cancel_requested is not None and is_cancel_requested():
+                raise asyncio.CancelledError()
+            if commit is not None:
+                # The publication commit can complete on the same loop turn
+                # as the deadline. Yield only a few scheduler turns, never a
+                # wall-clock grace period, so normal timeout latency remains
+                # bounded.
+                for _ in range(3):
+                    if commit.result is not None:
+                        return commit.result
+                    await asyncio.sleep(0)
+                if commit.result is not None:
+                    return commit.result
+            if task.done():
+                with contextlib.suppress(BaseException):
+                    task.result()
             raise TimeoutError()
         return task.result()
     except asyncio.CancelledError:

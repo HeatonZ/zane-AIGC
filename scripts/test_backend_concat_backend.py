@@ -140,6 +140,8 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         if "ffprob" in Path(command[0]).name:
             path = Path(command[-1])
             self.probe_calls.append(path)
+            if "-show_entries" in command:
+                return 0, b"4.0\n", b""
             return 0, json.dumps(self.probe(path)).encode(), b""
         self.ffmpeg_calls.append(command)
         output = Path(command[-1])

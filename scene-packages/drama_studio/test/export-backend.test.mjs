@@ -25,7 +25,10 @@ describe("assemble_episode export_backend contract", () => {
       await mock.pkg.run({ action: "assemble_episode", inputs: { ...mock.inputs, export_backend, export_backend_fallback: false } });
       expect(mock.exportPlans).toEqual([{
         kind: "episode-video", title: "导出后端测试 第1集",
-        segments: [{ runId: "source-run", files: ["/source.mp4"] }], audioLimiter: false,
+        segments: [{
+          runId: "source-run", files: ["/source.mp4"], audioMode: "raw",
+          keepOriginalAudio: false, requiresDialogue: false,
+        }], audioLimiter: false,
       }]);
       expect(Object.hasOwn(mock.exportPlans[0], "exportBackend")).toBe(false);
       expect(Object.hasOwn(mock.exportPlans[0], "exportBackendFallback")).toBe(false);

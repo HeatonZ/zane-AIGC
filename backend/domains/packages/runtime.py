@@ -1203,6 +1203,12 @@ class PackageRuntime:
                     plan_path.unlink(missing_ok=True)
 
     async def _compose_episode(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
+        backend = plan.get("exportBackend", "ffmpeg")
+        if not isinstance(backend, str) or backend not in ("ffmpeg", "concat"):
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "exportBackend 只接受 ffmpeg 或 concat")
+        if backend == "concat":
+            cancel = asyncio.Event()
+            return await self._compose_episode_active(plan, execution, cancel)
         async with execution_cancel(execution) as cancel:
             return await self._compose_episode_active(plan, execution, cancel)
 
@@ -2314,7 +2320,7 @@ class PackageRuntime:
             )
 
         if file is not None:
-            if file != "editing_plan_v1.json" and re.fullmatch(
+            if file not in ("editing_plan_v1.json", "edit_result.json") and re.fullmatch(
                 r"editing_media/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", file
             ) is None:
                 raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
@@ -2322,7 +2328,7 @@ class PackageRuntime:
             if not path.is_file():
                 raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
             media_type = (
-                "application/json" if file == "editing_plan_v1.json"
+                "application/json" if file in ("editing_plan_v1.json", "edit_result.json")
                 else detect_media_mime_type(None, path.name)
             )
             disposition = "inline" if media_type.startswith(("video/", "audio/")) else "attachment"
