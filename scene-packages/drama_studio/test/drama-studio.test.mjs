@@ -2621,6 +2621,36 @@ describe("drama_studio full pipeline", () => {
     expect(assetRes.outputs.action).toBe("generate_assets");
   });
 
+  test("P0 下线创作入口：mcp.actions 去掉选题/故事/改编/策划，stageActions 去掉选题/故事/改编，制作链路保留", () => {
+    const pkgJson = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    const meta = pkgJson.zaneScenePackage;
+    const mcpActions = meta.mcp.actions;
+    const stageActions = meta.presentation.workspace.multiTurn.stageActions;
+
+    for (const action of ["ideate_topics", "create_story", "adapt_long_text", "design_short_video"]) {
+      expect(mcpActions.some((item) => item.action === action)).toBe(false);
+    }
+    for (const action of ["ideate_topics", "create_story", "adapt_long_text"]) {
+      expect(stageActions.some((item) => item.action === action)).toBe(false);
+    }
+
+    for (const action of [
+      "create_episode",
+      "update_episode",
+      "review_story",
+      "review_segment",
+      "inspect_episode",
+      "generate_storyboard",
+      "run_segment",
+      "assemble_episode",
+    ]) {
+      expect(mcpActions.some((item) => item.action === action)).toBe(true);
+    }
+    for (const action of ["update_episode", "review_story", "generate_storyboard", "assemble_episode"]) {
+      expect(stageActions.some((item) => item.action === action)).toBe(true);
+    }
+  });
+
   test("单集文档瘦身：剥离技能文档与原始 request、不重复落库 seg.outputs 并自动清理旧剧集冗余", async () => {
     const handlers = makeStandardHandlers();
     handlers.video = ({ runId }) => ({
@@ -3914,7 +3944,7 @@ describe("drama_studio full pipeline", () => {
       }),
     ).rejects.toThrow(/\[PREFLIGHT:INVALID_RATIO\].*修复建议/);
 
-    // 2. 超出视频场景 3–30 秒范围的 target_seconds
+    // 2. 超出视频场景 2–30 秒范围的 target_seconds
     await expect(
       pkg.run({
         action: "run_segment",

@@ -55,20 +55,19 @@ PNG_BYTES = b"\x89PNG\r\n\x1a\nfixed-png-payload"
 # Recorded from unmodified package_mcp.py before relocation (sha256 of canonical
 # UTF-8 JSON with separators=(",", ":") and sort_keys=False, so both list order
 # and dict key insertion order are pinned).
-# projected_actions/combined were refreshed when story_video and drama_studio switched
-# their voice bindings and voice options to audio.cpp voice_design (2026-12-27).
-# PR357 additionally exposes audio_mode/long_audio_policy/generate_sfx/sfx_tracks for run_segment,
-# and dub_tracks/generate_sfx for assemble_episode. Only these two action schemas and
-# allowed-field lists differ; all other baseline digests stay unchanged.
+# projected_actions/combined were refreshed when drama_studio retired the
+# ideate_topics/create_story/adapt_long_text/design_short_video MCP entries
+# (2026-12-28). Only the projected action list and combined digest differ.
 BASELINE_PURE_DIGESTS: dict[str, str] = {
     "aux_tools": "5d0107f35a8cadb5625f0b79f804e8a00991a1ef1fedbce7cd853f1d50d81937",
     "base_tools": "550cccab459b0bd7cef1879ef011f230c9dbb159aba7e3a584dd7e7f73c815e9",
     # R1/R2/R3: preserve main's story and drama surface while exposing the
     # Concat export contract; regenerate on the combined schema, never pick a side.
-    # v3.8.0 (2026-12-28): story_video retired ideate_topics/write_story/adapt_source.
-    "combined": "96e2bcc547ffb597c15f7f35037a2bcacb481b0cc0afac87bd15ab63ef402e38",
+    # v3.8.0 (2026-12-28): story_video retired ideate_topics/write_story/adapt_source;
+    # drama_studio then retired ideate_topics/create_story/adapt_long_text/design_short_video.
+    "combined": "3eeb13a6561bb11b776a7af6e16a39ed28e70ead2b490c629eb019bc8ae1b9cc",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "144e1ce1de22f159109ed4b786bc729d7ac804065ed308105b0b4a4067340d39",
+    "projected_actions": "c6607d0a85531c947f373b10da0cab9d971528b2207370ed493d636b479dea5b",
     "projected_resources": "8536f6c424e25fdd8262f8cf02bea1fcf657809d2c149f3ea75f79bcc24e1210",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

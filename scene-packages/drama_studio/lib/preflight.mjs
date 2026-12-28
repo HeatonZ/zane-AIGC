@@ -182,13 +182,13 @@ export function validateSegmentPreflight({
 
   if (inputs.target_seconds !== undefined && inputs.target_seconds !== null && inputs.target_seconds !== "") {
     const sec = Number(inputs.target_seconds);
-    if (!Number.isFinite(sec) || sec < 3 || sec > 30) {
+    if (!Number.isFinite(sec) || sec < 2 || sec > 30) {
       const rec = formatPreset?.recommendedSegmentSeconds || 12;
       throw new PreflightError(
         "INVALID_TARGET_SECONDS",
-        `单段目标时长 target_seconds=${inputs.target_seconds} 超出视频场景可生成范围（3–30 秒）`,
+        `单段目标时长 target_seconds=${inputs.target_seconds} 超出视频场景可生成范围（2–30 秒）`,
         {
-          fixHint: `请将 target_seconds 调整为 3–30 之间（当前体裁推荐 ${rec} 秒）。`,
+          fixHint: `请将 target_seconds 调整为 2–30 之间（当前体裁推荐 ${rec} 秒）。`,
           suggestedInputs: { target_seconds: rec },
         },
       );

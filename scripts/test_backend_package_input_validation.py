@@ -366,13 +366,17 @@ class ActionScopedRequiredKeysTests(unittest.IsolatedAsyncioTestCase):
     def test_native_aliases_keep_manifest_scope_and_story_default(self) -> None:
         summ = self.packages["drama_studio"]
         policy = _policy_for("drama_studio")
-        for alias, required in [("adapt_source", ("series", "idea")),
-                                ("audit_story", ("series", "episode_no")),
-                                ("design_plan", ("series", "episode_no")),
+        for alias, required in [("audit_story", ("series", "episode_no")),
                                 ("design_visual_assets", ("series", "ratio")),
                                 ("produce_segment", ("series", "episode_no", "segment"))]:
             with self.subTest(alias=alias):
                 self.assertEqual(resolve_action_required_keys(summ, alias, policy=policy), required)
+        for retired in ("ideate_topics", "create_story", "adapt_long_text", "adapt_source",
+                        "design_short_video", "design_plan"):
+            with self.subTest(retired=retired):
+                with self.assertRaises(ApiError) as caught:
+                    resolve_action_required_keys(summ, retired, policy=policy)
+                self.assertEqual(caught.exception.code, "PACKAGE_INPUT_INVALID")
         self.assertEqual(
             resolve_action_required_keys(self.packages["story_video"], None, policy=_policy_for("story_video")), ()
         )

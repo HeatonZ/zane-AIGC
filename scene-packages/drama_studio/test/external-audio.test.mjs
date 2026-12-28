@@ -104,8 +104,48 @@ test("default external uses complete voice child runs before H3 and replaces tak
   expect(record.takes.at(-1).audioReceipt).toEqual(record.audioReceipt);
 });
 
-test("silent with dialogue and native/generate modes fail before scenes", async () => {
-  for (const audio_mode of ["silent", "native", "generate"]) {
+test("script with dialogue keeps lip-sync text but skips voice child runs and audio.cpp mix", async () => {
+  const { pkg, mock, order, inputs } = await setup();
+  const result = await pkg.run({
+    action: "produce_segment",
+    inputs: {
+      ...inputs,
+      audio_mode: "script",
+      auto_review: true,
+      dialogue: [{ speaker: "A", line: "第一句。" }, { speaker: "C", line: "未绑定音色的第三句。" }],
+    },
+    runId: "script-parent",
+  });
+  expect(order.some(([key]) => key === "voice")).toBe(false);
+  expect(order.some(([key]) => key === "prepare" || key === "mix")).toBe(false);
+  const videos = order.filter(([key]) => key === "video");
+  expect(videos).toHaveLength(1);
+  expect(videos[0][1].audio).toBe("none");
+  expect(videos[0][1].prompt).toContain("第一句。");
+  expect(videos[0][1].prompt).toContain("未绑定音色的第三句。");
+  expect(result.outputs.result[0]).toContain("/media/raw.mp4");
+  expect(result.outputs.receipt.audioMode).toBe("script");
+  expect(result.outputs.receipt.audioReceipt).toEqual({ mode: "script", dialogueFingerprint: null, sources: [] });
+  expect(result.outputs.receipt.voiceAlignmentWarnings).toBeUndefined();
+  expect(mock.sceneCalls.some((call) => call.scene === "audio_review")).toBe(false);
+  const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
+  expect(record.audioMode).toBe("script");
+  expect(record.audioReceipt).toEqual({ mode: "script", dialogueFingerprint: null, sources: [] });
+  expect(record.dialogueFingerprint).toBeNull();
+  expect(record.files).toEqual(result.outputs.result);
+  expect(record.takes.at(-1).audioMode).toBe("script");
+  expect(record.takes.at(-1).audioReceipt).toEqual(record.audioReceipt);
+});
+
+test("silent with dialogue fails with SILENT_WITH_DIALOGUE before scenes", async () => {
+  const { pkg, mock, inputs } = await setup();
+  await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, audio_mode: "silent" } }))
+    .rejects.toThrow("SILENT_WITH_DIALOGUE");
+  expect(mock.sceneCalls).toHaveLength(0);
+});
+
+test("native/generate modes fail before scenes", async () => {
+  for (const audio_mode of ["native", "generate"]) {
     const { pkg, mock, inputs } = await setup();
     await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, audio_mode } })).rejects.toThrow();
     expect(mock.sceneCalls.length).toBe(0);

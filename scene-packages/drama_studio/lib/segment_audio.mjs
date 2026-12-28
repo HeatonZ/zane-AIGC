@@ -18,7 +18,7 @@ export function rejectAutomaticSfx(inputs) {
 export function audioMode(inputs, entries) {
   rejectAutomaticSfx(inputs);
   const mode = inputs.audio_mode ?? "external";
-  if (!["external", "silent"].includes(mode)) throw new Error("INVALID_AUDIO_MODE: 仅支持 external/silent，无 native/generate 模式");
+  if (!["external", "silent", "script"].includes(mode)) throw new Error("INVALID_AUDIO_MODE: 仅支持 external/silent/script，无 native/generate 模式");
   if (mode === "silent" && entries.length) throw new Error("SILENT_WITH_DIALOGUE: silent 仅允许空对白");
   const policy = inputs.long_audio_policy ?? "reject";
   if (!["reject", "atempo"].includes(policy)) throw new Error("INVALID_AUDIO_POLICY: 长轨仅支持 reject 或显式 atempo");
@@ -26,7 +26,7 @@ export function audioMode(inputs, entries) {
 }
 
 export function frameDuration(seconds) {
-  return (5 + Math.ceil((Math.ceil(Math.max(3, seconds) * 24) - 5) / 17) * 17) / 24;
+  return (5 + Math.ceil((Math.ceil(Math.max(2, seconds) * 24) - 5) / 17) * 17) / 24;
 }
 
 export function silentH3Prompt(prompt) {
