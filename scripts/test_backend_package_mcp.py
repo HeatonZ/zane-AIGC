@@ -490,6 +490,18 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         path = "/mcp/packages/story_video"
         tools = {t["name"]: t for t in (await self.rpc(self.adm_client, path, "tools/list"))["tools"]}
         self.assertIn("create_story_video", tools)
+        manifest = json.loads((PACKAGES_ROOT / "story_video" / "package.json").read_text(encoding="utf-8"))
+        action_config = {
+            item["action"]: item
+            for item in manifest["zaneScenePackage"]["mcp"]["actions"]
+            if isinstance(item, dict) and isinstance(item.get("action"), str)
+        }
+        for action in ("ideate_topics", "write_story", "adapt_source"):
+            with self.subTest(action=action):
+                self.assertIn(action, tools)
+                self.assertIn("【已停用】", tools[action]["description"])
+                self.assertNotIn("积分上限", tools[action]["description"])
+                self.assertFalse(action_config[action]["billable"])
         # story_video declares image_list/audio_list inputs, so upload_media is projected
         self.assertIn("upload_media", tools)
     async def test_acl_isolation_and_protocol_guards(self) -> None:

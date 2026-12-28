@@ -381,6 +381,25 @@ class ActionScopedRequiredKeysTests(unittest.IsolatedAsyncioTestCase):
             resolve_action_required_keys(self.packages["story_video"], None, policy=_policy_for("story_video")), ()
         )
 
+    def test_story_video_retired_actions_reach_handler_input_validation(self) -> None:
+        summ = self.packages["story_video"]
+        policy = _policy_for("story_video")
+        required_inputs = {
+            "ideate_topics": {"idea": "a premise"},
+            "write_story": {"series": "A series"},
+            "adapt_source": {"series": "A series"},
+        }
+        for action, inputs in required_inputs.items():
+            with self.subTest(action=action):
+                required = resolve_action_required_keys(summ, action, policy=policy)
+                self.assertEqual(set(required), set(inputs))
+                values = {"action": action, **inputs}
+                self.assertEqual(
+                    validate_package_inputs("story_video", summ.inputs, values,
+                                            required_keys=required, policy=policy),
+                    values,
+                )
+
     def test_single_action_package_keeps_manifest_required(self) -> None:
         self.assertEqual(
             resolve_action_required_keys(self.packages["ai_image"], None, policy=_policy_for("ai_image")), ("prompt",)

@@ -58,6 +58,8 @@ PNG_BYTES = b"\x89PNG\r\n\x1a\nfixed-png-payload"
 # projected_actions/combined were refreshed when drama_studio retired the
 # ideate_topics/create_story/adapt_long_text/design_short_video MCP entries
 # (2026-12-28). Only the projected action list and combined digest differ.
+# v3.8.1 (2026-12-28): restore story_video retired actions to the input enum so
+# HTTP and MCP validation can reach their retired handlers; refresh action digests.
 # render_voice_tracks adds one drama_studio action schema, so refresh
 # projected_actions/combined only.
 BASELINE_PURE_DIGESTS: dict[str, str] = {
@@ -70,9 +72,9 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # editing_plan import adds assemble_episode.editing_plan; refresh projected_actions/combined.
     # render_episode adds one drama_studio action schema; refresh projected_actions/combined.
     # tool-only copy rewrites drama_studio summary/description; refresh projected_resources/combined.
-    "combined": "8732317a12563c7cd4b335b543f3f7d6f1934cb1764aaaba1ec7cbaeb086938e",
+    "combined": "662b709e6f4f3d42157bd24669fb323089672e74f1714d0e42db093aa2e0b661",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "a80d24b473bf98dedc53606526174ce46b53511610cccbcbc7d2d891a02765ff",
+    "projected_actions": "b63b6a57c721eb1446c581e2cc9727433235d889885a5dbd9e58a85fbd211e6a",
     "projected_resources": "8471ef5fe5350ef828d7697117d0125722d7322137841524b9246a942ff62f6a",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

@@ -103,7 +103,7 @@ async function captureRejection(promise) {
   }
 }
 
-describe("story_video v3.8.0 — retired built-in story creation", () => {
+describe("story_video v3.8.1 — retired built-in story creation", () => {
   test("ideate_topics / write_story / adapt_source reject with STORY_CREATION_RETIRED without running child scenes", async () => {
     for (const action of RETIRED_ACTIONS) {
       const fw = createMockFramework();
@@ -156,7 +156,7 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     expect(res.outputs.warnings.some((w) => w.includes("叙事质检未通过") && /\d+ 条改进建议/.test(w))).toBe(true);
     const manifest = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     expect(res.outputs.packageVersion).toBe(manifest.zaneScenePackage.version);
-    expect(res.outputs.packageVersion).toBe("3.8.0");
+    expect(res.outputs.packageVersion).toBe("3.8.1");
     expect(fw.sceneCalls).toHaveLength(0);
   });
 
@@ -245,10 +245,10 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     expect(fw.sceneCalls.filter((c) => c.scene === "story_review")).toHaveLength(1);
   });
 
-  test("v3.8.0 manifest keeps retired MCP actions routable with disabled descriptions and removes them from action options", () => {
+  test("v3.8.1 manifest keeps retired MCP actions routable with disabled descriptions and action options", () => {
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     const spec = pkgJson.zaneScenePackage;
-    expect(spec.version).toBe("3.8.0");
+    expect(spec.version).toBe("3.8.1");
     for (const text of [spec.summary, spec.description]) {
       expect(text).not.toMatch(/内置编剧|topic_ideation|story_creation|long_text_adaptation|story_logic_review/);
     }
@@ -259,7 +259,7 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
 
     const actionOptions = spec.inputs.find((i) => i.key === "action").options;
     for (const action of RETIRED_ACTIONS) {
-      expect(actionOptions).not.toContain(action);
+      expect(actionOptions).toContain(action);
       const entry = spec.mcp.actions.find((a) => a.action === action);
       expect(entry, action).toBeTruthy();
       expect(entry.description.startsWith("【已停用】"), action).toBe(true);
