@@ -61,6 +61,7 @@ from .models import (
 from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, StoredPackageKv, StoredPackageRun
 from .creation_fence import CreationFence
 from .extensions import ExtensionRegistry, get_default_extension_registry, get_legacy_action_labels
+from .extensions.contract import OutcomeEvidence
 from .input_validation import (
     safe_package_error_details,
     resolve_action_required_keys,
@@ -1158,20 +1159,29 @@ class CodePackageService:
                                                      out.get("result"), completion)
                 elif episode_fence is not None and operator_audit is not None:
                     # Some legacy native paths log a final storage conflict and still return a movie.
-                    # Confirm THIS owned ledger recorded THIS action before issuing a success receipt.
+                    # Platform owns reauthorization, authoritative read and the revision gate; the
+                    # business extension confirms THIS ledger recorded THIS action before receipt.
                     persisted = await cb.store_get(episode_fence.shard)
                     ledger = (persisted or {}).get("value") or {}
-                    seg = (ledger.get("segments") or {}).get(merged_inputs.get("segment"), {})
-                    action = operator_audit["action"]
-                    if action == "select_take":
-                        confirmed = seg.get("activeTakeId") == merged_inputs.get("take_id")
-                    elif action == "produce_segment":
-                        confirmed = any(isinstance(t, dict) and t.get("packageRunId") == pkg_run_id
-                                        and t.get("status") == "completed" and t.get("files")
-                                        for t in seg.get("takes", []))
-                    else:
-                        file = ((out.get("result") or {}).get("outputs") or {}).get("file")
-                        confirmed = isinstance(file, str) and bool(file) and ledger.get("mergedFile") == file
+                    contract = self._extensions.for_package(package_id)
+                    confirm = contract.confirm_outcome if contract is not None else None
+                    if confirm is None:
+                        raise ApiError(409, "EPISODE_OUTCOME_UNCONFIRMED", "未在该分集确认操作结果；请核对原回执，不要重发")
+                    result = out.get("result")
+                    outputs = result.get("outputs") if isinstance(result, dict) else None
+                    reported_file = outputs.get("file") if isinstance(outputs, dict) else None
+                    if not isinstance(reported_file, str) or not reported_file:
+                        reported_file = None
+                    action = operator_audit.get("action")
+                    evidence = OutcomeEvidence(
+                        package_id=package_id,
+                        action=action if isinstance(action, str) else "",
+                        package_run_id=pkg_run_id,
+                        inputs=merged_inputs,
+                        ledger=ledger if isinstance(ledger, dict) else {},
+                        reported_file=reported_file,
+                    )
+                    confirmed = confirm(evidence) is True
                     if episode_fence.revision <= initial_episode_revision or not confirmed:
                         raise ApiError(409, "EPISODE_OUTCOME_UNCONFIRMED", "未在该分集确认操作结果；请核对原回执，不要重发")
                 if not isinstance(episode_fence, CreationFence):

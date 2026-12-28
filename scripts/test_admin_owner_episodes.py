@@ -845,6 +845,58 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(repeat.json()["status"],"failed")
             self.assertEqual(invoked.await_count,1)
 
+    async def test_provider_movie_with_mismatched_saved_ledger_is_not_success(self):
+        owner = "card:sample-a"
+        identity = await self.selected()
+        detail = await self.post("/inspect", identity)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        body = {**identity, "action": "assemble_episode",
+                "expectedRevision": detail.json()["revision"],
+                "requestId": "assemble-stale-ledger-movie"}
+        async def saved_other_then_movie(_method, _payload, *, timeout_seconds, callbacks=None):
+            row = await self.repo.kv_get(PACKAGE, owner + "/" + self.shard)
+            await callbacks.store_set(self.shard, {**row.value, "mergedFile": "/fixture/saved.mp4"},
+                                      {"expectedRevision": row.revision})
+            return {"result": {"outputs": {"file": "/fixture/returned.mp4"},
+                               "mergedFile": "/fixture/returned.mp4",
+                               "action": "select_take"}}
+        with patch.object(self.svc._worker, "invoke", side_effect=saved_other_then_movie) as invoked:
+            got = await self.post("/actions", body)
+            self.assertEqual(got.status_code, 200, got.text)
+            row = await self.wait_outcome(got.json())
+            self.assertEqual(row.status, "failed")
+            self.assertEqual(row.snapshot["error"]["code"], "EPISODE_OUTCOME_UNCONFIRMED")
+            replay = await self.post("/actions", body)
+            self.assertTrue(replay.json()["replayed"])
+            self.assertEqual(replay.json()["status"], "failed")
+            self.assertEqual(invoked.await_count, 1)
+        saved = await self.repo.kv_get(PACKAGE, owner + "/" + self.shard)
+        self.assertEqual(saved.value["mergedFile"], "/fixture/saved.mp4")
+
+    async def test_provider_movie_with_conflicting_save_is_not_success(self):
+        owner = "card:sample-a"
+        identity = await self.selected()
+        detail = await self.post("/inspect", identity)
+        self.assertEqual(detail.status_code, 200, detail.text)
+        body = {**identity, "action": "assemble_episode",
+                "expectedRevision": detail.json()["revision"],
+                "requestId": "assemble-conflict-movie"}
+        async def conflict_then_movie(_method, _payload, *, timeout_seconds, callbacks=None):
+            try:
+                await callbacks.store_set(self.shard, {"key": self.fixture["key"], "mergedFile": "/fixture/new.mp4"},
+                                          {"expectedRevision": 0})
+            except ApiError:
+                pass
+            return {"result": {"outputs": {"file": "/fixture/returned.mp4"}}}
+        with patch.object(self.svc._worker, "invoke", side_effect=conflict_then_movie):
+            got = await self.post("/actions", body)
+            self.assertEqual(got.status_code, 200, got.text)
+            row = await self.wait_outcome(got.json())
+            self.assertEqual(row.status, "failed")
+            self.assertEqual(row.snapshot["error"]["code"], "EPISODE_OUTCOME_UNCONFIRMED")
+        saved = await self.repo.kv_get(PACKAGE, owner + "/" + self.shard)
+        self.assertNotIn("mergedFile", saved.value)
+
     async def test_forged_actor_and_balance_are_not_accepted(self):
         body = await self.action()
         for field,val in (("actorUserId","another"),("targetOwnerId","card:sample-b"),("billable",False)):

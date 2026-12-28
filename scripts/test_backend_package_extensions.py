@@ -37,6 +37,7 @@ class ExtensionContractTests(unittest.TestCase):
         self.assertEqual(c.input_compatibility.numeric_text_fields, frozenset())
         self.assertEqual(c.input_compatibility.json_text_fields, frozenset())
         self.assertEqual(c.input_compatibility.ratio_fields, frozenset())
+        self.assertIsNone(c.confirm_outcome)
         with self.assertRaises(AttributeError):
             c.user_state = True  # frozen
 
@@ -65,6 +66,16 @@ class ExtensionContractTests(unittest.TestCase):
         self.assertEqual(story.numeric_text_fields, frozenset())
         self.assertEqual(story.json_text_fields, frozenset())
         self.assertEqual(story.ratio_fields, frozenset({"ratio", "cover_ratio"}))
+
+    def test_business_contracts_declare_outcome_confirmation_callback(self) -> None:
+        from backend.domains.packages.extensions import discover_extensions
+
+        reg = discover_extensions()
+        for package_id in ("drama_studio", "drama_episode"):
+            contract = reg.for_package(package_id)
+            self.assertIsNotNone(contract)
+            self.assertTrue(callable(contract.confirm_outcome), package_id)
+        self.assertIsNone(reg.for_package("story_video").confirm_outcome)
 
     def test_registry_lookup_conflict_and_empty(self) -> None:
         from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
@@ -571,6 +582,389 @@ class ServiceContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
             repo.configs[pkg_id] = cfg
             actual = svc._effective_summary(_make_manifest(pkg_id), cfg).presentation
             self.assertEqual(actual, expected_pres if should_repair else ov["presentation"])
+
+
+class OutcomeConfirmationTests(unittest.IsolatedAsyncioTestCase):
+    CUSTOM_PACKAGE = "custom_fence_pkg"
+    SHARD = "ep_outcome_shard"
+    SERIES_SHARD = "series_outcome_shard"
+    KEY = "ep_outcome_key"
+    RUN_ID = "run-outcome-1"
+
+    def _custom_extensions(self, confirm):
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        return ExtensionRegistry((
+            ExtensionContract(package_ids=(self.CUSTOM_PACKAGE,), user_state=True, confirm_outcome=confirm),
+        ))
+
+    async def _run_fenced(self, *, package_id, action, inputs, worker, ledger=None,
+                          extensions=None, operator_audit=None, run_id=None, bump_seed=False):
+        from backend.domains.packages.extensions import get_default_extension_registry
+        from backend.domains.packages.service import EpisodeWriteFence
+
+        reg = extensions if extensions is not None else get_default_extension_registry()
+        contract = reg.for_package(package_id)
+        storage_key = f"owner1/{self.SHARD}" if contract is not None and contract.user_state else self.SHARD
+        repo = _RecordingRepo()
+        seeded = {"key": self.KEY, **(ledger or {})}
+        await repo.kv_set(package_id, storage_key, value=seeded, expected_revision=None)
+        if bump_seed:
+            await repo.kv_set(package_id, storage_key, value=seeded, expected_revision=1)
+
+        async def reauthorize():
+            return Principal(user_id="owner1", username="owner1", role="user", enabled=True)
+
+        fence = EpisodeWriteFence(self.SHARD, self.SERIES_SHARD, self.KEY, 1, reauthorize)
+        svc = CodePackageService(repo, js_worker=_InlineWorker(on_run=worker), extensions=reg)
+        svc._manifests[package_id] = _make_manifest(package_id)
+        principal = Principal(user_id="owner1", username="owner1", role="admin", enabled=True)
+        audit = operator_audit if operator_audit is not None else {
+            "action": action, "episodeRef": "ep_ref", "actorUserId": "admin1",
+        }
+        try:
+            res = await svc.start_run(
+                package_id,
+                StartPackageRunRequest(packageRunId=run_id or self.RUN_ID, inputs=inputs, asyncMode=False),
+                principal=principal,
+                enforce_package_acl=False,
+                operator_audit=audit,
+                episode_fence=fence,
+            )
+        finally:
+            await svc.shutdown()
+        return res, repo, fence, storage_key
+
+    async def test_custom_contract_outcome_callback_receives_platform_evidence(self) -> None:
+        from backend.domains.packages.extensions.contract import OutcomeEvidence
+
+        seen = []
+
+        async def worker(cb):
+            await cb.store_set(self.SHARD, {"key": self.KEY, "committed": "ok"}, {"expectedRevision": 1})
+            return {
+                "outputs": {"file": "/movie.mp4"},
+                "action": "wrong_action",
+                "mergedFile": "/fake.mp4",
+                "ledger": {"committed": "evil"},
+                "inputs": {"token": "evil"},
+            }
+
+        def confirm(evidence):
+            seen.append(evidence)
+            return (
+                evidence.package_id == self.CUSTOM_PACKAGE
+                and evidence.action == "custom_commit"
+                and evidence.package_run_id == self.RUN_ID
+                and evidence.inputs.get("token") == "ok"
+                and evidence.ledger.get("committed") == "ok"
+                and evidence.reported_file == "/movie.mp4"
+            )
+
+        res, _, fence, _ = await self._run_fenced(
+            package_id=self.CUSTOM_PACKAGE,
+            action="custom_commit",
+            inputs={"token": "ok"},
+            worker=worker,
+            ledger={"committed": "old"},
+            extensions=self._custom_extensions(confirm),
+        )
+        self.assertEqual(res.status, "completed", res.snapshot.get("error"))
+        self.assertEqual(len(seen), 1)
+        self.assertIsInstance(seen[0], OutcomeEvidence)
+        self.assertEqual(seen[0].inputs, {"token": "ok"})
+        self.assertEqual(seen[0].ledger, {"key": self.KEY, "committed": "ok"})
+        self.assertEqual(fence.revision, 2)
+
+    async def test_custom_contract_rejects_unknown_action_even_when_result_claims_valid_one(self) -> None:
+        async def worker(cb):
+            await cb.store_set(self.SHARD, {"key": self.KEY, "committed": "ok"}, {"expectedRevision": 1})
+            return {
+                "outputs": {"file": "/movie.mp4"},
+                "action": "custom_commit",
+                "ledger": {"committed": "ok"},
+                "inputs": {"token": "ok"},
+            }
+
+        res, _, fence, _ = await self._run_fenced(
+            package_id=self.CUSTOM_PACKAGE,
+            action="unknown_action",
+            inputs={"token": "ok"},
+            worker=worker,
+            ledger={"committed": "old"},
+            extensions=self._custom_extensions(
+                lambda evidence: evidence.action == "custom_commit" and evidence.ledger.get("committed") == "ok"
+            ),
+        )
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.snapshot["error"]["code"], "EPISODE_OUTCOME_UNCONFIRMED")
+        self.assertEqual(fence.revision, 2)
+
+    async def test_custom_contract_result_fields_cannot_replace_authoritative_inputs_or_ledger(self) -> None:
+        async def bad_ledger(cb):
+            await cb.store_set(self.SHARD, {"key": self.KEY, "committed": "bad"}, {"expectedRevision": 1})
+            return {
+                "outputs": {"file": "/movie.mp4"},
+                "ledger": {"committed": "ok"},
+                "inputs": {"token": "ok"},
+            }
+
+        res, _, fence, _ = await self._run_fenced(
+            package_id=self.CUSTOM_PACKAGE,
+            action="custom_commit",
+            inputs={"token": "ok"},
+            worker=bad_ledger,
+            ledger={"committed": "old"},
+            extensions=self._custom_extensions(
+                lambda evidence: evidence.action == "custom_commit" and evidence.ledger.get("committed") == "ok"
+            ),
+        )
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.snapshot["error"]["code"], "EPISODE_OUTCOME_UNCONFIRMED")
+        self.assertEqual(fence.revision, 2)
+
+    async def test_truthy_non_boolean_confirmation_is_rejected(self) -> None:
+        async def worker(cb):
+            await cb.store_set(self.SHARD, {"key": self.KEY}, {"expectedRevision": 1})
+            return {"outputs": {"file": "/movie.mp4"}}
+
+        res, _, fence, _ = await self._run_fenced(
+            package_id=self.CUSTOM_PACKAGE,
+            action="custom_commit",
+            inputs={"token": "ok"},
+            worker=worker,
+            ledger={"committed": "old"},
+            extensions=self._custom_extensions(lambda _evidence: "yes"),
+        )
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.snapshot["error"]["code"], "EPISODE_OUTCOME_UNCONFIRMED")
+        self.assertEqual(fence.revision, 2)
+
+    async def test_missing_contract_or_empty_outcome_policy_fails_closed(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        async def worker(cb):
+            await cb.store_set(self.SHARD, {"key": self.KEY, "mergedFile": "/movie.mp4"}, {"expectedRevision": 1})
+            return {"outputs": {"file": "/movie.mp4"}}
+
+        # Contract exists but declares no confirm_outcome callback.
+        res, _, fence, _ = await self._run_fenced(
+            package_id="story_video", action="assemble_episode", inputs={}, worker=worker,
+            ledger={"mergedFile": "/movie.mp4"},
+        )
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.snapshot["error"]["code"], "EPISODE_OUTCOME_UNCONFIRMED")
+        self.assertEqual(fence.revision, 2)
+
+        res, _, fence, _ = await self._run_fenced(
+            package_id="plain_pkg", action="assemble_episode", inputs={}, worker=worker,
+            ledger={"mergedFile": "/movie.mp4"},
+        )
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.snapshot["error"]["code"], "EPISODE_OUTCOME_UNCONFIRMED")
+        self.assertEqual(fence.revision, 2)
+
+        empty = ExtensionRegistry((ExtensionContract(package_ids=("empty_policy_pkg",), user_state=True),))
+        res, _, fence, _ = await self._run_fenced(
+            package_id="empty_policy_pkg", action="assemble_episode", inputs={}, worker=worker,
+            ledger={"mergedFile": "/movie.mp4"}, extensions=empty,
+        )
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.snapshot["error"]["code"], "EPISODE_OUTCOME_UNCONFIRMED")
+        self.assertEqual(fence.revision, 2)
+
+    async def test_drama_three_action_ledger_proofs_succeed(self) -> None:
+        cases = [
+            (
+                "select_take",
+                {"action": "select_take", "segment": "S1", "take_id": "second"},
+                {"segments": {"S1": {"activeTakeId": "second"}}},
+                {"outputs": {}},
+            ),
+            (
+                "produce_segment",
+                {"action": "run_segment", "segment": "S1"},
+                {"segments": {"S1": {"takes": [{
+                    "takeId": "t-new", "packageRunId": self.RUN_ID, "status": "completed",
+                    "files": [{"url": "/new.mp4", "kind": "video"}],
+                }]}}},
+                {"outputs": {}},
+            ),
+            (
+                "assemble_episode",
+                {"action": "assemble_episode"},
+                {"mergedFile": "/movie.mp4"},
+                {"outputs": {"file": "/movie.mp4"}},
+            ),
+        ]
+        for action, inputs, ledger, result in cases:
+            with self.subTest(action=action):
+                async def worker(cb, value=ledger, outcome=result):
+                    await cb.store_set(self.SHARD, {"key": self.KEY, **value}, {"expectedRevision": 1})
+                    return outcome
+
+                res, _, fence, _ = await self._run_fenced(
+                    package_id="drama_studio", action=action, inputs=inputs, worker=worker, ledger={"old": True},
+                )
+                self.assertEqual(res.status, "completed", res.snapshot.get("error"))
+                self.assertEqual(fence.revision, 2)
+
+    async def test_drama_proof_rejects_action_specific_ledger_mismatches_after_revision_advance(self) -> None:
+        cases = [
+            (
+                "select_take",
+                {"action": "select_take", "segment": "S1", "take_id": "second"},
+                {"segments": {"S1": {"activeTakeId": "first"}}},
+                {"outputs": {}},
+            ),
+            (
+                "produce_segment",
+                {"action": "run_segment", "segment": "S1"},
+                {"segments": {"S1": {"takes": [{
+                    "takeId": "t1", "packageRunId": "other-run", "status": "completed",
+                    "files": [{"url": "/a.mp4"}],
+                }]}}},
+                {"outputs": {}},
+            ),
+            (
+                "produce_segment",
+                {"action": "run_segment", "segment": "S1"},
+                {"segments": {"S1": {"takes": [{
+                    "takeId": "t1", "packageRunId": self.RUN_ID, "status": "failed",
+                    "files": [{"url": "/a.mp4"}],
+                }]}}},
+                {"outputs": {}},
+            ),
+            (
+                "produce_segment",
+                {"action": "run_segment", "segment": "S1"},
+                {"segments": {"S1": {"takes": [{
+                    "takeId": "t1", "packageRunId": self.RUN_ID, "status": "completed", "files": [],
+                }]}}},
+                {"outputs": {}},
+            ),
+            (
+                "assemble_episode",
+                {"action": "assemble_episode"},
+                {"mergedFile": "/saved.mp4"},
+                {"outputs": {"file": "/returned.mp4"}, "mergedFile": "/returned.mp4"},
+            ),
+        ]
+        for index, (action, inputs, ledger, result) in enumerate(cases):
+            with self.subTest(action=action, case=index):
+                async def worker(cb, value=ledger, outcome=result):
+                    await cb.store_set(self.SHARD, {"key": self.KEY, **value}, {"expectedRevision": 1})
+                    return outcome
+
+                res, _, fence, _ = await self._run_fenced(
+                    package_id="drama_studio", action=action, inputs=inputs, worker=worker, ledger={"old": True},
+                )
+                self.assertEqual(res.status, "failed", res.snapshot)
+                self.assertEqual(res.snapshot["error"]["code"], "EPISODE_OUTCOME_UNCONFIRMED")
+                self.assertEqual(fence.revision, 2)
+
+    async def test_drama_proof_rejects_unknown_actions_and_missing_fields(self) -> None:
+        cases = [
+            ("delete_series", "delete_series", {"action": "assemble_episode"}, {"mergedFile": "/movie.mp4"},
+             {"outputs": {"file": "/movie.mp4"}}),
+            ("", "", {"action": "assemble_episode"}, {"mergedFile": "/movie.mp4"},
+             {"outputs": {"file": "/movie.mp4"}}),
+            ("missing_key", "missing_key", {"action": "assemble_episode"}, {"mergedFile": "/movie.mp4"},
+             {"outputs": {"file": "/movie.mp4"}}),
+            ("select_take", "select_take", {"action": "select_take", "segment": "S1", "take_id": ""},
+             {"segments": {"S1": {"activeTakeId": ""}}}, {"outputs": {}}),
+            ("select_missing_take", "select_take", {"action": "select_take", "segment": "S1"},
+             {"segments": {"S1": {}}}, {"outputs": {}}),
+            ("produce_missing_segment", "produce_segment", {"action": "run_segment"},
+             {"segments": {"S1": {"takes": [{
+                 "packageRunId": self.RUN_ID, "status": "completed", "files": [{"url": "/a.mp4"}],
+             }]}}}, {"outputs": {}}),
+        ]
+        for label, action, inputs, ledger, result in cases:
+            with self.subTest(case=label):
+                async def worker(cb, value=ledger, outcome=result):
+                    await cb.store_set(self.SHARD, {"key": self.KEY, **value}, {"expectedRevision": 1})
+                    return outcome
+
+                audit = {"episodeRef": "ep_ref", "actorUserId": "admin1"}
+                if action != "missing_key":
+                    audit["action"] = action
+                res, _, fence, _ = await self._run_fenced(
+                    package_id="drama_studio", action=action, inputs=inputs, worker=worker,
+                    ledger={"old": True}, operator_audit=audit,
+                )
+                self.assertEqual(res.status, "failed", res.snapshot)
+                self.assertEqual(res.snapshot["error"]["code"], "EPISODE_OUTCOME_UNCONFIRMED")
+                self.assertEqual(fence.revision, 2)
+
+    async def test_drama_assemble_rejects_unknown_result_shapes(self) -> None:
+        shapes = [
+            {"outputs": {"file": "/other.mp4"}},
+            {"outputs": {}},
+            {"outputs": {"file": ""}},
+            {"outputs": {"file": 123}},
+            {"outputs": "not-a-dict"},
+            {"file": "/movie.mp4"},
+        ]
+        for result in shapes:
+            with self.subTest(result=result):
+                async def worker(cb, outcome=result):
+                    await cb.store_set(self.SHARD, {"key": self.KEY, "mergedFile": "/movie.mp4"},
+                                       {"expectedRevision": 1})
+                    return outcome
+
+                res, _, fence, _ = await self._run_fenced(
+                    package_id="drama_studio", action="assemble_episode", inputs={}, worker=worker,
+                    ledger={"old": True},
+                )
+                self.assertEqual(res.status, "failed", res.snapshot)
+                self.assertEqual(res.snapshot["error"]["code"], "EPISODE_OUTCOME_UNCONFIRMED")
+                self.assertEqual(fence.revision, 2)
+
+        async def non_object_worker(cb):
+            await cb.store_set(self.SHARD, {"key": self.KEY, "mergedFile": "/movie.mp4"}, {"expectedRevision": 1})
+            return ["unknown-result-shape"]
+
+        res, _, fence, _ = await self._run_fenced(
+            package_id="drama_studio", action="assemble_episode", inputs={}, worker=non_object_worker,
+            ledger={"old": True},
+        )
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.snapshot["error"]["code"], "PACKAGE_OUTPUT_INVALID")
+        self.assertEqual(fence.revision, 2)
+
+    async def test_fence_revision_mismatch_is_rejected_before_outcome_proof(self) -> None:
+        async def worker(cb):
+            await cb.store_get(self.SHARD)
+            return {"outputs": {"file": "/movie.mp4"}}
+
+        res, _, fence, _ = await self._run_fenced(
+            package_id="drama_studio", action="assemble_episode", inputs={}, worker=worker,
+            ledger={"mergedFile": "/movie.mp4"}, bump_seed=True,
+        )
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.snapshot["error"]["code"], "EPISODE_REVISION_CHANGED")
+        self.assertEqual(fence.revision, 1)
+
+    async def test_drama_movie_result_with_storage_conflict_and_unchanged_revision_is_not_success(self) -> None:
+        async def conflict_worker(cb):
+            from backend.core.errors import ApiError
+
+            try:
+                await cb.store_set(self.SHARD, {"key": self.KEY, "mergedFile": "/new.mp4"}, {"expectedRevision": 99})
+            except ApiError:
+                pass
+            return {"outputs": {"file": "/movie.mp4"}, "mergedFile": "/movie.mp4"}
+
+        # The old ledger already contains the returned movie path, so the callback alone would
+        # confirm; only the platform revision-advance gate can reject this conflicting save.
+        res, _, fence, _ = await self._run_fenced(
+            package_id="drama_studio", action="assemble_episode", inputs={}, worker=conflict_worker,
+            ledger={"mergedFile": "/movie.mp4"},
+        )
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.snapshot["error"]["code"], "EPISODE_OUTCOME_UNCONFIRMED")
+        self.assertEqual(fence.revision, 1)
 
 
 class RuntimeContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
