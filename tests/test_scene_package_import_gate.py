@@ -12,7 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKER = ROOT / "scripts" / "scene-package-import-gate.mjs"
-FIXTURES = ROOT / "scripts" / "fixtures"
+FIXTURES = ROOT / "tests" / "fixtures"
 # Independent walker contract, not imported from the checker.
 EXTENSIONS = {".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"}
 UI_FILES = (

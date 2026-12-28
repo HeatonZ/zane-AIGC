@@ -70,7 +70,8 @@ test("run-tests scopes include scene-packages and discoverAllTests finds every p
 
   // Existing src/ and scripts/ tests must still be discovered (spot-check known tracked test).
   assert.ok(discovered.includes("src/lib/api.test.ts"), "src tests must still be included");
-  assert.ok(discovered.includes("scripts/architecture-boundaries.test.mjs"), "scripts tests must still be included");
+  assert.ok(mod.TEST_SCOPES.includes("tests"), "TEST_SCOPES must include tests");
+  assert.ok(discovered.includes("tests/architecture-boundaries.test.mjs"), "tests/ tests must be included");
 });
 
 test("discoverTests recurses into nested test/ directories and ignores non-test helpers", async () => {

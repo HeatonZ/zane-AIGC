@@ -34,7 +34,7 @@ from .mcp_tool import (
 from .music import MusicProvider
 from .scene import MAX_NESTED_SCENE_DEPTH, SceneProvider
 from .tela import TELA_VERIFIED_SERVE_MEDIA, TelaProvider, _valid_tela_media
-from .video_postproc import VideoPostprocessHost
+from .video_postproc import VideoPostprocessHost, run_process
 
 
 def build_default_provider_registry(

@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-export const TEST_SCOPES = ["src", "scripts", "scene-packages"];
+export const TEST_SCOPES = ["src", "scripts", "tests", "scene-packages"];
 export const TEST_PATTERN = /\.test\.(ts|mjs)$/;
 
 export async function discoverTests(directory) {

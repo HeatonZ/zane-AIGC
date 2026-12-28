@@ -15,7 +15,7 @@ from backend.core.errors import ApiError
 from backend.domains.packages.runtime import PackageRuntime
 from backend.domains.packages.service import PackageExecution
 
-import scripts.test_segment_external_mix as fixtures
+import tests.test_segment_external_mix as fixtures
 
 
 class HostTicketTests(unittest.IsolatedAsyncioTestCase):

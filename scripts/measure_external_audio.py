@@ -14,7 +14,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
-import scripts.test_segment_external_mix as fixtures
+import tests.test_segment_external_mix as fixtures
 
 
 def pcm(ffmpeg, path):

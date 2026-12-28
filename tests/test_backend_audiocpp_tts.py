@@ -265,7 +265,7 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("--request-option", captured)
 
     async def test_published_scene_payload_defaults_omitted_mode_through_real_executor(self):
-        payload = json.loads((ROOT / "scripts/fixtures/audiocpp-voice-scene.json").read_text(encoding="utf-8"))
+        payload = json.loads((ROOT / "tests/fixtures/audiocpp-voice-scene.json").read_text(encoding="utf-8"))
         request = UpdateSceneRequest.model_validate(payload)
         workflow = validate_and_normalize_workflow("voice_audiocpp_tts", request.workflow)
         for inputs, task in (({"text": "你好"}, "tts"), ({"text": "你好", "instruct": "沉稳低声"}, "vdes")):

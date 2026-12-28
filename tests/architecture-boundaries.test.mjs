@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { architectureViolations } from "./architecture-boundaries.mjs";
+import { architectureViolations } from "../scripts/architecture-boundaries.mjs";
 
 test("browser business code uses the existing storage boundaries", () => {
   const access = `window.localStorage.getItem("scenes"); globalThis["indexedDB"].open("scenes"); sessionStorage.setItem("draft", "{}");`;
