@@ -968,6 +968,8 @@ class VideoPostprocessHost:
                     destination = media_dir / name
                     self._publish(path, destination)
                     archived.append(destination)
+                    provenance = self._write_provenance(ctx, source, destination)
+                    archived.append(provenance)
                     names.append(name)
             except OSError as exc:
                 for path in archived:
@@ -977,6 +979,15 @@ class VideoPostprocessHost:
             return _video_media_value(names[0], ctx.run_id), _video_media_value(names[1], ctx.run_id)
         finally:
             shutil.rmtree(work_directory, ignore_errors=True)
+
+    @staticmethod
+    def _write_provenance(ctx: ProviderContext, source: Path, destination: Path) -> Path:
+        """Host-owned backchain, never a client assertion or a rewritten H3 raw receipt."""
+        path = destination.with_suffix(destination.suffix + ".postproc-source.json")
+        path.write_text(json.dumps({"operation": "video_postprocess", "runId": str(ctx.run_id),
+            "stepId": ctx.step_id, "filename": destination.name, "sha256": sha256(destination.read_bytes()).hexdigest(),
+            "sourceFilename": source.name, "sourceSha256": sha256(source.read_bytes()).hexdigest()}, ensure_ascii=False), encoding="utf-8")
+        return path
 
     @staticmethod
     def _publish(source: Path, destination: Path) -> None:

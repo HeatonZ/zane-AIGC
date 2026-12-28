@@ -13,6 +13,7 @@ import shutil
 from typing import Any
 from urllib.parse import quote, unquote, urlencode
 from uuid import uuid4
+from weakref import WeakValueDictionary
 from zipfile import ZipFile
 
 from backend.contracts.registry import OperationResult
@@ -41,6 +42,7 @@ from .episode_compose import (
     resolve_cjk_font_path,
 )
 from .frame_extract import final_ref, frame_args
+from .segment_audio import audio_source_info, check_execution_cancel, execution_cancel, verify_mixed_clip
 from .repo import PackageRepository
 from .service import PackageExecution
 from .editing_plan import (
@@ -389,6 +391,7 @@ class PackageRuntime:
         self._admission_gate = admission_gate
         self._run_root = (data_dir / "runs").resolve()
         self._export_root = (data_dir / "package-exports").resolve()
+        self._audio_ticket_locks: WeakValueDictionary[tuple[str, str], asyncio.Lock] = WeakValueDictionary()
 
     async def _workflow(self, entry: dict[str, str]) -> tuple[int, str, dict[str, Any]]:
         target_version_id = str(entry["versionId"]).strip()
@@ -448,6 +451,8 @@ class PackageRuntime:
 
         if gate is not None:
             await wait_for_admission(None)
+        if execution.is_cancel_requested is not None and execution.is_cancel_requested():
+            raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消")
         version, resolved_version_id, workflow = await self._workflow(entry)
         inputs = payload.get("inputValues")
         if not isinstance(inputs, dict):
@@ -501,6 +506,9 @@ class PackageRuntime:
                         # Only an exact pre-write refusal may retry, using the original UUID.
                         await wait_for_admission(None, scene_timeout)
                 while run.status in ("queued", "running", "cancelling"):
+                    if execution.is_cancel_requested is not None and execution.is_cancel_requested():
+                        await self._cancel(run_id, execution)
+                        raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消")
                     if gate is not None and run.status == "queued" and gate.uncertain:
                         await wait_for_admission(run_id, scene_timeout)
                         run = await self._runs.get_run(run_id, owner_scope=execution.owner_user_id)
@@ -528,6 +536,9 @@ class PackageRuntime:
             if isinstance(exc, TimeoutError):
                 raise ApiError(504, "PACKAGE_SCENE_TIMEOUT", "等待场景子运行超时") from exc
             raise
+        if execution.is_cancel_requested is not None and execution.is_cancel_requested():
+            await self._cancel(run_id, execution)
+            raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消")
         run_snap = getattr(run, "snapshot", None)
         error_code = extract_error_code(run_snap.get("error")) if isinstance(run_snap, dict) else None
         return {"runId": run.runId, "sceneId": run.sceneId, "versionId": resolved_version_id,
@@ -1178,9 +1189,15 @@ class PackageRuntime:
                     plan_path.unlink(missing_ok=True)
 
     async def _compose_episode(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
+        async with execution_cancel(execution) as cancel:
+            return await self._compose_episode_active(plan, execution, cancel)
+
+    async def _compose_episode_active(self, plan: dict[str, Any], execution: PackageExecution, cancel: asyncio.Event) -> dict[str, Any]:
         parent = await self._packages.get_package_run(execution.package_run_id)
         if parent is None or parent.package_id != execution.package_id or parent.owner_user_id != execution.owner_user_id:
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行不存在")
+        if plan.get("generateSfx") is True or any(isinstance(t, dict) and (t.get("generate") is True or (not t.get("audio") and t.get("prompt"))) for t in plan.get("sfxTracks", [])):
+            raise ApiError(400, "AUTO_SFX_UNSUPPORTED", "没有独立SFX provider，仅支持用户提供音效")
         segments = plan.get("segments")
         if not isinstance(segments, list) or not 1 <= len(segments) <= _COMPOSE_SEGMENT_LIMIT:
             raise ApiError(400, "INVALID_EXPORT_PLAN", f"需要 1 至 {_COMPOSE_SEGMENT_LIMIT} 个已完成分段")
@@ -1249,7 +1266,10 @@ class PackageRuntime:
             ffmpeg = await self._ffmpeg_path()
             url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
 
-            if not needs_nle_pipeline(plan):
+            if not needs_nle_pipeline(plan) and not any(
+                isinstance(seg, dict) and (seg.get("audioMode") or seg.get("audioTicket") or seg.get("requiresDialogue"))
+                for seg in segments
+            ):
                 list_path = target.with_name("concat.txt")
                 list_path.write_text(
                     "".join(f"file '{path.as_posix().replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'\n" for path in paths),
@@ -1259,7 +1279,7 @@ class PackageRuntime:
                     code, _stdout, stderr = await run_process(
                         [ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(list_path),
                          "-c", "copy", "-movflags", "+faststart", "-f", "mp4", str(temp)],
-                        cwd=target.parent, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
+                        cwd=target.parent, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS, cancel_event=cancel,
                     )
                     if code != 0 or not temp.is_file() or temp.stat().st_size <= 0:
                         detail = stderr.decode("utf-8", "replace")[-300:]
@@ -1294,6 +1314,10 @@ class PackageRuntime:
                     )
                 return result
             clip_specs: list[EpisodeClipSpec] = []
+            mixed_spans: list[tuple[float, float]] = []
+            required_dub_spans: list[tuple[str, float, float]] = []
+            clip_audio: list[dict[str, Any]] = []
+            elapsed = 0.0
             canvas_w = 720
             canvas_h = 1280
             canvas_fps = 24.0
@@ -1319,15 +1343,44 @@ class PackageRuntime:
                     trim_end = (trim_start or 0.0) + float(meta["durationSec"])
                 j_cut = float(meta["jCutSec"]) if isinstance(meta.get("jCutSec"), (int, float)) else 0.0
                 l_cut = float(meta["lCutSec"]) if isinstance(meta.get("lCutSec"), (int, float)) else 0.0
+                actual_has_audio = bool(qc_probe.get("hasAudio", False))
+                audio_mode = meta.get("audioMode")
+                ticket = meta.get("audioTicket")
+                verified_mixed = False
+                receipt = None
+                if ticket:
+                    receipt = await verify_mixed_clip(self, execution, ticket, path, int(actual_has_audio))
+                    verified_mixed = True
+                elif meta.get("mixedAudioVerified") is True:
+                    raise ApiError(400, "AUDIO_TICKET_MISSING", "客户端 mixedAudioVerified 不能代替后端票据")
+                elif audio_mode == "external":
+                    raise ApiError(400, "AUDIO_TICKET_MISSING", "external 段缺少后端 mixed 票据")
+                elif audio_mode == "silent" and actual_has_audio:
+                    raise ApiError(400, "H3_RAW_AUDIO_PRESENT", "silent 段必须是无声资产")
+                clip_start = elapsed
+                clip_end = elapsed + max(0.1, min(trim_end if trim_end is not None else dur, dur) - (trim_start or 0.0))
+                elapsed = clip_end
+                if verified_mixed and receipt.get("dialogueFingerprint"):
+                    mixed_spans.append((clip_start, clip_end))
+                if not verified_mixed and meta.get("requiresDialogue") is True:
+                    required_dub_spans.append((str(meta.get("segment") or "raw"), clip_start, clip_end))
+                clip_audio.append({
+                    "segment": meta.get("segment"), "mode": "mixed" if verified_mixed else ("raw" if audio_mode == "raw" else "legacy"),
+                    "keepOriginalAudio": bool(actual_has_audio and (verified_mixed or audio_mode is None)),
+                    "mutedOriginal": bool(actual_has_audio and audio_mode in {"raw", "silent"}),
+                    "fingerprint": receipt.get("dialogueFingerprint") if receipt else None,
+                    "dialogueAudio": int(actual_has_audio if verified_mixed else 0),
+                })
                 clip_specs.append(
                     EpisodeClipSpec(
                         path=path,
                         duration_sec=dur,
-                        has_audio=bool(qc_probe.get("hasAudio", True)),
+                        has_audio=actual_has_audio if verified_mixed or audio_mode is None else False,
                         trim_start=trim_start,
                         trim_end=trim_end,
                         j_cut_sec=max(0.0, j_cut),
                         l_cut_sec=max(0.0, l_cut),
+                        keep_audio=True if verified_mixed else (False if audio_mode in {"raw", "silent"} else None),
                     )
                 )
             raw_overlays = plan.get("overlays") if isinstance(plan.get("overlays"), list) else []
@@ -1353,14 +1406,18 @@ class PackageRuntime:
                 )
 
             bgm_path: Path | None = None
+            bgm_source = None
             if plan.get("bgmAudio"):
                 bgm_path = await self._materialize_story_media(plan["bgmAudio"], "audio", execution, work_dir, "bgm")
+                bgm_source = await audio_source_info(self, plan["bgmAudio"], bgm_path, execution, purpose="bgm")
             sfx_specs: list[EpisodeSfxSpec] = []
+            sfx_sources = []
             raw_sfx = plan.get("sfxTracks") if isinstance(plan.get("sfxTracks"), list) else []
             for idx, item in enumerate(raw_sfx[:_COMPOSE_SFX_LIMIT]):
                 if not isinstance(item, dict) or not item.get("audio"):
                     continue
                 sfx_file = await self._materialize_story_media(item["audio"], "audio", execution, work_dir, f"sfx-{idx}")
+                sfx_sources.append(await audio_source_info(self, item["audio"], sfx_file, execution, purpose="sfx"))
                 sfx_specs.append(
                     EpisodeSfxSpec(
                         path=sfx_file,
@@ -1387,30 +1444,49 @@ class PackageRuntime:
                 )
 
             dub_specs: list[EpisodeDubSpec] = []
+            dub_spans: list[tuple[float, float]] = []
             raw_dub = plan.get("dubTracks") if isinstance(plan.get("dubTracks"), list) else []
             for idx, item in enumerate(raw_dub[:_COMPOSE_DUB_LIMIT]):
                 if not isinstance(item, dict) or not item.get("audio"):
                     continue
                 dub_file = await self._materialize_story_media(item["audio"], "audio", execution, work_dir, f"dub-{idx}")
-                dub_dur: float | None = (
-                    float(item["durationSec"])
-                    if isinstance(item.get("durationSec"), (int, float)) and float(item["durationSec"]) > 0
-                    else None
-                )
-                if dub_dur is None:
-                    try:
-                        dub_dur = await self._probe_audio_duration(dub_file)
-                    except Exception:
-                        dub_dur = None
+                dub_dur = await self._probe_audio_duration(dub_file)
+                start = float(item.get("startSec") or 0.0)
+                total = sum(max(0.1, min(c.trim_end if c.trim_end is not None else c.duration_sec, c.duration_sec) - (c.trim_start or 0.0)) for c in clip_specs)
+                if not math.isfinite(start) or start < 0 or start + dub_dur > total + 1 / 48000:
+                    raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "配音真实时长超出整集时间轴，禁止截断")
+                declared = item.get("durationSec")
+                if isinstance(declared, (int, float)) and declared + 1 / 48000 < dub_dur:
+                    raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "durationSec 不能截短完整配音")
+                if any(start < end and start + dub_dur > begin for begin, end in mixed_spans):
+                    raise ApiError(400, "DUPLICATE_DIALOGUE", "配音与已混对白段时间重叠，禁止重复叠同段对白")
+                volume = float(item.get("volume")) if isinstance(item.get("volume"), (int, float)) else 1.0
+                if math.isfinite(volume) and volume > 0:
+                    dub_spans.append((start, start + dub_dur))
                 dub_specs.append(
                     EpisodeDubSpec(
                         path=dub_file,
                         start_sec=max(0.0, float(item.get("startSec") or 0.0)),
                         duration_sec=dub_dur,
-                        volume=float(item.get("volume")) if isinstance(item.get("volume"), (int, float)) else 1.0,
+                        volume=volume,
                         replace_mode=str(item.get("replaceMode") or "mute_original").strip().lower(),
                     )
                 )
+            # requiresDialogue means the full trimmed clip needs dub coverage.
+            # Measure the union of audible-gain file spans; allow at most one
+            # output frame (capped at 50ms), not a brief overlap or repeated gaps.
+            tolerance = min(0.05, 1 / max(1.0, canvas_fps))
+            for label, begin, end in required_dub_spans:
+                cursor, uncovered = begin, 0.0
+                for dub_start, dub_end in sorted(dub_spans):
+                    if dub_end <= cursor or dub_start >= end:
+                        continue
+                    uncovered += max(0.0, max(begin, dub_start) - cursor)
+                    cursor = max(cursor, min(end, dub_end))
+                uncovered += max(0.0, end - cursor)
+                if uncovered > tolerance + 1 / 48000:
+                    code = "DIALOGUE_AUDIO_INCOMPLETE" if dub_specs else "DIALOGUE_AUDIO_MISSING"
+                    raise ApiError(400, code, f"raw 段 {label} 完整 dub 未覆盖 {uncovered:.6f}s（容差 {tolerance:.6f}s）")
 
             keep_orig = plan.get("keepOriginalAudio") is not False
             orig_vol = float(plan.get("originalVolume")) if isinstance(plan.get("originalVolume"), (int, float)) else 1.0
@@ -1431,12 +1507,13 @@ class PackageRuntime:
                 bgm_path=bgm_path,
                 bgm_volume=bgm_vol,
                 sfx_tracks=sfx_specs,
+                dub_tracks=dub_specs,
                 audio_limiter=audio_limiter,
                 font_path=resolve_cjk_font_path(),
                 filter_script_path=work_dir / "episode_filter.ffscript",
             )
             code, _stdout, stderr = await run_process(
-                cmd, cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
+                cmd, cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS, cancel_event=cancel,
             )
             if code != 0 or not temp.is_file() or temp.stat().st_size <= 0:
                 detail = stderr.decode("utf-8", "replace")[-400:]
@@ -1473,8 +1550,12 @@ class PackageRuntime:
             "mode": "nle_master",
             "durationSec": est_dur,
             "sfxCount": len(sfx_specs),
+            "sfxSources": sfx_sources,
+            "hasBgm": bgm_path is not None,
+            **({"bgmSource": bgm_source} if bgm_source else {}),
             "fxCount": len(fx_specs),
             "dubCount": len(dub_specs),
+            "clipAudio": clip_audio,
             "audioLimiter": audio_limiter,
             **({"editingPlan": editing_receipt} if editing_receipt is not None else {}),
             **({"qc": qc} if qc is not None else {}),
@@ -1499,7 +1580,7 @@ class PackageRuntime:
                 return str(candidate)
         raise ApiError(503, "PACKAGE_COMPOSITION_UNAVAILABLE", "未配置 ffprobe，无法读取配音时长")
 
-    async def _probe_audio_duration(self, audio_path: Path) -> float:
+    async def _probe_audio_duration(self, audio_path: Path, cancel_event: asyncio.Event | None = None) -> float:
         ffprobe = await self._ffprobe_path()
         code, stdout, stderr = await run_process(
             [
@@ -1514,6 +1595,7 @@ class PackageRuntime:
             ],
             cwd=audio_path.parent,
             timeout_seconds=30,
+            cancel_event=cancel_event,
         )
         if code != 0:
             detail = stderr.decode("utf-8", "replace")[-200:]
@@ -1610,7 +1692,12 @@ class PackageRuntime:
         *,
         title: str,
         execution: PackageExecution,
+        cancel_event: asyncio.Event | None = None,
+        upload_asset=None,
     ) -> dict[str, Any]:
+        cancel = cancel_event or asyncio.Event()
+        upload = upload_asset or self._assets.upload_asset
+        check_execution_cancel(execution, cancel)
         ffmpeg = await self._ffmpeg_path()
         probe_data: dict[str, Any] | None = None
         try:
@@ -1622,16 +1709,19 @@ class PackageRuntime:
                 ],
                 cwd=video_path.parent,
                 timeout_seconds=20,
+                cancel_event=cancel,
             )
             if p_code == 0 and p_out:
                 probe_data = json.loads(p_out.decode("utf-8", "replace"))
         except Exception:
             probe_data = None
+        check_execution_cancel(execution, cancel)
         duration = 0.0
         try:
-            duration = await self._probe_audio_duration(video_path)
+            duration = await self._probe_audio_duration(video_path, cancel_event=cancel)
         except Exception:
             duration = 0.0
+        check_execution_cancel(execution, cancel)
         if duration > 0.4:
             specs = [
                 ("start", 0.0),
@@ -1658,11 +1748,13 @@ class PackageRuntime:
                     frame_args(ffmpeg, video_path, out_file, ts, probe_data),
                     cwd=work_dir,
                     timeout_seconds=30,
+                    cancel_event=cancel,
                 )
+                check_execution_cancel(execution, cancel)
                 if code != 0 or not out_file.is_file() or out_file.stat().st_size <= 0:
                     continue
                 raw_bytes = out_file.read_bytes()
-                saved = await self._assets.upload_asset(
+                saved = await upload(
                     raw_bytes=raw_bytes,
                     raw_filename_header=f"{pos}.png",
                     asset_id=None,
@@ -1702,9 +1794,11 @@ class PackageRuntime:
                     ],
                     cwd=work_dir,
                     timeout_seconds=30,
+                    cancel_event=cancel,
                 )
+                check_execution_cancel(execution, cancel)
                 if os_code == 0 and opening_file.is_file() and opening_file.stat().st_size > 0:
-                    os_saved = await self._assets.upload_asset(
+                    os_saved = await upload(
                         raw_bytes=opening_file.read_bytes(),
                         raw_filename_header="opening-sheet.png",
                         asset_id=None,
@@ -1728,6 +1822,7 @@ class PackageRuntime:
                     }
             except Exception:
                 opening_sheet = None
+            check_execution_cancel(execution, cancel)
 
             # 1fps 逐秒联系表（contact sheet），最多取前 30 秒，5 列排布
             try:
@@ -1746,9 +1841,11 @@ class PackageRuntime:
                     ],
                     cwd=work_dir,
                     timeout_seconds=45,
+                    cancel_event=cancel,
                 )
+                check_execution_cancel(execution, cancel)
                 if cs_code == 0 and sheet_file.is_file() and sheet_file.stat().st_size > 0:
-                    cs_saved = await self._assets.upload_asset(
+                    cs_saved = await upload(
                         raw_bytes=sheet_file.read_bytes(),
                         raw_filename_header="contact-sheet.png",
                         asset_id=None,
@@ -1771,6 +1868,7 @@ class PackageRuntime:
                     }
             except Exception:
                 contact_sheet = None
+            check_execution_cancel(execution, cancel)
 
             # 零成本自动质检：ffprobe + blackdetect + freezedetect + volumedetect
             try:
@@ -1785,10 +1883,13 @@ class PackageRuntime:
                     ],
                     cwd=work_dir,
                     timeout_seconds=45,
+                    cancel_event=cancel,
                 )
+                check_execution_cancel(execution, cancel)
                 qc_report = parse_video_qc_output(q_err.decode("utf-8", "replace"), probe_data)
             except Exception:
                 qc_report = None
+            check_execution_cancel(execution, cancel)
         finally:
             if scratch_created:
                 shutil.rmtree(work_dir, ignore_errors=True)

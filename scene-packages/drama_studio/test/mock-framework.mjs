@@ -1,5 +1,6 @@
 /**
  * 内存版 AIGC 工作台 SDK Mock，用于离线单测（支持 store 乐观锁 409 冲突模拟）。
+ * 默认具备与真实宿主一致的 voice 与 segment-audio prepare/mix 契约；测试可覆盖单条契约。
  */
 const KV_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/;
 export function createMockFramework(sceneHandlers = {}) {
@@ -8,15 +9,59 @@ export function createMockFramework(sceneHandlers = {}) {
   const savedAssets = [];
   const exportPlans = [];
   const logs = [];
+  const audioTickets = new Map();
   let conflictOnceKey = null;
   let seq = 0;
-
+  const defaultVoice = async ({ runId }) => ({
+    runId,
+    status: "completed",
+    outputs: [{ key: "audio", type: "audio_list", value: [`/api/v1/self/runs/${runId}/media/dialogue.wav`] }],
+  });
+  const defaultWritePlan = async (plan) => {
+    if (plan.kind === "segment-audio" && plan.phase === "prepare") {
+      const ticket = (++seq).toString(16).padStart(32, "0");
+      const tracks = Array.isArray(plan.tracks) ? plan.tracks : [];
+      const fingerprint = tracks.length ? `mock-fingerprint-${ticket}` : null;
+      audioTickets.set(ticket, { fingerprint, tracks, duration: plan.targetDurationSec });
+      return { ticket, ref: tracks.length ? { assetId: `mock-audio-${ticket}`, assetVersion: 1 } : null,
+        audioReceipt: { ticket, packageRunId: "mock-parent", sources: tracks, afterDurationSec: 0,
+          atempoFactor: 1, dialogueFingerprint: fingerprint } };
+    }
+    if (plan.kind === "segment-audio" && plan.phase === "mix") {
+      const stored = audioTickets.get(plan.ticket);
+      if (!stored) throw new Error("OBJECT_NOT_FOUND: 本次音轨票据不存在");
+      const file = `/api/v1/self/assets/mock-mixed-${plan.ticket}/versions/1/media`;
+      // 真宿主从 mixed 主片抽帧；旧质检夹具仍经同一 video-keyframes 边界执行。
+      const kf = await framework.localExport.writePlan({ kind: "video-keyframes", file,
+        runId: plan.clips[0].runId, title: plan.title, expectedSeconds: stored.duration });
+      const duration = kf?.qc?.probe?.durationSec ?? kf?.durationSec ?? stored.duration;
+      const derived = Object.fromEntries(["frames", "lastFrame", "contactSheet", "openingSheet", "qc"]
+        .filter(key => kf?.[key] !== undefined).map(key => [key, kf[key]]));
+      return { ...derived, file,
+        ref: { assetId: `mock-mixed-${plan.ticket}`, assetVersion: 1 }, ticket: plan.ticket,
+        audioReceipt: { ticket: plan.ticket, rawAudioStreamCount: 0,
+          mixedAudioStreamCount: stored.tracks.length ? 1 : 0, dialogueFingerprint: stored.fingerprint,
+          sources: stored.tracks, durationSec: duration, mixFilter: "mock", h3Children: plan.clips },
+        qc: derived.qc ?? { probe: { durationSec: duration, hasAudio: stored.tracks.length > 0 } } };
+    }
+    if (plan.kind === "segment-audio" && plan.phase === "cleanup") {
+      return { cleaned: true, ticket: plan.ticket };
+    }
+    if (plan.kind === "video-keyframes") return {};
+    return { url: `/api/v1/self/packages/drama_studio/runs/export-${++seq}/export`, segments: plan.segments?.length || 0 };
+  };
+  const writePlan = async plan => {
+    exportPlans.push(structuredClone(plan));
+    return defaultWritePlan(plan);
+  };
+  const localExport = { writePlan };
+  const handlers = { voice: defaultVoice, ...sceneHandlers };
   const framework = {
     scenes: {
-      list: () => Object.keys(sceneHandlers).map(key => ({ key })),
+      list: () => Object.keys(handlers).map(key => ({ key })),
       async run({ scene, inputValues, title }) {
         sceneCalls.push({ scene, inputValues: structuredClone(inputValues), title });
-        const handler = sceneHandlers[scene];
+        const handler = handlers[scene];
         if (!handler) throw new Error("未配置 mock 场景：" + scene);
         const runId = `scene-run-${++seq}`;
         return handler({ scene, inputValues, title, runId });
@@ -55,12 +100,7 @@ export function createMockFramework(sceneHandlers = {}) {
         return { key: k, revision: currentRev + 1 };
       },
     },
-    localExport: {
-      async writePlan(plan) {
-        exportPlans.push(structuredClone(plan));
-        return { url: `/api/v1/self/packages/drama_studio/runs/export-${++seq}/export`, segments: plan.segments?.length || 0 };
-      },
-    },
+    localExport,
     fileAccess: {
       list: async () => [],
       stat: async () => null,
@@ -78,6 +118,7 @@ export function createMockFramework(sceneHandlers = {}) {
     savedAssets,
     exportPlans,
     logs,
+    hostWritePlan: writePlan,
     injectConflictOnce(key) {
       conflictOnceKey = key;
     },

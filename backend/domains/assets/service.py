@@ -556,6 +556,7 @@ class AssetService:
         group: str | None = None,
         description: str | None = None,
         tags: list[str] | None = None,
+        package_attempt: dict[str, str] | None = None,
     ) -> AssetDetailResponse:
         if not raw_bytes:
             raise ApiError(400, "INVALID_ASSET_REQUEST", "请选择非空媒体文件")
@@ -596,6 +597,10 @@ class AssetService:
             "sha256": digest,
             "createdAt": now_s,
         }
+        if package_attempt is not None:
+            # Internal-only upload context, deliberately absent from HTTP/MCP requests
+            # and material labels. It travels with the immutable first version.
+            ver_record["packageAttempt"] = deepcopy(package_attempt)
         extra_meta: dict[str, Any] = {}
         if category is not None:
             extra_meta["category"] = category
@@ -621,6 +626,67 @@ class AssetService:
             target.unlink(missing_ok=True)
             raise
         return _to_asset_detail(saved)
+
+    async def discard_package_upload(
+        self,
+        asset_id: str,
+        *,
+        package_run_id: str,
+        owner_user_id: str | None,
+        project: str,
+        expected_sha256: str,
+        attempt: str,
+    ) -> None:
+        row = await self._repo.get_asset(asset_id)
+        if row is None or row.owner_user_id != owner_user_id or row.project != project or row.revision != 1:
+            raise ApiError(409, "ASSET_SOURCE_UNVERIFIED", "本次上传不可回收")
+        version = next((item for item in row.metadata.get("versions") or []
+                       if isinstance(item, dict) and item.get("version") == 1), None)
+        digest = str((version or {}).get("sha256") or "").strip().lower()
+        context = (version or {}).get("packageAttempt")
+        if (not digest or digest != expected_sha256.strip().lower()
+                or not isinstance(context, dict) or context.get("packageRunId") != package_run_id
+                or not attempt or context.get("token") != attempt):
+            raise ApiError(409, "ASSET_SOURCE_UNVERIFIED", "本次上传不可回收")
+        target = resolve_contained_path(self._blob_root, row.blob_relpath)
+        quarantine = target.with_name(f".discard-{uuid.uuid4().hex}-{target.name}")
+        quarantined = False
+        original_bytes: bytes | None = None
+        if target.exists():
+            try:
+                os.replace(target, quarantine)
+            except OSError as exc:
+                raise ApiError(409, "ASSET_CLEANUP_BLOCKED", "本次上传文件正被占用，素材记录保留") from exc
+            quarantined = True
+            try:
+                original_bytes = quarantine.read_bytes()
+                quarantine.unlink(missing_ok=True)
+            except OSError as exc:
+                self._restore_quarantined_blob(quarantine, target)
+                raise ApiError(409, "ASSET_CLEANUP_BLOCKED", "本次上传文件暂不可回收，素材记录保留") from exc
+        try:
+            deleted = await self._repo.delete_package_upload(
+                asset_id, owner_user_id=owner_user_id, project=project, blob_relpath=row.blob_relpath
+            )
+        except BaseException:
+            if quarantined:
+                self._restore_quarantined_blob(quarantine, target, original_bytes)
+            raise
+        if not deleted:
+            if quarantined:
+                self._restore_quarantined_blob(quarantine, target, original_bytes)
+            raise ApiError(409, "ASSET_SOURCE_UNVERIFIED", "本次上传不可回收")
+
+    @staticmethod
+    def _restore_quarantined_blob(quarantine: Path, target: Path, original_bytes: bytes | None = None) -> None:
+        if not quarantine.exists() and original_bytes is not None:
+            with quarantine.open("xb") as handle:
+                handle.write(original_bytes)
+        if quarantine.exists() and not target.exists():
+            try:
+                os.replace(quarantine, target)
+            except OSError:
+                return
 
     async def update_asset(
         self, asset_id: str, req: AssetUpdateRequest, *, owner_scope: str | None = None

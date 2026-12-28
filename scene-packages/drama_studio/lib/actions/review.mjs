@@ -223,7 +223,7 @@ function buildVisualReviewBrief(segment, segRec) {
  * 只传入视频自身证据（opening_sheet + contact_sheet + preview_frames 全幅单帧），
  * 避免混入多格角色四视图导致视觉注意分散。任何不可用/超时均优雅降级，不阻断主流程。
  */
-export async function runAutoVisualReview({ framework, series, episodeNo, segment, take, segRec, log }) {
+export async function runAutoVisualReview({ framework, series, episodeNo, segment, take, segRec, log, signal }) {
   try {
     if (!framework?.scenes || typeof framework.scenes.run !== "function") {
       return { ok: false, skippedReason: "visual_review_scene_unavailable" };
@@ -274,6 +274,7 @@ export async function runAutoVisualReview({ framework, series, episodeNo, segmen
       scene: "visual_review",
       inputValues,
       title: `${episodeLabel(series, episodeNo)} ${segment} 自动视觉审片`,
+      signal,
     });
     const raw = extractVisualReviewPayload(res);
     if (!raw) {
@@ -320,6 +321,7 @@ export async function runAutoVisualReview({ framework, series, episodeNo, segmen
       at: new Date().toISOString(),
     };
   } catch (err) {
+    if (signal?.aborted) throw err;
     const reason = String(err?.message ?? err).slice(0, 240);
     log?.("warn", "自动视觉审片已优雅跳过（不影响视频交付）", { segment, reason });
     return { ok: false, skippedReason: reason };
@@ -493,7 +495,7 @@ function buildAudioSignalMeta(qc) {
  * 当前网关会将 input_audio 预处理为文本转写，因此仅可靠核对对白内容，
  * 不验证音色一致性、情绪或 BGM。任何不可用/超时均优雅降级，不阻断主流程。
  */
-export async function runAutoAudioReview({ framework, series, episodeNo, segment, take, segRec, log }) {
+export async function runAutoAudioReview({ framework, series, episodeNo, segment, take, segRec, log, signal: abortSignal }) {
   try {
     if (!framework?.scenes || typeof framework.scenes.run !== "function") {
       return { ok: false, skippedReason: "audio_review_scene_unavailable" };
@@ -564,6 +566,7 @@ export async function runAutoAudioReview({ framework, series, episodeNo, segment
         brief: briefInfo.text,
       },
       title: `${episodeLabel(series, episodeNo)} ${segment} 自动声音审片`,
+      signal: abortSignal,
     });
     const raw = extractAudioReviewPayload(res);
     if (!raw) {
@@ -678,6 +681,7 @@ export async function runAutoAudioReview({ framework, series, episodeNo, segment
       at: new Date().toISOString(),
     };
   } catch (err) {
+    if (abortSignal?.aborted) throw err;
     const reason = String(err?.message ?? err).slice(0, 240);
     log?.("warn", "自动声音审片已优雅跳过（不影响视频交付）", { segment, reason });
     return { ok: false, skippedReason: reason };

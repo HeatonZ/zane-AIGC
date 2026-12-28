@@ -182,6 +182,24 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(str(self.run_id), items[0]["locator"]["value"])
             self.assertFalse(Path(args["--out"]).exists())
 
+    async def test_server_side_audio_source_receipt_records_actual_model_and_bytes(self):
+        from hashlib import sha256
+        async def spawn(argv, **kw):
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        with patch.object(core, "run_process", side_effect=spawn):
+            result = await self.provider().execute(self.ctx())
+        self.assertEqual(result.status, "completed", result.error_message)
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        path = self.run_dir / "outputs" / "media" / filename
+        self.assertTrue(path.with_suffix(path.suffix + ".audio-source.json").is_file())
+        receipt = json.loads(path.with_suffix(path.suffix + ".audio-source.json").read_text())
+        self.assertEqual(receipt["provider"], "core.audiocpp_tts")
+        self.assertEqual(receipt["model"], "index.gguf")
+        self.assertEqual(receipt["sha256"], sha256(wav()).hexdigest())
+        self.assertEqual(receipt["runId"], str(self.run_id))
+        self.assertEqual(receipt["stepId"], "voice")
+
     async def test_auto_routes_reference_to_clone_and_design_prompt_to_vdes(self):
         for inputs, expected_task in (
             ({"text": "你好", "reference_audio": self.inputs["reference_audio"], "instruct": "暖一点"}, "clon"),

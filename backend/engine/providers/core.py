@@ -2024,6 +2024,32 @@ class TelaProvider:
         finally:
             temporary.unlink(missing_ok=True)
 
+    @staticmethod
+    def _is_h3_video(role: str, model_args: list[str]) -> bool:
+        checkpoint = model_args[model_args.index("--checkpoint") + 1]
+        name = Path(checkpoint).name.lower().replace("_", "-")
+        return role != "image" and bool(re.search(r"(?:^|-)minimax-?h3(?:-|\.)", name))
+
+    @staticmethod
+    async def _verify_h3_raw(path: Path, cancel_event: asyncio.Event) -> int:
+        probe = os.environ.get("FFPROBE_PATH") or shutil.which("ffprobe")
+        if not probe:
+            raise ApiError(503, "H3_RAW_PROBE_UNAVAILABLE", "H3 无声交付需要 ffprobe 实测")
+        code, stdout, _stderr = await run_process(
+            [probe, "-v", "error", "-show_streams", "-of", "json", str(path)],
+            cwd=path.parent, timeout_seconds=30, cancel_event=cancel_event,
+        )
+        try:
+            streams = json.loads(stdout).get("streams", []) if code == 0 else []
+        except (ValueError, TypeError):
+            streams = []
+        if not any(s.get("codec_type") == "video" for s in streams):
+            raise ApiError(502, "H3_RAW_PROBE_FAILED", "无法确认 H3 raw 视频流")
+        count = sum(s.get("codec_type") == "audio" for s in streams)
+        if count:
+            raise ApiError(502, "H3_RAW_AUDIO_PRESENT", "H3 raw 含原生音轨，禁止交付或回放")
+        return count
+
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
         submitted = False
         started_monotonic = time.monotonic()
@@ -2064,6 +2090,11 @@ class TelaProvider:
             if not exe.is_file() or not models.is_dir():
                 raise ApiError(409, "TELA_NOT_CONFIGURED", "Tela 可执行文件或模型目录无效")
             model_args = self._model_arguments(settings, role, models)
+            h3_video = self._is_h3_video(role, model_args)
+            if h3_video:
+                if active_inputs.get("audio") not in (None, "none") or media_items(active_inputs.get("audio_reference")):
+                    raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "H3 仅允许 audio=none；对白与配乐必须由 audio.cpp 外轨生成")
+                active_inputs["audio"] = "none"
             kind = "image" if role == "image" else "video"
             # 请求验证及幂等回执检查完成前，不启动或切换 GPU 模型。
             if self._artifacts_root is None:
@@ -2145,6 +2176,10 @@ class TelaProvider:
                     if sha256(data).hexdigest() == marker.get("sha256") and len(data) == marker.get("size") and _valid_tela_media(data, kind):
                         replay_outputs: dict[str, Any] = {"result": _media_value(kind, filename, ctx.run_id)}
                         cached_meta = marker.get("meta") or read_tela_artifact_meta(output_file)
+                        if h3_video:
+                            if not isinstance(cached_meta, dict) or cached_meta.get("audio") != "none":
+                                raise ApiError(409, "H3_NATIVE_AUDIO_FORBIDDEN", "H3 缓存缺少无声提交证据，拒绝重放")
+                            await self._verify_h3_raw(output_file, ctx.cancel_event)
                         if isinstance(cached_meta, dict):
                             replay_outputs["meta"] = cached_meta
                         return ProviderOutcome(status="completed", outputs=replay_outputs, external_id=f"tela:{slot}")
@@ -2206,6 +2241,8 @@ class TelaProvider:
                 fields["audio"] = "forced"
             elif audio is not None or kind == "image":
                 fields["audio"] = audio if audio is not None else "none"
+            if h3_video and fields.get("audio") != "none":
+                raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "H3 最终提交必须 audio=none")
             timeout = min(int(settings.get("timeoutMinutes") or 30), int(active_config.get("timeoutMinutes") or settings.get("timeoutMinutes") or 30)) * 60
             try:
                 await serve.ensure_started(executable=exe, models=models, checkpoint=checkpoint,
@@ -2217,6 +2254,8 @@ class TelaProvider:
             submitted = True
             try:
                 render = serve.render_image if kind == "image" else serve.render_video
+                if h3_video and fields.get("audio") != "none":
+                    raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "H3 序列化提交必须 audio=none")
                 idle = settings.get("serveIdleFreeSeconds")
                 data = await render(prompt, fields=fields, timeout_seconds=timeout, cancel_event=ctx.cancel_event,
                                     idle_seconds=int(idle) if idle is not None else 1800)
@@ -2233,10 +2272,14 @@ class TelaProvider:
             with tempfile.TemporaryDirectory(prefix=f"tela-{slot[:8]}-", dir=str(run_dir)) as scratch:
                 temporary = Path(scratch) / filename
                 temporary.write_bytes(data)
+                if h3_video:
+                    await self._verify_h3_raw(temporary, ctx.cancel_event)
                 temporary.replace(output_file)
             elapsed_ms = int(round((time.monotonic() - started_monotonic) * 1000))
             artifact_meta: dict[str, Any] = {
                 "provider": self.capability_id,
+                "runId": str(ctx.run_id),
+                "stepId": ctx.step_id,
                 "role": role,
                 "kind": kind,
                 "filename": filename,
@@ -2249,6 +2292,7 @@ class TelaProvider:
                 "elapsedMs": elapsed_ms,
                 "effectiveConfig": effective_config,
                 "requestOptions": options,
+                **({"audio": "none", "audioStreamCount": 0} if h3_video else {}),
                 **({"reproducedFrom": reproduced_from_name} if reproduced_from_name else {}),
             }
             write_tela_artifact_meta(output_file, artifact_meta)
@@ -2544,6 +2588,19 @@ class MusicProvider:
                     raise ApiError(502, "MUSIC_INVALID_OUTPUT", "audio.cpp 输出不是有效的 WAV 音频")
                 temp_output.replace(final_path)
 
+            import wave
+            with wave.open(str(final_path), "rb") as audio:
+                actual_duration = audio.getnframes() / audio.getframerate()
+            receipt = {"provider": self.capability_id, "model": model_path.name, "family": "ace_step",
+                "runId": str(ctx.run_id), "stepId": ctx.step_id, "durationSec": actual_duration,
+                "sha256": sha256(final_path.read_bytes()).hexdigest()}
+            receipt_path = final_path.with_suffix(final_path.suffix + ".audio-source.json")
+            receipt_temp = receipt_path.with_name(f".{receipt_path.name}.{uuid4().hex}.tmp")
+            try:
+                receipt_temp.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+                receipt_temp.replace(receipt_path)
+            finally:
+                receipt_temp.unlink(missing_ok=True)
             output_key = self._resolve_output_key(ctx.output_ports)
             return ProviderOutcome(
                 status="completed",
@@ -2719,6 +2776,23 @@ class AudioCppTtsProvider:
                 if not temp_output.is_file() or not self._validate_wav(temp_output):
                     raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "audio.cpp TTS 未生成有效完整的 PCM16 WAV 音频")
                 temp_output.replace(media_dir / filename)
+            import wave
+            final_audio = media_dir / filename
+            with wave.open(str(final_audio), "rb") as audio:
+                duration = audio.getnframes() / audio.getframerate()
+            receipt = {
+                "provider": self.capability_id, "model": model_path.name, "family": family,
+                "runId": str(ctx.run_id), "stepId": ctx.step_id, "mode": mode,
+                "sha256": sha256(final_audio.read_bytes()).hexdigest(), "durationSec": duration,
+                "textSha256": sha256(text.encode("utf-8")).hexdigest(),
+            }
+            receipt_path = final_audio.with_suffix(final_audio.suffix + ".audio-source.json")
+            receipt_temp = receipt_path.with_name(f".{receipt_path.name}.{uuid4().hex}.tmp")
+            try:
+                receipt_temp.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
+                receipt_temp.replace(receipt_path)
+            finally:
+                receipt_temp.unlink(missing_ok=True)
             output_key = MusicProvider._resolve_output_key(ctx.output_ports)
             return ProviderOutcome(status="completed", outputs={output_key: _media_value("audio", filename, ctx.run_id)})
         except ApiError as err:

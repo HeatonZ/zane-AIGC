@@ -45,6 +45,7 @@
 - [qwen-image-editing.md](guides/qwen-image-editing.md) — Qwen Image 2.1 图生图：Writer 整理 → AIXG 转提示词。
 - [long-text-video.md](guides/long-text-video.md) — 长文出视频（原生对白 / 参考音色）场景说明。
 - [long-text-context-video.md](guides/long-text-context-video.md) — 长文出视频的上下文续接配置。
+- [h3-external-audio-rollout.md](guides/h3-external-audio-rollout.md) — H3 none 与 audio.cpp 外轨发布代码 fixture、完整音轨契约、R5/R8 部署前置及待授权发布步骤（Draft，不发布）。
 - [video-prompt-text.md](guides/video-prompt-text.md) — 视频描述单次整理为完整 H3 提示词：迁移白名单、revision-CAS 发布步骤与风险清单。
 - [video-dual-sampling.md](guides/video-dual-sampling.md) — 视频场景双采迁移的操作记录与发布说明（2026-10-02）。
 - [video-postproc-runner.md](guides/video-postproc-runner.md) — 独立视频后处理：RIFE 补帧与 Tela RelayVSR 超分。
@@ -72,6 +73,9 @@
 ## 历史归档（`archive/`）
 
 历史验收与事故记录：
+
+- [2026-12-27-h3-external-audio-measurement.md](archive/2026-12-27-h3-external-audio-measurement.md) — PR357返工精确head的真实PCM/AAC数值、固定参数、tail窗口与产物sha。
+- [2026-12-27-h3-external-audio-evidence.md](archive/2026-12-27-h3-external-audio-evidence.md) — H3 none / audio.cpp 外轨 CPU 红绿、PCM/AAC、六组变异证据与未完成门禁；Draft 交付，不合并或部署。
 
 - [2026-12-15-image-generation-failures.md](archive/2026-12-15-image-generation-failures.md) — 近期生图失败分组、默认输入与错误摘要修复、验证和部署边界。
 
@@ -106,6 +110,8 @@
 - 2026-12-28：[AI 文档 MCP 入口按 extension contribution 分组](superpowers/plans/2026-12-28-g-docs-contribution.md) — 只做 G/A1：逐 contribution 输出运营 MCP endpoint、工具表与入口说明，用现有元数据替代硬编码短剧标题；零贡献、同名工具、确定性与 digest 回归有测试。
 
 - 2026-12-27：[Package MCP 热更新契约门禁](superpowers/plans/2026-12-27-package-mcp-hotupdate-contract.md) — 真实 generation 路由与工具名称/schema 严格漂移校验；本地 `$ref` 只支持正常 schema 位置，指向 annotation/literal 子树显式 fail-closed；比较前 JSON detach，避免共享对象别名路径漏检，未引用文案仍保持自由。
+
+- 2026-12-27：[H3 none 与 audio.cpp 外轨成片](superpowers/plans/2026-12-27-h3-external-audiocpp.md) — provider 静音硬门禁、完整对白外轨、真实混音与归属验收；仅 Draft，不合并或部署。
 
 - 2026-12-27：[Package 输入/返回校验 BLOCK 修复](superpowers/plans/2026-12-27-package-input-validation.md) — PR #352 的 action、窄转换、递归 schema、管理员 HTTP 与输出安全错误验证报告。
 

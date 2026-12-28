@@ -10,7 +10,7 @@ test("voice executor binds voice_audiocpp_tts", async () => {
   expect(pkgJson.zaneScenePackage.executors.find((e) => e.key === "voice")).toEqual({ key: "voice", sceneId: "voice_audiocpp_tts", versionId: "latest" });
 });
 
-test("generate_assets auto-generates & locks character voices via audio.cpp and run_segment passes audio_references in Ref2VA", async () => {
+test("generate_assets locks character voices and run_segment sends timbre only to audio.cpp, never H3", async () => {
   const mock = createMockFramework({
     visual_assets: ({ runId }) => ({
       runId,
@@ -73,7 +73,7 @@ test("generate_assets auto-generates & locks character voices via audio.cpp and 
   expect(seriesDoc.character_assets).toHaveLength(1);
   expect(seriesDoc.character_assets[0].voiceRef).toBeTruthy();
 
-  // 2. run_segment (Ref2VA) passes audio_references (NOT legacy audios) to AI视频生成
+  // 2. 完整台词与绑定音色传给 voice 子 run；H3 只接收无声画面与口型指令
   const segRes = await pkg.run({
     action: "run_segment",
     inputs: {
@@ -87,10 +87,13 @@ test("generate_assets auto-generates & locks character voices via audio.cpp and 
   });
   const videoCall = mock.sceneCalls.filter((c) => c.scene === "video").at(-1);
   expect(videoCall.inputValues.audios).toBeUndefined();
-  expect(videoCall.inputValues.audio_references).toHaveLength(1);
-  expect(videoCall.inputValues.audio_references[0]).toEqual(seriesDoc.character_assets[0].voiceRef);
-  expect(videoCall.inputValues.prompt).toContain("<Audio 1>：角色绑定音色（唐欣妍");
-  expect(segRes.outputs.receipt.audioRefCount).toBe(1);
+  expect(videoCall.inputValues.audio_references).toBeUndefined();
+  expect(videoCall.inputValues.audio).toBe("none");
+  expect(videoCall.inputValues.prompt).not.toMatch(/<Audio\s+\d+>/i);
+  const dialogueVoice = mock.sceneCalls.filter(c => c.scene === "voice").at(-1);
+  expect(dialogueVoice.inputValues.text).toBe("抢？名额我还不用抢。");
+  expect(dialogueVoice.inputValues.reference_audio).toEqual([seriesDoc.character_assets[0].voiceRef]);
+  expect(segRes.outputs.receipt.audioRefCount).toBe(0);
 
   // 3. I2VA keyframe mode must NOT attach audio_references alongside first_frame (Tela mutual exclusion)
   await pkg.run({
@@ -752,13 +755,15 @@ test("produce_segment sanitizes bare <Audio>/<Picture> tags in director_notes an
       brief: "主角开口说话",
       director_notes: "严格以 <Audio> 参考音为基准，参考 <Picture> 构图，保留 <Audio 1> 声线",
       cast: ["主角"],
+      dialogue: [{ speaker: "主角", line: "开场！" }],
     },
     runId: "r-bare-1",
   });
   expect(videoPrompts[0]).not.toMatch(/<Audio\s*>/i);
   expect(videoPrompts[0]).not.toMatch(/<Picture\s*>/i);
-  expect(videoPrompts[0]).toContain("<Audio 1>");
+  expect(videoPrompts[0]).not.toMatch(/<Audio\s+\d+>/i);
   expect(videoPrompts[0]).toContain("对应音频参考");
+  expect(mock.sceneCalls.find(c => c.scene === "voice").inputValues.reference_audio).toEqual(["/fixture/hero.wav"]);
 
   await expect(
     pkg.run({

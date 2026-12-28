@@ -1,4 +1,5 @@
 import { deriveAutoOverlaysFromEpisode, resolveFormatPreset } from "../format_standards.mjs";
+import { rejectAutomaticSfx } from "../segment_audio.mjs";
 import {
   createEmptyEpisode,
   createEmptySeries,
@@ -45,6 +46,7 @@ function prioritizeUpscaledFiles(files) {
 }
 
 export async function rebuildEpisode({ framework, inputs, log }) {
+  rejectAutomaticSfx(inputs);
   const series = safeId(inputs.series, "剧集名");
   const episodeNo = safeId(inputs.episode_no, "集号");
   const key = episodeKey(series, episodeNo);
@@ -72,12 +74,17 @@ export async function rebuildEpisode({ framework, inputs, log }) {
   const expandSegmentClips = (seg, { jCutSec = 0, explicitTrim = null } = {}) => {
     const segTrim = explicitTrim || (seg.trim && typeof seg.trim === "object" ? seg.trim : null);
     const hasTrim = segTrim && (segTrim.trimStart != null || segTrim.trimEnd != null || segTrim.durationSec != null);
-    if (!hasTrim && Array.isArray(seg.subClips) && seg.subClips.length > 0) {
+    const verifiedMixed = seg.audioMode === "external" && seg.audioReceipt?.rawAudioStreamCount === 0
+      && seg.dialogueFingerprint === seg.audioReceipt?.dialogueFingerprint;
+    if (!hasTrim && !verifiedMixed && Array.isArray(seg.subClips) && seg.subClips.length > 0) {
       const validSubs = seg.subClips.filter((sub) => sub && sub.runId && Array.isArray(sub.files) && sub.files.length > 0);
       if (validSubs.length > 0) {
         return validSubs.map((sub, subIdx) => ({
           runId: sub.runId,
           files: prioritizeUpscaledFiles(sub.files),
+          audioMode: "raw",
+          keepOriginalAudio: false,
+          requiresDialogue: Boolean(seg.dialogue_entries?.length || seg.dialogue_lines?.length),
           ...(subIdx === 0 && jCutSec > 0 ? { jCutSec } : {}),
         }));
       }
@@ -85,6 +92,12 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     return [{
       runId: seg.sceneRunId,
       files: prioritizeUpscaledFiles(seg.files),
+      audioMode: verifiedMixed ? "external" : "raw",
+      ...(verifiedMixed ? { keepOriginalAudio: true, audioTicket: {
+        packageRunId: seg.packageRunId,
+        ticket: seg.audioReceipt.ticket,
+        dialogueFingerprint: seg.audioReceipt.dialogueFingerprint,
+      } } : { keepOriginalAudio: false, requiresDialogue: Boolean(seg.dialogue_entries?.length || seg.dialogue_lines?.length) }),
       ...(segTrim?.trimStart != null ? { trimStart: segTrim.trimStart } : {}),
       ...(segTrim?.trimEnd != null ? { trimEnd: segTrim.trimEnd } : {}),
       ...(segTrim?.durationSec != null ? { durationSec: segTrim.durationSec } : {}),
@@ -261,6 +274,14 @@ export async function rebuildEpisode({ framework, inputs, log }) {
 
   const normalizedDub = rawDub
     .filter(d => d && typeof d === "object" && d.audio)
+    .filter(d => {
+      const seg = typeof d.segment === "string" ? target.segments?.[d.segment.trim()] : null;
+      if (seg?.audioMode === "external" && seg.dialogueFingerprint
+          && seg.audioReceipt?.dialogueFingerprint === seg.dialogueFingerprint) {
+        throw new Error(`DUPLICATE_DIALOGUE：分段 ${d.segment} 已含 audio.cpp 完整对白成片，禁止整集再叠同段 dub_tracks`);
+      }
+      return true;
+    })
     .map(d => {
       const { startSec, segRef, anchor } = resolveAnchoredStart(d);
       const explicitDur = d.duration_sec ?? d.durationSec;
@@ -330,7 +351,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
   const exportPlan = {
     kind: "episode-video",
     title: target.label || episodeLabel(series, episodeNo),
-    segments: planSegments,
+    segments: planSegments.map(seg => ({ ...seg, ...(seg.keepOriginalAudio ? { keepOriginalAudio: true } : {}) })),
     ...(normalizedOverlays.length ? { overlays: normalizedOverlays } : {}),
     ...(normalizedFx.length ? { fxEvents: normalizedFx.map(({ type, startSec, durationSec, intensity }) => ({ type, startSec, durationSec, intensity })) } : {}),
     ...(keepOriginalAudio !== undefined ? { keepOriginalAudio } : {}),
@@ -381,6 +402,9 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       ...(result.overlayCount != null ? { overlayCount: result.overlayCount } : {}),
       ...(result.hasBgm != null ? { hasBgm: result.hasBgm } : {}),
       ...(result.sfxCount != null ? { sfxCount: result.sfxCount } : {}),
+      ...(result.sfxSources ? { sfxSources: result.sfxSources } : {}),
+      ...(result.bgmSource ? { bgmSource: result.bgmSource } : {}),
+      ...(result.clipAudio ? { clipAudio: result.clipAudio } : {}),
       ...(result.fxCount != null ? { fxCount: result.fxCount } : {}),
       ...(result.dubCount != null ? { dubCount: result.dubCount } : {}),
       ...(normalizedSfx.length ? { sfxTimeline: normalizedSfx.map(({ startSec, volume, segment, anchor }) => ({ startSec, volume, ...(segment ? { segment, anchor } : {}) })) } : {}),

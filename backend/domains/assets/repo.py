@@ -99,6 +99,10 @@ class AssetRepository(Protocol):
         expected_revision: int | None,
         extra_metadata: dict[str, Any] | None = None,
     ) -> StoredAsset: ...
+    async def delete_package_upload(
+        self, asset_id: str, *, owner_user_id: str | None, project: str,
+        blob_relpath: str,
+    ) -> bool: ...
     async def update_asset(
         self,
         asset_id: str,
@@ -325,6 +329,22 @@ class MemoryAssetRepo:
             )
             self._assets[asset_id] = row
             return deepcopy(row)
+
+    async def delete_package_upload(
+        self,
+        asset_id: str,
+        *,
+        owner_user_id: str | None,
+        project: str,
+        blob_relpath: str,
+    ) -> bool:
+        async with self._asset_locks.setdefault(asset_id, asyncio.Lock()):
+            cur = self._assets.get(asset_id)
+            if (cur is None or cur.owner_user_id != owner_user_id or cur.project != project
+                    or cur.blob_relpath != blob_relpath or cur.revision != 1):
+                return False
+            self._assets.pop(asset_id, None)
+            return True
 
     async def update_asset(
         self,
@@ -662,6 +682,22 @@ class PostgresAssetRepo:
                 out = await cur.fetchone()
                 assert out is not None
                 return self._asset(out)
+
+    async def delete_package_upload(
+        self,
+        asset_id: str,
+        *,
+        owner_user_id: str | None,
+        project: str,
+        blob_relpath: str,
+    ) -> bool:
+        async with self._db.write_tx() as cur:
+            await cur.execute(
+                """DELETE FROM assets WHERE asset_id = %s AND owner_user_id IS NOT DISTINCT FROM %s
+                   AND project = %s AND blob_relpath = %s AND revision = 1 RETURNING asset_id""",
+                (asset_id, owner_user_id, project, blob_relpath),
+            )
+            return await cur.fetchone() is not None
 
     async def update_asset(
         self,

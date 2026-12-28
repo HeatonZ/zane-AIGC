@@ -164,11 +164,15 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(dry.sceneInputsPreview.prompt).not.toContain("preserving exact facial identity, hairstyle, costume, and material textures");
     expect(dry.sceneInputsPreview.prompt).toContain("keep background crowd organic and varied");
 
-    // 4. 唐欣妍内心 OS 精确识别并绑定 <Picture 1> 和 <Audio 1>
+    // 4. 内心 OS 保留画面绑定，voice 预览精确匹配本人音色，H3 永不收 Audio N
     expect(dry.speakerBindings[1].speaker).toBe("唐欣妍");
     expect(dry.speakerBindings[1].mode).toBe("inner_monologue");
     expect(dry.speakerBindings[1].picture).toBe("<Picture 1>");
-    expect(dry.speakerBindings[1].audio).toBe("<Audio 1>");
+    expect(dry.speakerBindings[1].audio).toBeNull();
+    expect(dry.voiceBindings[1].reference).toBe("/api/v1/self/runs/voice-tang/media/tang.wav");
+    expect(dry.sceneInputsPreview.audio).toBe("none");
+    expect(dry.sceneInputsPreview.audioRefCount).toBe(0);
+    expect(mock.sceneCalls).toHaveLength(0);
     expect(dry.sceneInputsPreview.prompt).toContain("says in an off-screen voiceover (lips remain closed)");
     expect(dry.sceneInputsPreview.prompt).toContain("<d>[Chinese] 抢？名额我还不用抢。</d>");
     expect(dry.sceneInputsPreview.prompt).not.toContain("<d>[Chinese] （第一人称内心OS");
@@ -461,7 +465,10 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     });
     const stateMod = await import("../lib/state.mjs");
     const epSaved = (await mock.framework.store.get(stateMod.episodeStoreKey("超分主片剧", "1"))).value;
-    expect(epSaved.segments.s01.files).toEqual(["/api/v1/self/runs/vid-hd-01/media/video-postproc-upscaled.mp4"]);
+    const mixPlan = mock.exportPlans.find(p => p.kind === "segment-audio" && p.phase === "mix");
+    expect(mixPlan.clips).toEqual([{ runId: "vid-hd-01", files: ["/api/v1/self/runs/vid-hd-01/media/video-postproc-upscaled.mp4"] }]);
+    expect(epSaved.segments.s01.files).toHaveLength(1);
+    expect(epSaved.segments.s01.files[0]).toMatch(/^\/api\/v1\/self\/assets\/mock-mixed-/);
   });
 
   test("v3.3.3 编剧规则升级：赌注规则前置、冲突角色闭环、反口号、禁静音水段与 inspect_episode contentAudit", async () => {
@@ -688,6 +695,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       }),
     });
     mock.framework.localExport.writePlan = async (plan) => {
+      if (plan.kind === "segment-audio") return mock.hostWritePlan(plan);
       mock.exportPlans.push(structuredClone(plan));
       if (plan.kind === "video-keyframes") {
         return {
@@ -1007,6 +1015,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       },
     });
     mock.framework.localExport.writePlan = async (plan) => {
+      if (plan.kind === "segment-audio") return mock.hostWritePlan(plan);
       exportCalls.push(structuredClone(plan));
       if (plan.kind === "split-storyboard-panels") {
         return {
@@ -1112,7 +1121,9 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(videoCalls[0].inputValues.first_frame).toHaveLength(1);
     expect(videoCalls[0].inputValues.first_frame[0].assetId).toBe("p1");
     expect(videoCalls[0].inputValues.references.length).toBeGreaterThanOrEqual(2);
-    expect(videoCalls[0].inputValues.audio_references.length).toBeGreaterThanOrEqual(1);
+    expect(videoCalls[0].inputValues.audio_references).toBeUndefined();
+    expect(videoCalls[0].inputValues.audio).toBe("none");
+    expect(mock.sceneCalls.filter(c => c.scene === "voice").at(-1).inputValues.reference_audio).toEqual(["/v/elder.wav"]);
     expect(fpRun.outputs.receipt.mode).toBe("I2VA_Ref2VA");
     expect(fpRun.outputs.receipt.productionRoute).toBe("first_frame_refs");
     expect(stripValidMediaTags(videoCalls[0].inputValues.prompt).normalize("NFKC")).not.toMatch(/<\s*\/?\s*(?:picture|video|audio)/i);
@@ -1137,24 +1148,29 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     });
     expect(videoCalls).toHaveLength(3);
     expect(videoCalls.map((c) => c.inputValues.first_frame[0].assetId)).toEqual(["p1", "p2", "p3"]);
-    expect(videoCalls.every((c) => Array.isArray(c.inputValues.audio_references) && c.inputValues.audio_references.length >= 1)).toBe(true);
+    expect(videoCalls.every(c => c.inputValues.audio_references === undefined && c.inputValues.audio === "none")).toBe(true);
+    expect(mock.sceneCalls.filter(c => c.scene === "voice").slice(-3).map(c => c.inputValues.reference_audio)).toEqual([
+      ["/v/elder.wav"], ["/v/txy.wav"], ["/v/elder.wav"],
+    ]);
     expect(videoCalls.every((c) => !/<\s*\/?\s*(?:picture|video|audio)/i.test(stripValidMediaTags(c.inputValues.prompt).normalize("NFKC")))).toBe(true);
-    expect(videoCalls[0].inputValues.prompt).toContain("using the timbre of <Audio 1>: <d>[Chinese] 装神弄鬼，快滚下来省得丢人！</d>");
-    expect(videoCalls[0].inputValues.prompt).toContain("角色绑定音色（玄冥长老｜威严男声）");
+    expect(videoCalls[0].inputValues.prompt).toContain("<d>[Chinese] 装神弄鬼，快滚下来省得丢人！</d>");
+    expect(videoCalls.every(c => !/<Audio\s+\d+>/.test(c.inputValues.prompt))).toBe(true);
     expect(videoCalls[0].inputValues.prompt).not.toContain("<d>[Chinese] 玄冥长老：");
-    expect(videoCalls[1].inputValues.prompt).toContain("using the timbre of <Audio 1>: <d>[Chinese] 急什么，石头醒了呢。</d>");
+    expect(videoCalls[1].inputValues.prompt).toContain("<d>[Chinese] 急什么，石头醒了呢。</d>");
     expect(videoCalls.map((c) => c.inputValues.time)).toEqual([3, 3, 4]);
-    expect(exportCalls.some((p) => p.kind === "concat-segment-clips" && p.clips.length === 3)).toBe(true);
+    expect(mock.exportPlans.some(p => p.kind === "segment-audio" && p.phase === "mix" && p.clips.length === 3)).toBe(true);
     expect(ppRun.outputs.receipt.subClipCount).toBe(3);
     expect(ppRun.outputs.receipt.hasOpeningSheet).toBe(true);
     expect(ppRun.outputs.openingSheet).toBeTruthy();
 
-    // 3d. assemble_episode 展开 subClips 为 3 条底层子运行片段
+    // 3d. 已混主片保留一次完整对白；历史 subClips 不再次展开或叠声
     exportCalls.length = 0;
     await pkg.run({ action: "assemble_episode", inputs: { series: "双轨路线测试剧", episode_no: "1" } });
     const epPlan = exportCalls.find((p) => p.kind === "episode-video");
     expect(epPlan).toBeTruthy();
-    expect(epPlan.segments).toHaveLength(3);
+    expect(epPlan.segments).toHaveLength(1);
+    expect(epPlan.segments[0].files).toEqual(ppRun.outputs.result);
+    expect(epPlan.segments[0].audioTicket.ticket).toHaveLength(32);
 
     // 3d. per_panel stripSpeakerPrefix 边界回归：时间冒号/引用冒号/无冒号自称不误删，带括号说话人前缀完整剥离
     videoCalls.length = 0;
@@ -1235,8 +1251,9 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       },
     });
     mock.framework.localExport.writePlan = async (plan) => {
+      if (plan.kind === "segment-audio") return mock.hostWritePlan(plan);
       exportCalls.push(structuredClone(plan));
-      if (plan.kind === "concat-segment-clips") {
+      if (plan.kind === "video-keyframes") {
         return {
           file: "/api/v1/assets/stitched-seq/versions/1/media",
           ref: { assetId: "stitched-seq", assetVersion: 1, previewUrl: "/api/v1/assets/stitched-seq/versions/1/media" },
@@ -1418,19 +1435,25 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(call.first_frame).toBeUndefined();
     expect(call.references).toHaveLength(7);
     expect(call.references.slice(4).map((r) => r.assetId)).toEqual(["k1-r2v", "k2-r2v", "k3-r2v"]);
-    expect(call.audio_references).toHaveLength(2);
+    expect(call.audio_references).toBeUndefined();
+    expect(call.audio).toBe("none");
+    expect(mock.sceneCalls.filter(c => c.scene === "voice").map(c => c.inputValues.reference_audio)).toEqual([
+      ["/v/elder.wav"], ["/v/txy.wav"], ["/v/elder.wav"],
+    ]);
     // [Shot 1..3] 一一锚定 <Picture 5..7>
     expect(call.prompt).toContain("Opening seamlessly from the exact framing, composition, and orientation of <Picture 5>");
     expect(call.prompt).toContain("matching the exact framing, layout, and prop geometry of <Picture 6>");
     expect(call.prompt).toContain("matching the exact framing, layout, and prop geometry of <Picture 7>");
-    // 说话人与音色精准绑定，不再出现 画面内角色1 / audio: null
+    // 视觉说话人不匿名，音色单独绑定 voice 子 run，禁止向 H3 泄露 Audio N
     expect(res.outputs.receipt.speakerBindings[0].speaker).toBe("玄冥宗为首长老");
-    expect(res.outputs.receipt.speakerBindings[0].audio).toBe("<Audio 2>");
+    expect(res.outputs.receipt.speakerBindings[0].audio).toBeNull();
     expect(res.outputs.receipt.speakerBindings[1].speaker).toBe("唐欣妍");
-    expect(res.outputs.receipt.speakerBindings[1].audio).toBe("<Audio 1>");
-    expect(call.prompt).toContain("using the timbre of <Audio 2>: <d>[Chinese] 装神弄鬼，快滚下来省得丢人！</d>");
-    expect(call.prompt).toContain("using the timbre of <Audio 1>: <d>[Chinese] 急什么，石头醒了呢。</d>");
-    expect(call.prompt).toContain("using the timbre of <Audio 2>: <d>[Chinese] 这……怎么可能？！</d>");
+    expect(res.outputs.receipt.speakerBindings[1].audio).toBeNull();
+    expect(res.outputs.receipt.voiceBindings.map(b => b.reference)).toEqual(["/v/elder.wav", "/v/txy.wav", "/v/elder.wav"]);
+    expect(call.prompt).toContain("<d>[Chinese] 装神弄鬼，快滚下来省得丢人！</d>");
+    expect(call.prompt).toContain("<d>[Chinese] 急什么，石头醒了呢。</d>");
+    expect(call.prompt).toContain("<d>[Chinese] 这……怎么可能？！</d>");
+    expect(call.prompt).not.toMatch(/<Audio\s+\d+>/);
     // 金光场景剥离雷光爆点词 + 肢体与光点锁
     expect(call.prompt).not.toContain("紫白雷光爆点");
     expect(call.prompt).toContain("never floating disembodied hands");
@@ -1508,6 +1531,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     });
     const originalRun = mock.framework.scenes.run;
     mock.framework.localExport.writePlan = async (plan) => {
+      if (plan.kind === "segment-audio") return mock.hostWritePlan(plan);
       mock.exportPlans.push(structuredClone(plan));
       if (plan.kind === "video-keyframes") {
         return {
@@ -1710,6 +1734,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     let qcHasAudio = true;
     let qcMeanVolumeDb = -20.0;
     mock.framework.localExport.writePlan = async (plan) => {
+      if (plan.kind === "segment-audio") return mock.hostWritePlan(plan);
       mock.exportPlans.push(structuredClone(plan));
       if (plan.kind === "video-keyframes") {
         return {
@@ -2076,6 +2101,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       }),
     });
     mock.framework.localExport.writePlan = async (plan) => {
+      if (plan.kind === "segment-audio") return mock.hostWritePlan(plan);
       if (plan.kind === "video-keyframes") {
         return {
           frames: [{ position: "start", timestampSec: 0, previewUrl: "/f/s.png" }],
@@ -2573,18 +2599,20 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       runId: "v3-3",
     });
     const call3 = videoCalls[0];
-    expect(call3.audio_references).toEqual(["/v/linwan.wav", "/v/zhou.wav", "/v/elder.wav"]);
-    expect(res3.outputs.receipt.audioRefMapping).toHaveLength(3);
-    expect(res3.outputs.receipt.audioRefMapping.map((m) => m.audio)).toEqual(["<Audio 1>", "<Audio 2>", "<Audio 3>"]);
+    expect(call3.audio_references).toBeUndefined();
+    expect(call3.audio).toBe("none");
+    expect(res3.outputs.receipt.voiceRefs).toHaveLength(3);
+    expect(res3.outputs.receipt.voiceBindings.map(b => [b.speaker, b.reference])).toEqual([
+      ["林晚", "/v/linwan.wav"], ["周执事", "/v/zhou.wav"], ["大长老", "/v/elder.wav"],
+    ]);
     expect(res3.outputs.receipt.speakerBindings.map((b) => `${b.speaker}:${b.audio}`)).toEqual([
-      "林晚:<Audio 1>",
-      "周执事:<Audio 2>",
-      "大长老:<Audio 3>",
+      "林晚:null",
+      "周执事:null",
+      "大长老:null",
     ]);
     expect(res3.outputs.receipt.voiceAlignmentWarnings).toBeUndefined();
-    expect(call3.prompt).toContain("using the timbre of <Audio 1>");
-    expect(call3.prompt).toContain("using the timbre of <Audio 2>");
-    expect(call3.prompt).toContain("using the timbre of <Audio 3>");
+    expect(call3.prompt).not.toMatch(/<Audio\s+\d+>/);
+    expect(mock.sceneCalls.filter(c => c.scene === "voice").map(c => c.inputValues.text)).toEqual(["这赌约我接下了。", "别后悔！", "这丫头不简单。"]);
     expect(call3.prompt).toContain("严禁多人同时张口叠声或互换声线");
 
     // 2) 4 角色同场但仅 1/3/4 发声，第 2 名沉默角色不得挤占 3 路音色配额
@@ -2606,11 +2634,9 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       runId: "v3-4",
     });
     const call4 = videoCalls[1];
-    expect(call4.audio_references).toEqual(["/v/linwan.wav", "/v/zhou.wav", "/v/elder.wav"]);
-    expect(res4.outputs.receipt.speakerBindings.map((b) => `${b.speaker}:${b.audio}`)).toEqual([
-      "林晚:<Audio 1>",
-      "周执事:<Audio 2>",
-      "大长老:<Audio 3>",
+    expect(call4.audio_references).toBeUndefined();
+    expect(res4.outputs.receipt.voiceBindings.map(b => [b.speaker, b.reference])).toEqual([
+      ["林晚", "/v/linwan.wav"], ["周执事", "/v/zhou.wav"], ["大长老", "/v/elder.wav"],
     ]);
 
     // 2b) 未显式传 cast 且 brief 未点全角色名时，earlyExplicitSpeakers 仍能保住全部 3 名发声角色及其音色
@@ -2631,11 +2657,9 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       runId: "v3-4b",
     });
     const callNoCast = videoCalls[2];
-    expect(callNoCast.audio_references).toEqual(["/v/linwan.wav", "/v/zhou.wav", "/v/elder.wav"]);
-    expect(resNoCast.outputs.receipt.speakerBindings.map((b) => `${b.speaker}:${b.audio}`)).toEqual([
-      "林晚:<Audio 1>",
-      "周执事:<Audio 2>",
-      "大长老:<Audio 3>",
+    expect(callNoCast.audio_references).toBeUndefined();
+    expect(resNoCast.outputs.receipt.voiceBindings.map(b => [b.speaker, b.reference])).toEqual([
+      ["林晚", "/v/linwan.wav"], ["周执事", "/v/zhou.wav"], ["大长老", "/v/elder.wav"],
     ]);
 
     // 3) 分镜推导保留全部 3 名说话人，不被 slice(0, 2) 截断
@@ -2913,8 +2937,9 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
 
     // 2) per_panel 正式出片：每个子镜头仅携带分配到的显式台词，不带陈旧台词，且落账保存 dialogue_entries 并清空 panels 旧台词
     mock.framework.localExport = {
-      writePlan: async ({ kind }) => {
-        if (kind === "concat-segment-clips") {
+      writePlan: async plan => {
+        if (plan.kind === "segment-audio") return mock.hostWritePlan(plan);
+        if (plan.kind === "video-keyframes") {
           return {
             file: "/tmp/s03-concat.mp4",
             frames: [{ position: "opening", timestampSec: 0, previewUrl: "/tmp/f0.jpg" }],

@@ -259,9 +259,9 @@ export function snapshotTake(segmentRecord, take) {
   if (Array.isArray(take.outputs)) {
     take.outputs = sanitizeSegmentOutputs(take.outputs);
   }
-  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "visualReview", "audioReview", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode", "at"]) {
+  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "visualReview", "audioReview", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode", "audioMode", "audioReceipt", "dialogueFingerprint", "at"]) {
     if (take[field] !== undefined) segmentRecord[field] = take[field];
-    else if (["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "visualReview", "audioReview", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode"].includes(field)) delete segmentRecord[field];
+    else if (["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "visualReview", "audioReview", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode", "audioMode", "audioReceipt", "dialogueFingerprint"].includes(field)) delete segmentRecord[field];
   }
   if ("outputs" in segmentRecord) delete segmentRecord.outputs;
 }
