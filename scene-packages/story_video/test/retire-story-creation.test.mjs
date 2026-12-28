@@ -156,7 +156,7 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     expect(res.outputs.warnings.some((w) => w.includes("叙事质检未通过") && /\d+ 条改进建议/.test(w))).toBe(true);
     const manifest = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     expect(res.outputs.packageVersion).toBe(manifest.zaneScenePackage.version);
-    expect(res.outputs.packageVersion).toBe("3.8.1");
+    expect(res.outputs.packageVersion).toBe("3.8.2");
     expect(fw.sceneCalls).toHaveLength(0);
   });
 
@@ -245,10 +245,10 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     expect(fw.sceneCalls.filter((c) => c.scene === "story_review")).toHaveLength(1);
   });
 
-  test("v3.8.1 manifest keeps retired MCP actions routable for HTTP admission and marks them for MCP omission", () => {
+  test("v3.8.2 manifest keeps retired MCP actions routable for admission and marks them for tools/list omission", () => {
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     const spec = pkgJson.zaneScenePackage;
-    expect(spec.version).toBe("3.8.1");
+    expect(spec.version).toBe("3.8.2");
     for (const text of [spec.summary, spec.description]) {
       expect(text).not.toMatch(/内置编剧|topic_ideation|story_creation|long_text_adaptation|story_logic_review/);
     }
