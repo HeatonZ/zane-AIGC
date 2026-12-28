@@ -174,52 +174,59 @@ class HotUpdateCliTests(unittest.TestCase):
         self.assertEqual(payload["sourceSha"], self.base_sha)
         self.assertTrue(payload["releaseId"].startswith(f"v0.15.0-{self.base_sha[:8]}-"))
 
-    def test_check_classifies_backend_frontend_and_restart_reasons(self) -> None:
-        backend_sha = _commit(self.repo, "backend/domains/feature.py", "v = 2", "backend only")
+    def test_check_classifies_scene_packages_only_and_restart_reasons(self) -> None:
+        # Pure scene-packages change can hot-update without rebuilding frontend.
+        pkg_sha = _commit(self.repo, "scene-packages/drama_studio/index.mjs", "export const v = 2;", "package only")
         code, out, _ = self._run_cli([
             "check", "--config-file", str(self.cfg_path), "--repo-root", str(self.repo),
-            "--from-commit", self.base_sha, "--commit", backend_sha, "--skip-preflight",
+            "--from-commit", self.base_sha, "--commit", pkg_sha, "--skip-preflight",
         ])
         self.assertEqual(code, 0)
         res = json.loads(out)
         self.assertTrue(res["canHotUpdate"])
         self.assertFalse(res["frontendChanged"])
+        self.assertFalse(res["willRebuildFrontend"])
 
-        # Frontend change: allowed when frontendManaged=True, blocked when False.
+        # Version-only package.json bump alongside scene-packages is allowed.
+        ver_sha = _commit(
+            self.repo, "package.json", _PACKAGE_JSON.replace("0.15.0", "0.15.1"), "bump version"
+        )
+        code, out, _ = self._run_cli([
+            "check", "--config-file", str(self.cfg_path), "--repo-root", str(self.repo),
+            "--from-commit", pkg_sha, "--commit", ver_sha, "--skip-preflight",
+        ])
+        self.assertEqual(code, 0)
+        self.assertTrue(json.loads(out)["canHotUpdate"])
+
+        # Backend Python code changes now require idle restart rather than Python hot-update.
+        backend_sha = _commit(self.repo, "backend/domains/feature.py", "v = 2", "backend only")
+        code, out, _ = self._run_cli([
+            "check", "--config-file", str(self.cfg_path), "--repo-root", str(self.repo),
+            "--from-commit", ver_sha, "--commit", backend_sha, "--skip-preflight",
+        ])
+        self.assertEqual(code, 2)
+        res = json.loads(out)
+        self.assertFalse(res["canHotUpdate"])
+        self.assertTrue(res["requiresRestart"])
+        self.assertIn("non-package file changed", json.dumps(res["restartReasons"]))
+
+        # Frontend changes also require restart (even when frontendManaged=True).
         ui_sha = _commit(self.repo, "src/App.tsx", "export const v = 2;", "ui change")
         code, out, _ = self._run_cli(
             ["check", "--config-file", str(self.cfg_path), "--repo-root", str(self.repo),
              "--commit", ui_sha, "--skip-preflight"],
             client=_FakeControlClient(current_sha=backend_sha, frontend_managed=True),
         )
-        self.assertEqual(code, 0)
-        res = json.loads(out)
-        self.assertTrue(res["canHotUpdate"])
-        self.assertTrue(res["willRebuildFrontend"])
-
-        code, out, _ = self._run_cli(
-            ["check", "--config-file", str(self.cfg_path), "--repo-root", str(self.repo),
-             "--commit", ui_sha, "--skip-preflight"],
-            client=_FakeControlClient(current_sha=backend_sha, frontend_managed=False),
-        )
         self.assertEqual(code, 2)
-        self.assertTrue(json.loads(out)["requiresRestart"])
-
-        # Version-only package.json bump is allowed; protected file change requires restart.
-        ver_sha = _commit(
-            self.repo, "package.json", _PACKAGE_JSON.replace("0.15.0", "0.15.1"), "bump version"
-        )
-        code, out, _ = self._run_cli([
-            "check", "--config-file", str(self.cfg_path), "--repo-root", str(self.repo),
-            "--from-commit", ui_sha, "--commit", ver_sha, "--skip-preflight",
-        ])
-        self.assertEqual(code, 0)
-        self.assertTrue(json.loads(out)["canHotUpdate"])
+        res = json.loads(out)
+        self.assertFalse(res["canHotUpdate"])
+        self.assertTrue(res["frontendChanged"])
+        self.assertFalse(res["willRebuildFrontend"])
 
         prot_sha = _commit(self.repo, "backend/core/errors.py", "changed", "protected change")
         code, out, _ = self._run_cli([
             "check", "--config-file", str(self.cfg_path), "--repo-root", str(self.repo),
-            "--from-commit", ver_sha, "--commit", prot_sha, "--skip-preflight",
+            "--from-commit", ui_sha, "--commit", prot_sha, "--skip-preflight",
         ])
         self.assertEqual(code, 2)
         self.assertIn("protected runtime file changed", json.dumps(json.loads(out)["restartReasons"]))
@@ -247,7 +254,7 @@ class HotUpdateCliTests(unittest.TestCase):
         self.assertFalse(any(m == "POST" for m, _, _ in client2.calls))
 
     def test_deploy_dry_run_cleans_snapshot_and_full_deploy_runs_drain_and_gc(self) -> None:
-        feat_sha = _commit(self.repo, "backend/domains/feature.py", "v = 2", "feature")
+        feat_sha = _commit(self.repo, "scene-packages/drama_studio/index.mjs", "export const v = 2;", "package feature")
         client = _FakeControlClient(current_sha=self.base_sha, release_switch=True, update_root=self.updates)
 
         # Dry run validates and removes temporary snapshot.
@@ -282,7 +289,7 @@ class HotUpdateCliTests(unittest.TestCase):
         self.assertTrue(update_posts[1]["drain"])
 
     def test_deploy_validate_failure_cleans_created_snapshot(self) -> None:
-        feat_sha = _commit(self.repo, "backend/domains/feature.py", "v = 2", "feature")
+        feat_sha = _commit(self.repo, "scene-packages/drama_studio/index.mjs", "export const v = 2;", "package feature")
         client = _FakeControlClient(current_sha=self.base_sha, fail_validate=True)
         code, _out, err = self._run_cli(
             ["deploy", "--config-file", str(self.cfg_path), "--repo-root", str(self.repo),

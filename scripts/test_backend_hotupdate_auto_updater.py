@@ -301,7 +301,7 @@ class AutoUpdaterTests(unittest.IsolatedAsyncioTestCase):
             fresh = updates / "fresh-manual"
             _write(fresh / "manifest.json", "{}")
 
-            feat_sha = _commit_on_target(repo, base_sha, "backend/domains/feature.py", "v = 2", "feat")
+            feat_sha = _commit_on_target(repo, base_sha, "scene-packages/drama_studio/index.mjs", "export const v = 2;", "pkg feat")
             updater = AutoUpdater(
                 host,
                 AutoUpdaterConfig(enabled=True, auto_gc=True),
@@ -327,7 +327,7 @@ class AutoUpdaterTests(unittest.IsolatedAsyncioTestCase):
             updates.mkdir()
             base_sha = _init_repo(repo)
             host = await self._make_host(root, repo, updates, base_sha)
-            bad_sha = _commit_on_target(repo, base_sha, "backend/domains/feature.py", "v = 2", "feat")
+            bad_sha = _commit_on_target(repo, base_sha, "scene-packages/drama_studio/index.mjs", "export const v = 2;", "pkg feat")
 
             calls = 0
             orig_hot_update = host.hot_update
