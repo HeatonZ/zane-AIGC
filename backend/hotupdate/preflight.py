@@ -27,7 +27,15 @@ _HOST_FILES = frozenset(
     }
 )
 _HOST_PREFIX = "backend/hotupdate/"
+_HOTUPDATE_ALLOWED_PREFIXES = ("scene-packages/", "docs/", ".github/")
+_HOTUPDATE_ALLOWED_EXACT = frozenset({"AGENTS.md", "README.md"})
 _SAFE_RELEASE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _is_hotupdate_allowed_path(path: str) -> bool:
+    return path in _HOTUPDATE_ALLOWED_EXACT or any(
+        path.startswith(prefix) for prefix in _HOTUPDATE_ALLOWED_PREFIXES
+    )
 
 
 def _git_bytes(repo_root: Path, *args: str) -> bytes | None:
@@ -159,7 +167,6 @@ def analyze_hotupdate_eligibility(
     warnings: list[str] = []
     frontend_changed = False
     host_changed = False
-
     for path in changed_files:
         if path in protected:
             restart_reasons.append(f"protected runtime file changed: {path}")
@@ -170,10 +177,11 @@ def analyze_hotupdate_eligibility(
         elif path == "package.json":
             if not _package_only_version_changed(repo_root, current_sha, target_sha):
                 restart_reasons.append("package.json changed outside top-level version")
-            else:
-                frontend_changed = True
         elif is_frontend_path(path):
             frontend_changed = True
+            restart_reasons.append(f"frontend file changed (restart required): {path}")
+        elif not _is_hotupdate_allowed_path(path):
+            restart_reasons.append(f"non-package file changed (restart required): {path}")
 
         if path in _HOST_FILES or path.startswith(_HOST_PREFIX):
             host_changed = True
@@ -183,12 +191,10 @@ def analyze_hotupdate_eligibility(
             "frontend files changed, but host is running without managed frontend hot-update; "
             "UI changes require a host restart to take effect"
         )
-        restart_reasons.append("frontend changed while host does not manage frontend hot-update")
     if host_changed:
         warnings.append(
             "hot-update host/launcher code changed; running host keeps its boot-time host policy until restart"
         )
-
     can_hot_update = len(restart_reasons) == 0
     return {
         "canHotUpdate": can_hot_update,
