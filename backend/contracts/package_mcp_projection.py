@@ -64,7 +64,17 @@ def _sanitize_tool_name(raw: str, fallback: str) -> str:
     return cleaned
 
 
-def _project_package_actions(pkg: CodePackageSummary) -> list[_ProjectedAction]:
+def _project_package_actions(
+    pkg: CodePackageSummary, *, include_retired: bool = False
+) -> list[_ProjectedAction]:
+    """Project manifest actions into MCP tools.
+
+    ``tools/list`` uses the default view and omits entries marked
+    ``retired: true``.  Dispatch builds a second view with
+    ``include_retired=True`` so an old client that still calls the tool by
+    name reaches the package handler and receives its explicit retired error
+    instead of a generic tool-unavailable verdict.
+    """
     mcp_cfg = pkg.mcp if isinstance(pkg.mcp, dict) else {}
     fields_by_key = {
         str(item["key"]): item
@@ -111,7 +121,7 @@ def _project_package_actions(pkg: CodePackageSummary) -> list[_ProjectedAction]:
         for entry in explicit_actions:
             if not isinstance(entry, dict):
                 continue
-            if entry.get("retired") is True:
+            if entry.get("retired") is True and not include_retired:
                 continue
             action_val = str(entry.get("action") or "").strip() or None
             raw_name = str(entry.get("toolName") or action_val or f"run_{pkg.packageId}")

@@ -1,5 +1,5 @@
 /**
- * 故事视频（story_video v3.8.0）入口与动作路由器。
+ * 故事视频（story_video v3.8.2）入口与动作路由器。
  *
  * 兼具两种模式：
  * 1. 一键直出模式（默认 action="create_story_video"）：100% 兼容 v2.x，粘贴故事即可直出 MP4。

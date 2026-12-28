@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "3.8.1",
+    "version": "3.8.2",
     "summary": "第三人称说书人连环画静帧工坊：剧情由调用方传入（create_story 的 story 参数），工坊只负责系列/资产、出图、配音与合片；三个内置创作动作 ideate_topics / write_story / adapt_source 已停用；提供分赛道叙事质检提示、显式语义逻辑复审（review_story）、系列继承、定妆资产库、逐镜抽卡选图、封面制作与 4× 防抖合片。",
     "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 剧情由调用方传入：create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED），工坊只负责系列/资产、出图、配音与合片。ideate_topics / write_story / adapt_source 三个内置创作动作已停用，调用会返回 STORY_CREATION_RETIRED，故事工坊不再代写或改编剧情。\n2. 一键直出（create_story_video）：保留原有 strict 叙事门禁；粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n3. 系列与故事分片账本（create_series / create_story / update_story）：系列级赛道、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承；create_story / update_story 的叙事质检结果写入 narrativeAudit，未通过只进 warnings，不再硬拦截落库。\n4. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n5. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用。\n6. 默认参数与提示：默认说书人音色为中文声音描述预设；默认单集、目标成片约 2 分钟（360–460 字）/ 最高 3 分钟（≤576 字 / 180 秒）；默认 image_mp=1（走 auto 智能路由，2/4 走本地高清生图）；auto_story_review 已停用，语义审稿请显式调用 review_story；create_story / update_story 仍会计算叙事质检并附改进建议，但只预警不阻断。\n\n【验收提示】\n- 光影随剧情走：白天/日常/喜庆/温情戏用明亮通透的自然日光或暖光，仅在悬疑/怪谈/夜戏情节中使用暗调或冷光。\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
     "adminRuns": {

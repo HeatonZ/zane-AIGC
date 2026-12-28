@@ -633,7 +633,8 @@ def create_package_mcp_router(
             return _jsonrpc_ok(rpc_id, {}, rid)
 
         actions = _project_package_actions(pkg)
-        actions_by_name = {a.tool_name: a for a in actions}
+        dispatch_actions = _project_package_actions(pkg, include_retired=True)
+        actions_by_name = {a.tool_name: a for a in dispatch_actions}
         resources = _project_package_resources(pkg)
         resources_by_uri = {r.uri: r for r in resources}
         if method == "tools/list":

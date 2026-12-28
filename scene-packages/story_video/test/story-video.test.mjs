@@ -1532,7 +1532,7 @@ describe("story_video v3.6.0 — logic review gate, constraints forwarding & rev
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.8.1");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.8.2");
     expect(pkgJson.zaneScenePackage.description).toContain("剧情由调用方传入");
     expect(pkgJson.zaneScenePackage.description).toContain("三个内置创作动作已停用");
     expect(pkgJson.zaneScenePackage.description).not.toContain("内置编剧起稿与自动改稿");
