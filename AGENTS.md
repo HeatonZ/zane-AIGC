@@ -20,7 +20,7 @@
    脚本会拉取 `origin/main` 并建 `node_modules` junction；禁止手工 `git worktree add` 绕过（会被 `worktree:check` 拦截）。
 2. **实现与自测**：直接编码并补针对性测试（不强制先写 `docs/superpowers/plans/` 计划文档，也不必为小改动先开空 Draft PR；跨模块大改动需要对齐时再开 Draft PR）。
 3. **合并前升版**：每个 PR 仅升级 `package.json` 的顶层 `version`（热更新用于标识版本；不要改或提交 `package-lock.json` / `bun.lock`）。
-4. **提 PR 与合并**：PR 描述简明写清「改动内容、验证命令与结果、风险/未验证项」。检查通过且无阻塞后直接合并（常规用 squash merge），确认合入 `main` 后删除源分支并清理 worktree（清理前确认工作树干净、无未合入提交）。
+4. **提 PR 与直接合并**：PR 描述简明写清「改动内容、验证命令与结果、风险/未验证项」。**不设独立 AI Review，也不做变异测试**；本地 lint 与对应测试通过后直接 squash-merge 到 `main`，确认合入后删除源分支并清理 worktree（清理前确认工作树干净、无未合入提交）。
 
 ## 3. 分级验证与常用命令
 
@@ -28,7 +28,7 @@
 
 - **纯文档 / 注释 / 文案**（不改代码行为）：`bun run docs:structure:check`（改前端文案加 `bun run lint`）。
 - **常规代码改动**（单模块 / 修 bug / 局部功能）：写针对性测试（正常 + 关键边界/反例），跑定向测试 + `bun run check:fast`。
-- **高风险 / 跨层改动**（迁移、权限/计费、热更新/回执、多入口校验、浏览器链路）：合并前跑全量 `bun run ci:local`；多入口/鉴权/校验改动须逐入口测边界并确认核心断言能抓错（排雷参考 [docs/guides/rework-prevention.md](docs/guides/rework-prevention.md)，按需查阅）。
+- **高风险 / 跨层改动**（迁移、权限/计费、热更新/回执、多入口校验、浏览器链路）：合并前跑全量 `bun run ci:local`，多入口/鉴权/校验改动补齐各入口边界单测（不派独立 AI Review，不做变异测试）。
 
 常用命令：
 
