@@ -10,6 +10,8 @@
 
 > 2026-12-28 最终纯基线适配：在上条 `18702588afd73f05152ac12389a0625e079ff511` 全量证据保留的前提下，只将提交基线 rebase 到 `8a621584e10d145aca3973509cd3015e87037f81`（main `0.15.55`），根版本升至 `0.15.56`，未改 R1–R3 业务代码；新 head 的完整门禁结果以 PR Tested SHA 记录为准。
 
+> 2026-12-28 合并前最后一次基线适配（用户授权）：保留 `4d2587727ad548f2465b4c2e109e699eb884e5b7` 的全量与 delta 证据，rebase 到指定 `838c454902e22854ab75123fa155ffc88098a819`（main `0.15.56`），根版本仅升至 `0.15.57`。唯一人工冲突为 drama extension 导入，同时保留上游 `InputCompatibilityPolicy` 与本 PR `export_segment_audio`；R1–R3 不改。合并后 schema 重新生成/校验；新 head 全量绿且 main 未推进才按授权 Ready 与 head-guard squash merge，否则停止，不继续追 main。仍不授权部署、重启或生产场景迁移。
+
 ## 红 → 绿证据
 
 日志保存在本 worktree git-ignored `.superpowers/sdd/2026-12-27-h3-external-audiocpp/`，包含真实命令退出码；本页只记录可公开的结果，不提交本机日志、私有路径或凭据。
