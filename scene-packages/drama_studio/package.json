@@ -225,6 +225,12 @@
         "maximum": 6
       },
       {
+        "key": "voice_tracks",
+        "type": "json",
+        "label": "按角色整轨 TTS 清单（可选；格式 [{speaker,text?,mode?,reference_audio?,voice_description?}]，不传则从本集分段台词自动汇总）",
+        "required": false
+      },
+      {
         "key": "ratio",
         "type": "select",
         "label": "画幅",
@@ -878,7 +884,7 @@
       {
         "key": "force",
         "type": "boolean",
-        "label": "强制重置（reset_stale_segments 可选；忽略卡死时间阈值立即重置）",
+        "label": "强制重跑（reset_stale_segments 忽略卡死时间阈值；render_voice_tracks 忽略已缓存整轨）",
         "required": false,
         "defaultValue": false
       },
@@ -1121,6 +1127,17 @@
               ],
               "showInputFields": true,
               "requiresCompletedSegment": true
+            },
+            {
+              "action": "render_voice_tracks",
+              "label": "4. 批量 TTS 整轨",
+              "description": "按角色汇总本集台词，一次生成每角色整轨 TTS；逐角色返回 runId/audio/assetRef，可对单个角色重试",
+              "scope": "episode",
+              "inputFields": [
+                "voice_tracks",
+                "force"
+              ],
+              "showInputFields": true
             },
             {
               "action": "delete_episode",
@@ -1522,6 +1539,22 @@
             "episode_no"
           ],
           "billable": false
+        },
+        {
+          "action": "render_voice_tracks",
+          "toolName": "render_voice_tracks",
+          "description": "按角色汇总本集台词，一次生成每角色整轨 TTS；逐角色返回 runId/audio/assetRef，可对单个角色重试",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "voice_tracks",
+            "force"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": true
         },
         {
           "action": "review_segment",
