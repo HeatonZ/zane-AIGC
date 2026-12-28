@@ -176,8 +176,13 @@ def _validated_creation_authorization(
         authorization = CreationAuthorization.from_snapshot(snapshot[SNAPSHOT_KEY])
     except CreationAuthorizationError as exc:
         raise ApiError(400, "INVALID_REQUEST", "创建授权描述符无效") from exc
+    audit = snapshot.get("operatorAction")
+    inputs = snapshot.get("inputs")
     if (authorization.package_id != package_id or authorization.owner_id != owner_user_id
-            or authorization.free is not True or billable or max_reserved_credits != 0):
+            or authorization.free is not True or billable or max_reserved_credits != 0
+            or not isinstance(audit, dict) or audit.get("targetOwnerId") != authorization.owner_id
+            or audit.get("action") != authorization.action
+            or not isinstance(inputs, dict) or inputs.get("action") != authorization.action):
         raise ApiError(400, "INVALID_REQUEST", "创建授权描述符无效")
 
 
@@ -191,6 +196,7 @@ def _check_creation_run(run: StoredPackageRun | None, package_id: str, owner_id:
             or run.max_reserved_credits != 0 or run.settled_credits != 0
             or not isinstance(audit, dict) or audit != run.snapshot.get("operatorAction")
             or audit.get("targetOwnerId") != owner_id
+            or completion.get(SNAPSHOT_KEY) != run.snapshot.get(SNAPSHOT_KEY)
             or completion.get("creationCommitted") != {"targetKey": target_key, "runId": run_id}):
         raise _creation_conflict()
     try:

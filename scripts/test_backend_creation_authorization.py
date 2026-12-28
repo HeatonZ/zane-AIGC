@@ -52,11 +52,12 @@ async def _setup_run(
     run_id: str,
     audit: dict[str, str],
     descriptor: dict[str, object] | None,
+    input_action: str | None = None,
 ) -> None:
     snapshot: dict[str, object] = {
         "operatorAction": audit,
         "title": "fixture",
-        "inputs": {"action": audit["action"]},
+        "inputs": {"action": input_action or audit["action"]},
         "logs": [],
     }
     if descriptor is not None:
@@ -83,16 +84,21 @@ async def _commit(
     guard_key: str | None = None,
     guard_revision: int | None = None,
     provenance_field: str = "createdByOperatorRun",
+    completion_descriptor: dict[str, object] | None = None,
 ):
+    run = await repo.get_package_run(run_id)
+    completion = {
+        "operatorAction": _audit(owner, action),
+        "creationCommitted": {"targetKey": target_key, "runId": run_id},
+        "creationAuthorization": (completion_descriptor if completion_descriptor is not None
+                                   else run.snapshot.get("creationAuthorization")),
+        "result": {"ok": True},
+    }
     return await repo.create_private_ledger(
         PACKAGE,
         owner_id=owner,
         run_id=run_id,
-        completion={
-            "operatorAction": _audit(owner, action),
-            "creationCommitted": {"targetKey": target_key, "runId": run_id},
-            "result": {"ok": True},
-        },
+        completion=completion,
         target_key=target_key,
         target_value={provenance_field: run_id, "value": 1},
         index_key=index_key,
@@ -118,6 +124,17 @@ class CreationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
         saved_target = await self.repo.kv_get(PACKAGE, target)
         self.assertEqual(saved_target.value["createdByOperatorRun"], run_id)
         self.assertEqual((await self.repo.kv_get(PACKAGE, index)).revision, 1)
+
+    async def test_descriptor_is_bound_to_audit_and_accepted_inputs(self) -> None:
+        owner, run_id = OWNER, "run-binding"
+        audit = _audit(owner, "create_series")
+        descriptor = _descriptor(action="create_episode")
+        with self.assertRaises(ApiError):
+            await _setup_run(self.repo, run_id=run_id, audit=audit, descriptor=descriptor)
+        with self.assertRaises(ApiError):
+            await _setup_run(self.repo, run_id=run_id, audit=audit,
+                             descriptor=_descriptor(), input_action="delete_series")
+        self.assertIsNone(await self.repo.get_package_run(run_id))
 
     async def test_custom_business_descriptor_is_supported(self) -> None:
         owner, run_id = "card:board-owner", "run-board"
@@ -175,7 +192,6 @@ class CreationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
         audit = _audit(OWNER, "create_series")
         target, index = f"{OWNER}/series_a", f"{OWNER}/episode-state"
         for name, descriptor in {
-            "wrong-action": _descriptor(action="create_episode", target_key=target, index_key=index),
             "wrong-target": _descriptor(target_key=f"{OWNER}/series_other", index_key=index),
             "wrong-index": _descriptor(target_key=target, index_key=f"{OWNER}/other-state"),
             "wrong-provenance": _descriptor(target_key=target, index_key=index, provenance_field="createdBy"),
@@ -189,6 +205,21 @@ class CreationAuthorizationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ctx.exception.status_code, 409)
                 self.assertIsNone(await self.repo.kv_get(PACKAGE, target))
                 self.assertEqual((await self.repo.get_package_run(run_id)).status, "running")
+
+    async def test_forged_completion_descriptor_is_rejected(self) -> None:
+        run_id, target, index = "run-completion-forged", f"{OWNER}/series_a", f"{OWNER}/episode-state"
+        audit = _audit(OWNER, "create_series")
+        descriptor = _descriptor(target_key=target, index_key=index)
+        await _setup_run(self.repo, run_id=run_id, audit=audit, descriptor=descriptor)
+        with self.assertRaises(ApiError) as ctx:
+            await _commit(
+                self.repo, run_id=run_id, owner=OWNER, action="create_series",
+                target_key=target, index_key=index,
+                completion_descriptor={**descriptor, "provenanceField": "forged"},
+            )
+        self.assertEqual(ctx.exception.status_code, 409)
+        self.assertIsNone(await self.repo.kv_get(PACKAGE, target))
+        self.assertEqual((await self.repo.get_package_run(run_id)).status, "running")
 
     async def test_cross_owner_run_is_rejected(self) -> None:
         run_id, target, index = "run-cross", f"{OWNER}/series_a", f"{OWNER}/episode-state"

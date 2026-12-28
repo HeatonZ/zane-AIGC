@@ -538,7 +538,8 @@ class ServiceContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
                         pkg_id,
                         StartPackageRunRequest(packageRunId=f"c-{pkg_id}", action="create_series", inputs={}, asyncMode=False),
                         principal=principal, enforce_package_acl=False,
-                        operator_audit={"action": "create_series", "episodeRef": "ref1", "actorUserId": "owner1"}, episode_fence=fence,
+                        operator_audit={"action": "create_series", "episodeRef": "ref1", "actorUserId": "owner1",
+                                        "targetOwnerId": "owner1"}, episode_fence=fence,
                     )
                 self.assertEqual(res.status, "completed")
             else:
@@ -547,7 +548,8 @@ class ServiceContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
                         pkg_id,
                         StartPackageRunRequest(packageRunId=f"c-{pkg_id}", action="create_series", inputs={}, asyncMode=False),
                         principal=principal, enforce_package_acl=False,
-                        operator_audit={"action": "create_series", "episodeRef": "ref1", "actorUserId": "owner1"}, episode_fence=fence,
+                        operator_audit={"action": "create_series", "episodeRef": "ref1", "actorUserId": "owner1",
+                                        "targetOwnerId": "owner1"}, episode_fence=fence,
                     )
                 self.assertEqual(ctx.exception.code, "EPISODE_SCOPE_REQUIRED")
 
@@ -596,7 +598,8 @@ class ServiceContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
             "board_pkg",
             StartPackageRunRequest(packageRunId="board-run", action="create_board", inputs={}, asyncMode=False),
             principal=principal, enforce_package_acl=False,
-            operator_audit={"action": "create_board", "episodeRef": "ref1", "actorUserId": "owner2"},
+            operator_audit={"action": "create_board", "episodeRef": "ref1", "actorUserId": "owner2",
+                            "targetOwnerId": "owner2"},
             episode_fence=SecondBusinessFence(),
         )
         self.assertEqual(res.status, "completed")
