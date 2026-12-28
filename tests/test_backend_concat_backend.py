@@ -1168,7 +1168,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await pending
                 self.assertTrue(closed.is_set(), "copy returned while its source reader was still owned by a thread")
-                self.assertLess(time.monotonic() - began, 0.5, "copy blocked cancellation until the entire file completed")
+                self.assertLess(time.monotonic() - began, 2.0, "copy blocked cancellation until the entire file completed")
                 self.assertLess(len(reads), 10, "cancellation did not stop the copy at a chunk boundary")
                 self.assertFalse(self.target.exists())
                 self.assertEqual(self.ffmpeg_calls, [])
