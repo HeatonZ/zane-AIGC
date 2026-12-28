@@ -378,7 +378,30 @@ def main(argv: list[str] | None = None) -> int:
 
         configure_logging(settings)
 
-        db = Database(dsn) if dsn else None
+        db = (
+            Database(
+                dsn,
+                min_size=settings.pool_min_size,
+                max_size=settings.pool_max_size,
+                lock_timeout_ms=settings.lock_timeout_ms,
+                statement_timeout_ms=settings.statement_timeout_ms,
+                transaction_timeout_ms=settings.transaction_timeout_ms,
+            )
+            if dsn
+            else None
+        )
+        engine_db = (
+            Database(
+                dsn,
+                min_size=settings.engine_pool_min_size,
+                max_size=settings.engine_pool_max_size,
+                lock_timeout_ms=settings.lock_timeout_ms,
+                statement_timeout_ms=settings.statement_timeout_ms,
+                transaction_timeout_ms=settings.transaction_timeout_ms,
+            )
+            if dsn
+            else None
+        )
 
         async def _apply_database_migrations() -> None:
             if db is not None and args.auto_migrate:
@@ -433,10 +456,13 @@ def main(argv: list[str] | None = None) -> int:
                         )
 
                         # Keep the writer session until after host shutdown; never hand
-                        # authority to a competing process during a local pause.
                         resources.push_async_callback(db.close)
+                        if engine_db is not None:
+                            resources.push_async_callback(engine_db.close)
                         try:
                             await db.open()
+                            if engine_db is not None:
+                                await engine_db.open()
                             writer = await resources.enter_async_context(hold_production_writer(db))
                         except Exception as exc:
                             raise LauncherUnavailable("production writer ownership could not be verified") from exc
@@ -453,7 +479,7 @@ def main(argv: list[str] | None = None) -> int:
                                 "production admission state could not be verified; retain the enrolled launch mode"
                             ) from exc
                     run_store = (
-                        PostgresRunStore(db, admission_gate=admission_gate)
+                        PostgresRunStore(engine_db or db, admission_gate=admission_gate)
                         if db is not None else MemoryRunStore(credit_repo=MemoryCreditRepo())
                     )
                     scheduler = ResourceScheduler()

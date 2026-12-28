@@ -33,6 +33,13 @@ class Database:
         self._transaction_timeout_ms = int(transaction_timeout_ms)
         self._async_connect_factory = async_connect_factory
         self._pool: Any = None
+    @property
+    def min_size(self) -> int:
+        return self._min_size
+
+    @property
+    def max_size(self) -> int:
+        return self._max_size
 
     @property
     def is_configured(self) -> bool:
@@ -50,12 +57,17 @@ class Database:
 
         if psycopg.__version__ != "3.3.10":
             raise RuntimeError(f"Expected pinned psycopg 3.3.10, got {psycopg.__version__}")
+        options = (
+            f"-c lock_timeout={self._lock_timeout_ms}ms "
+            f"-c statement_timeout={self._statement_timeout_ms}ms "
+            f"-c transaction_timeout={self._transaction_timeout_ms}ms"
+        )
         pool = AsyncConnectionPool(
             conninfo=self._dsn,
             min_size=self._min_size,
             max_size=self._max_size,
             open=False,
-            kwargs={"autocommit": False, "connect_timeout": 5},
+            kwargs={"autocommit": False, "connect_timeout": 5, "options": options},
         )
         await pool.open(wait=True)
         self._pool = pool
@@ -78,25 +90,28 @@ class Database:
             raise RuntimeError("Database pool is not open")
         async with self._pool.connection() as conn:
             yield conn
-
     @asynccontextmanager
     async def read_only_tx(self) -> AsyncIterator[Any]:
         """Acquire a connection, start a READ ONLY transaction, and yield an async cursor."""
+        apply_local_timeouts = self._pool is None
         async with self._connection() as conn:
             async with conn.transaction():
                 async with conn.cursor() as cur:
                     await cur.execute("SET TRANSACTION READ ONLY")
-                    await cur.execute(f"SET LOCAL statement_timeout = '{self._statement_timeout_ms}ms'")
+                    if apply_local_timeouts:
+                        await cur.execute(f"SET LOCAL statement_timeout = '{self._statement_timeout_ms}ms'")
                     yield cur
 
     @asynccontextmanager
     async def write_tx(self) -> AsyncIterator[Any]:
         """Acquire a connection, start READ COMMITTED with bounded lock/statement/tx timeouts."""
+        apply_local_timeouts = self._pool is None
         async with self._connection() as conn:
             async with conn.transaction():
                 async with conn.cursor() as cur:
-                    await cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-                    await cur.execute(f"SET LOCAL lock_timeout = '{self._lock_timeout_ms}ms'")
-                    await cur.execute(f"SET LOCAL statement_timeout = '{self._statement_timeout_ms}ms'")
-                    await cur.execute(f"SET LOCAL transaction_timeout = '{self._transaction_timeout_ms}ms'")
+                    if apply_local_timeouts:
+                        await cur.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                        await cur.execute(f"SET LOCAL lock_timeout = '{self._lock_timeout_ms}ms'")
+                        await cur.execute(f"SET LOCAL statement_timeout = '{self._statement_timeout_ms}ms'")
+                        await cur.execute(f"SET LOCAL transaction_timeout = '{self._transaction_timeout_ms}ms'")
                     yield cur

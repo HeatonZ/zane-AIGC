@@ -35,7 +35,9 @@ class BackendSettings(BaseModel):
     bun_executable: str | None = None
     is_production: bool = False
     pool_min_size: int = Field(default=1, ge=1, le=32)
-    pool_max_size: int = Field(default=10, ge=1, le=64)
+    pool_max_size: int = Field(default=12, ge=1, le=64)
+    engine_pool_min_size: int = Field(default=1, ge=1, le=32)
+    engine_pool_max_size: int = Field(default=6, ge=1, le=64)
     lock_timeout_ms: int = Field(default=2000, ge=100, le=60000)
     statement_timeout_ms: int = Field(default=5000, ge=100, le=120000)
     transaction_timeout_ms: int = Field(default=10000, ge=500, le=300000)
@@ -46,6 +48,8 @@ class BackendSettings(BaseModel):
             raise ValueError("release_id must match ^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$")
         if self.pool_max_size < self.pool_min_size:
             raise ValueError("pool_max_size must be >= pool_min_size")
+        if self.engine_pool_max_size < self.engine_pool_min_size:
+            raise ValueError("engine_pool_max_size must be >= engine_pool_min_size")
         src_resolved = self.source_root.resolve()
         data_resolved = self.data_dir.resolve()
         if data_resolved == src_resolved or data_resolved.is_relative_to(src_resolved):

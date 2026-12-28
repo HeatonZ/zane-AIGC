@@ -854,8 +854,20 @@ class RunService:
             events=[RunEventItem(sequence=e.sequence, eventType=e.event_type, payload=e.payload, createdAt=e.created_at) for e in evts],
         )
 
+    def subscribe_run(self, run_id: UUID | str) -> Any | None:
+        subscribe = getattr(self._store, "subscribe_run", None)
+        if not callable(subscribe):
+            return None
+        uid = run_id if isinstance(run_id, UUID) else UUID(str(run_id))
+        return subscribe(uid)
+
     async def stream_run_sse(
-        self, run_id_raw: str, *, owner_scope: str | None = None, poll_interval_seconds: float = 0.05
+        self,
+        run_id_raw: str,
+        *,
+        owner_scope: str | None = None,
+        poll_interval_seconds: float = 0.05,
+        fallback_poll_seconds: float = 5.0,
     ) -> AsyncIterator[bytes]:
         initial = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
         prev_wire = _to_wire_shape(initial)
@@ -866,6 +878,31 @@ class RunService:
             return
 
         last_rev = initial.revision
+        sub = self.subscribe_run(initial.run_id)
+        if sub is not None:
+            async with sub as run_event:
+                while True:
+                    run_event.clear()
+                    cur = await self._store.get_run(initial.run_id)
+                    if cur is None:
+                        yield f"event: done\ndata: {json.dumps({'status': 'missing'})}\n\n".encode("utf-8")
+                        return
+                    if cur.revision != last_rev:
+                        next_wire = _to_wire_shape(cur)
+                        ops = diff_run_wire(prev_wire, next_wire)
+                        if ops:
+                            yield f"event: delta\ndata: {json.dumps({'revision': cur.revision, 'ops': ops}, ensure_ascii=False)}\n\n".encode("utf-8")
+                        prev_wire = next_wire
+                        last_rev = cur.revision
+                    if cur.status not in ACTIVE_RUN_STATUSES or cur.status == "waiting":
+                        yield f"event: done\ndata: {json.dumps({'status': cur.status, 'revision': cur.revision})}\n\n".encode("utf-8")
+                        return
+                    try:
+                        await asyncio.wait_for(run_event.wait(), timeout=fallback_poll_seconds)
+                    except asyncio.TimeoutError:
+                        pass
+            return
+
         while True:
             await asyncio.sleep(poll_interval_seconds)
             cur = await self._store.get_run(initial.run_id)
@@ -884,10 +921,14 @@ class RunService:
                 return
 
     async def stream_run_delta_v1_sse(
-        self, run_id_raw: str, *, owner_scope: str | None = None, poll_interval_seconds: float = 0.25
+        self,
+        run_id_raw: str,
+        *,
+        owner_scope: str | None = None,
+        poll_interval_seconds: float = 0.25,
+        fallback_poll_seconds: float = 5.0,
     ) -> AsyncIterator[bytes]:
         initial = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
-        seq = max(1, initial.revision)
 
         def _frame(row: StoredRun) -> bytes:
             payload = {
@@ -901,6 +942,25 @@ class RunService:
         if initial.status not in ACTIVE_RUN_STATUSES:
             return
         last_rev = initial.revision
+        sub = self.subscribe_run(initial.run_id)
+        if sub is not None:
+            async with sub as run_event:
+                while True:
+                    run_event.clear()
+                    cur = await self._store.get_run(initial.run_id)
+                    if cur is None:
+                        return
+                    if cur.revision != last_rev:
+                        last_rev = cur.revision
+                        yield _frame(cur)
+                    if cur.status not in ACTIVE_RUN_STATUSES:
+                        return
+                    try:
+                        await asyncio.wait_for(run_event.wait(), timeout=fallback_poll_seconds)
+                    except asyncio.TimeoutError:
+                        pass
+            return
+
         while True:
             await asyncio.sleep(poll_interval_seconds)
             cur = await self._store.get_run(initial.run_id)
