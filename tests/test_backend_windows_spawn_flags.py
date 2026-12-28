@@ -28,7 +28,7 @@ AUDITED_FILES: dict[str, int] = {
     "scripts/hot_update.py": 3,
     "scripts/tela_lease_lifecycle.py": 3,
     "scripts/video_postproc_runner.py": 1,
-    "backend/engine/providers/core.py": 1,
+    "backend/engine/providers/direct_llm.py": 2,
 }
 
 _SPAWN_ATTRS = frozenset({"run", "Popen", "call", "check_call", "check_output"})
