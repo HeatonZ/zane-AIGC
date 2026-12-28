@@ -86,16 +86,12 @@ class AdmissionGate:
         max_gate_wait: float = 60.0,
         production_writer: Any = None,
         pause_enabled: bool = True,
-        allow_release_switch: bool = False,
     ) -> None:
         if production_writer is not None and production_writer.db is not db:
             raise ValueError("writer and admission gate must share the runtime database")
-        if allow_release_switch and not pause_enabled:
-            raise ValueError("release switch requires pause_enabled=True")
         self.db = db
         self.production_writer = production_writer
         self.pause_enabled = pause_enabled
-        self.allow_release_switch = allow_release_switch
         self._transition = asyncio.Lock()
         self._closing = False
         self._sealing = False
@@ -207,15 +203,6 @@ class AdmissionGate:
                 raise _unknown()
             await self.production_writer.lock_foundation(cursor, exclusive=True)
             state = await self.check_production_boot(cursor, enabled=True)
-            if self.allow_release_switch:
-                if state.epoch == 0:
-                    await self._store(cursor, _State("open", 1, None))
-                    self._confirm_recovery()
-                elif state.phase == "open":
-                    self._confirm_recovery()
-                # When restarting mid-drain or sealed, keep uncertain=True and
-                # refuse to reopen automatically until an operator confirms state.
-                return
             if state.epoch == 0:
                 # The epoch records enrollment. Omitting the flag cannot bypass it.
                 await self._store(cursor, _State("draining", 1, uuid4()))

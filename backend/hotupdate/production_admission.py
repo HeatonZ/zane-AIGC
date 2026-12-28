@@ -97,7 +97,6 @@ async def prepare_production_admission(
     writer: ProductionWriter,
     *,
     enabled: bool,
-    allow_release_switch: bool = False,
 ) -> AdmissionGate:
     """Every managed or ordinary PostgreSQL launcher keeps an ownership guard."""
     if writer.db is not db:
@@ -106,7 +105,6 @@ async def prepare_production_admission(
         db,
         production_writer=writer,
         pause_enabled=enabled,
-        allow_release_switch=allow_release_switch,
     )
     async with db.write_tx() as cursor:
         # Wait for transactions admitted under a previous launcher to leave.

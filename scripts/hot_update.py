@@ -318,7 +318,6 @@ def _run_db_preflight(dsn: str, repo_root: Path, *, require_clean_git: bool = Fa
     loop_factory = getattr(asyncio, "SelectorEventLoop", None)
     coro = _run_preflight(
         dsn=dsn,
-        sqlite_path=None,
         repo_root=repo_root,
         require_clean_git=require_clean_git,
         migrations_dir=None,
@@ -611,11 +610,6 @@ def _cmd_deploy(args: argparse.Namespace) -> int:
         status = _parse_json(_raise_for_response(_request(client, "GET", "/status")))
     current_sha = (status.get("current") or {}).get("sourceSha")
     frontend_managed = bool(status.get("frontendManaged", False))
-    admission_info = status.get("admission") or {}
-    admission_switch_supported = bool(
-        isinstance(admission_info, dict) and admission_info.get("releaseSwitchSupported")
-    )
-
     try:
         eligibility = analyze_hotupdate_eligibility(
             repo_root,
@@ -635,8 +629,7 @@ def _cmd_deploy(args: argparse.Namespace) -> int:
             json.dumps({"ok": False, "action": "restart-required", **eligibility}, indent=2, ensure_ascii=False, sort_keys=True)
         )
         return 2
-
-    use_drain = bool(args.drain or (admission_switch_supported and not args.no_drain))
+    use_drain = bool(args.drain and not args.no_drain)
     warnings = list(eligibility.get("warnings") or [])
 
     dsn = _resolve_dsn(args)

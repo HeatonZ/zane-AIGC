@@ -367,18 +367,10 @@ class AutoUpdater:
                 update_root=Path(update_root),
             )
             created = True
-            gate = getattr(self._host, "admission_gate", None)
-            use_drain = bool(
-                gate is not None
-                and getattr(gate, "pause_enabled", False)
-                and getattr(gate, "allow_release_switch", False)
-            )
             await self._host.reload_packages(
                 dest,
                 release_id=release_id,
                 expected_sha=target_sha,
-                drain=use_drain,
-                drain_timeout_seconds=self._config.drain_timeout_seconds,
             )
         except Exception as exc:
             if created and dest.exists():

@@ -1,4 +1,4 @@
-"""Build one hot-updatable generation's services and ASGI applications."""
+"""Build runtime services and ASGI applications for the single-host launcher."""
 from __future__ import annotations
 
 import asyncio
@@ -12,8 +12,8 @@ from backend.core.db import Database
 
 
 @dataclass(frozen=True, slots=True)
-class GenerationBuildContext:
-    """Stable host-owned objects shared by every generation build."""
+class RuntimeBuildContext:
+    """Host-owned shared infrastructure passed into service and ASGI app builders."""
 
     settings: BackendSettings
     generation_settings: BackendSettings
@@ -38,6 +38,8 @@ class GenerationBuildContext:
     generation_id: str | None = None
     snapshot_root: Path | None = None
 
+GenerationBuildContext = RuntimeBuildContext
+
 
 def _snapshot_packages_root(snapshot_root: Path | str) -> Path:
     raw = str(snapshot_root).strip()
@@ -49,20 +51,16 @@ def _snapshot_packages_root(snapshot_root: Path | str) -> Path:
     return packages_dir
 
 
-def _resolve_packages_root(context: GenerationBuildContext) -> Path | None:
-    """Use the generation snapshot's scene-packages; direct start keeps context.packages_root."""
+def _resolve_packages_root(context: RuntimeBuildContext) -> Path | None:
+    """Use the snapshot's scene-packages when provided; direct start keeps context.packages_root."""
     snapshot_root = getattr(context, "snapshot_root", None)
     if snapshot_root is not None:
         return _snapshot_packages_root(snapshot_root)
-    if __name__.startswith("_zane_gen_"):
-        # Loaded via GenerationLoader: __file__ is <code_snapshot>/backend/runtime/build.py.
-        # Also covers a boot-time RuntimeHost that predates passing snapshot_root.
-        return _snapshot_packages_root(Path(__file__).resolve().parents[2])
     return context.packages_root
 
 
-def build_services(context: GenerationBuildContext) -> dict[str, Any]:
-    """Construct generation-scoped services using host-owned shared infrastructure."""
+def build_services(context: RuntimeBuildContext) -> dict[str, Any]:
+    """Construct runtime services using host-owned shared infrastructure."""
     from backend.domains.assets.repo import MemoryAssetRepo, PostgresAssetRepo
     from backend.domains.assets.service import AssetService
     from backend.domains.auth.repo import MemoryAuthRepo, PostgresAuthRepo
@@ -210,7 +208,7 @@ def build_services(context: GenerationBuildContext) -> dict[str, Any]:
 
 
 def build_apps(
-    context: GenerationBuildContext,
+    context: RuntimeBuildContext,
     services: dict[str, Any],
     *,
     manage_worker_lifecycle: bool = False,
@@ -227,8 +225,7 @@ def build_apps(
         "manage_worker_lifecycle": manage_worker_lifecycle,
         "admission_gate": context.admission_gate,
         "local_only": context.local_only,
-        # Report the served frontend release (which matches the active ManagedFrontend
-        # when frontend hot-update is enabled, or the host's boot release otherwise).
+        # Report the served frontend release (host boot release unless overridden).
         "frontend_release_id": context.frontend_release_id or context.settings.release_id,
     }
     admin_services = (
@@ -258,7 +255,7 @@ def build_apps(
     return admin_app, public_app
 
 
-def build_generation(context: GenerationBuildContext) -> dict[str, Any]:
+def build_generation(context: RuntimeBuildContext) -> dict[str, Any]:
     """Build the admin and public applications for one generation."""
     services = build_services(context)
     admin_app, public_app = build_apps(context, services)

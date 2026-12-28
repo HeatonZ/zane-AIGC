@@ -16,7 +16,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backend.core.db import Database
-from backend.migration.sqlite_to_pg import inspect_sqlite_source, open_sqlite_readonly
 from backend.migrations.runner import (
     IncompatibleSchemaError,
     MigrationChecksumError,
@@ -134,7 +133,6 @@ async def _observe_pg_drain(cur: Any) -> _PgDrainObservation:
 async def _run_preflight(
     *,
     dsn: str,
-    sqlite_path: Path | None,
     repo_root: Path,
     require_clean_git: bool,
     migrations_dir: Path | None,
@@ -179,21 +177,6 @@ async def _run_preflight(
             observation = _PgDrainObservation(reason="read_failed")
     issues.extend(observation.issues())
 
-    sqlite_inflight: list[dict[str, Any]] = []
-    sqlite_pending_fin = 0
-    if sqlite_path is not None:
-        conn = open_sqlite_readonly(sqlite_path)
-        try:
-            src = inspect_sqlite_source(conn)
-            sqlite_inflight = list(src["activeInflightRuns"])
-            sqlite_pending_fin = int(src["pendingCreditFinalizations"])
-            if sqlite_inflight:
-                issues.append(f"SQLITE_ACTIVE_INFLIGHT:{len(sqlite_inflight)}")
-            if sqlite_pending_fin > 0:
-                issues.append(f"SQLITE_PENDING_FINALIZATIONS:{sqlite_pending_fin}")
-        finally:
-            conn.close()
-
     return {
         "ok": len(issues) == 0,
         "gitHead": git_head,
@@ -202,8 +185,6 @@ async def _run_preflight(
         "pgActiveRuns": observation.runs,
         "pgActivePackageRuns": observation.packages,
         "pgDrainObservation": observation.report(),
-        "sqliteInflightCount": len(sqlite_inflight),
-        "sqlitePendingCreditFinalizations": sqlite_pending_fin,
         "issues": issues,
     }
 
@@ -272,7 +253,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Read Git, schema, workflow and package work; does not stop admissions.",
     )
     pre.add_argument("--dsn", default=os.environ.get("ZANE_DATABASE_DSN", ""))
-    pre.add_argument("--sqlite", default="")
     pre.add_argument("--repo-root", default=str(ROOT))
     pre.add_argument("--require-clean-git", action="store_true")
     pre.add_argument("--migrations-dir", default="")
@@ -303,7 +283,6 @@ def main(argv: list[str] | None = None) -> int:
         out = _run_async(
             _run_preflight(
                 dsn=dsn,
-                sqlite_path=Path(args.sqlite) if args.sqlite.strip() else None,
                 repo_root=Path(args.repo_root),
                 require_clean_git=bool(args.require_clean_git),
                 migrations_dir=Path(args.migrations_dir) if args.migrations_dir.strip() else None,

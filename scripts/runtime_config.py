@@ -26,7 +26,6 @@ START_CONFIG_KEY_MAP: dict[str, str] = {
     "envFile": "env_file",
     "hotUpdateEnabled": "hot_update_enabled",
     "admissionPauseOnly": "admission_pause_only",
-    "admissionReleaseSwitch": "admission_release_switch",
     "updateRoot": "update_root",
     "controlPort": "control_port",
     "requireMainProvenance": "require_main_provenance",
@@ -45,7 +44,6 @@ _BOOLEAN_KEYS = (
     "autoMigrate",
     "hotUpdateEnabled",
     "admissionPauseOnly",
-    "admissionReleaseSwitch",
     "requireMainProvenance",
     "autoUpdateEnabled",
     "autoUpdateAllowRestart",
@@ -101,14 +99,9 @@ def load_child_environment(
 def validate_hotupdate_config_args(args: argparse.Namespace) -> None:
     """Validate hot-update and admission flags after config defaults and CLI overrides merge."""
     pause_only = getattr(args, "admission_pause_only", False)
-    release_switch = getattr(args, "admission_release_switch", False)
     if type(pause_only) is not bool:
         raise ValueError("admissionPauseOnly must be a JSON boolean")
-    if type(release_switch) is not bool:
-        raise ValueError("admissionReleaseSwitch must be a JSON boolean")
-    if pause_only and release_switch:
-        raise ValueError("admissionPauseOnly and admissionReleaseSwitch are mutually exclusive")
-    if (pause_only or release_switch) and not (args.hot_update_enabled and args.require_main_provenance):
+    if pause_only and not (args.hot_update_enabled and args.require_main_provenance):
         raise ValueError("admission control needs hot update with pinned main provenance")
     if args.hot_update_enabled and not str(getattr(args, "update_root", "") or "").strip():
         raise ValueError("hot update requires update_root")

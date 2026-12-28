@@ -73,7 +73,7 @@ class RuntimeConfigTests(unittest.TestCase):
                     "updateRoot": str(root / "updates"),
                     "requireMainProvenance": True,
                     "deployMainSha": "a" * 40,
-                    "admissionReleaseSwitch": True,
+                    "admissionPauseOnly": True,
                 }).encode("utf-8")
             )
             args = apply_start_config_defaults(
@@ -88,10 +88,10 @@ class RuntimeConfigTests(unittest.TestCase):
             self.assertEqual(args.public_port, 8800)
             self.assertEqual(args.env_file, "providers.env")
             self.assertTrue(args.with_frontend)
-            self.assertTrue(args.admission_release_switch)
+            self.assertTrue(args.admission_pause_only)
             validate_hotupdate_config_args(args)
 
-    def test_rejects_invalid_boolean_and_mutual_exclusion(self) -> None:
+    def test_rejects_invalid_boolean_and_missing_hotupdate_prereqs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             cfg = root / "bad.json"
@@ -102,18 +102,14 @@ class RuntimeConfigTests(unittest.TestCase):
                 )
 
             cfg.write_text(json.dumps({
-                "hotUpdateEnabled": True,
-                "updateRoot": str(root / "updates"),
-                "requireMainProvenance": True,
+                "hotUpdateEnabled": False,
                 "admissionPauseOnly": True,
-                "admissionReleaseSwitch": True,
             }), encoding="utf-8")
-            both = apply_start_config_defaults(
+            missing_prereq = apply_start_config_defaults(
                 build_cli_parser(), ["--config-file", str(cfg)], source_root=root / "source"
             )
             with self.assertRaises(ValueError):
-                validate_hotupdate_config_args(both)
-
+                validate_hotupdate_config_args(missing_prereq)
     def test_hotupdate_requires_update_root(self) -> None:
         args = build_cli_parser().parse_args(["--hot-update-enabled"])
         with self.assertRaises(ValueError):

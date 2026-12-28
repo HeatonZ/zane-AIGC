@@ -28,7 +28,6 @@ from backend.runtime.frontend import (
     frontend_env as _frontend_env,
     make_static_proxy,
     managed_bun_frontend as _managed_bun_frontend,
-    start_managed_frontend,
 )
 
 
@@ -53,10 +52,16 @@ def assert_clean_frontend_env(env: dict[str, str]) -> None:
 
 
 @contextmanager
-def managed_bun_frontend(root: Path, release_id: str, bun_exe: str | None = None):
+def managed_bun_frontend(
+    root: Path,
+    release_id: str,
+    bun_exe: str | None = None,
+    *,
+    deps_root: Path | None = None,
+):
     """Launch frontend/source.mjs in an isolated temp cwd and tear it down deterministically."""
     try:
-        with _managed_bun_frontend(root, release_id, bun_exe) as yielded:
+        with _managed_bun_frontend(root, release_id, bun_exe, deps_root=deps_root) as yielded:
             yield yielded
     except FrontendUnavailable as exc:
         raise LauncherUnavailable(str(exc)) from exc
@@ -102,8 +107,6 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hot-update-enabled", action="store_true", help="host backend generations behind stable listeners")
     parser.add_argument("--admission-pause-only", action="store_true",
                         help="explicitly enable the production pause/resume controller; never apply releases")
-    parser.add_argument("--admission-release-switch", action="store_true",
-                        help="enable the production admission gate with automated drain-then-switch releases")
     parser.add_argument("--update-root", type=Path, help="directory containing managed update snapshots")
     parser.add_argument("--initial-snapshot", type=Path, help="reuse a prepared snapshot instead of archiving HEAD")
     parser.add_argument("--allow-test-snapshot", action="store_true",
@@ -324,11 +327,7 @@ def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
     dsn = args.database_dsn.strip() or None
-    if args.admission_pause_only and args.admission_release_switch:
-        print("backend-v2: --admission-pause-only and --admission-release-switch are mutually exclusive",
-              file=sys.stderr)
-        return 2
-    admission_enabled = bool(args.admission_pause_only or args.admission_release_switch)
+    admission_enabled = bool(args.admission_pause_only)
     if admission_enabled and not (
         args.production and args.hot_update_enabled and args.require_main_provenance
         and args.data_dir and dsn
@@ -433,15 +432,11 @@ def main(argv: list[str] | None = None) -> int:
         def _bound_port(server: uvicorn.Server) -> int:
             return server.servers[0].sockets[0].getsockname()[1]
 
-        def _serve(frontend_port: int | None, *, managed_frontend: bool = False) -> int:
+        def _serve(frontend_port: int | None) -> int:
             proxy = make_static_proxy(frontend_port) if frontend_port is not None else None
-            fe_factory = (
-                (lambda snap, rel: start_managed_frontend(snap, rel, deps_root=HERE, bun_exe=settings.bun_executable))
-                if managed_frontend else None
-            )
             build_options = dict(
                 secure_cookies=args.secure_cookies,
-                frontend_ready=frontend_port is not None or managed_frontend,
+                frontend_ready=frontend_port is not None,
                 static_proxy=proxy,
                 trusted_origin=None,  # The source launcher has no fixed external origin.
             )
@@ -472,7 +467,6 @@ def main(argv: list[str] | None = None) -> int:
                                 db,
                                 writer,
                                 enabled=admission_enabled,
-                                allow_release_switch=bool(args.admission_release_switch),
                             )
                         except Exception as exc:
                             raise LauncherUnavailable(
@@ -491,17 +485,10 @@ def main(argv: list[str] | None = None) -> int:
                         from backend.engine.dispatcher import RunDispatcher, RunTarget
                         from backend.hotupdate.control import create_control_app
                         from backend.hotupdate.host import RuntimeHost
-                        from backend.runtime.build import GenerationBuildContext, build_apps, build_services
+                        from backend.runtime.build import RuntimeBuildContext, build_apps, build_services
 
                         update_root, snapshot, deploy_sha, dirty = baseline
-                        fe_handle = None
-                        if fe_factory is not None:
-                            fe_handle = fe_factory(snapshot, settings.release_id)
-                            resources.callback(fe_handle.release)
-                            build_options["static_proxy"] = fe_handle.proxy
-                            build_options["frontend_ready"] = True
-
-                        context = GenerationBuildContext(
+                        context = RuntimeBuildContext(
                             settings=settings, generation_settings=settings, db=db, run_store=run_store,
                             scheduler=scheduler, cancel_registry=CancelRegistry(), data_dir=settings.data_dir,
                             packages_root=snapshot / "scene-packages", assets_root=resolved_assets,
@@ -537,9 +524,9 @@ def main(argv: list[str] | None = None) -> int:
                         control_srv = _server(create_control_app(host, token=token), "127.0.0.1", args.control_port,
                                               proxy_headers=False)
                     else:
-                        from backend.runtime.build import GenerationBuildContext, build_apps, build_services
+                        from backend.runtime.build import RuntimeBuildContext, build_apps, build_services
 
-                        context = GenerationBuildContext(
+                        context = RuntimeBuildContext(
                             settings=settings, generation_settings=settings, db=db, run_store=run_store,
                             scheduler=scheduler, cancel_registry=None, data_dir=settings.data_dir,
                             packages_root=resolved_packages, assets_root=resolved_assets,
@@ -615,10 +602,8 @@ def main(argv: list[str] | None = None) -> int:
                             "port": _bound_port(admin_srv),
                             "release": settings.release_id,
                             "dbVerified": bool(db is not None and db.is_open),
-                            "frontendReady": frontend_port is not None or managed_frontend,
+                            "frontendReady": frontend_port is not None,
                         }
-                        if managed_frontend:
-                            event["frontendHotUpdate"] = True
                         if pub_srv is not None:
                             event["publicHost"] = settings.public_host or settings.host
                             event["publicPort"] = _bound_port(pub_srv)
@@ -630,10 +615,7 @@ def main(argv: list[str] | None = None) -> int:
                                 auto_updater.start()
                                 event["autoUpdateEnabled"] = True
                             if admission_gate is not None and admission_gate.pause_enabled:
-                                if getattr(admission_gate, "allow_release_switch", False):
-                                    event["admissionReleaseSwitch"] = True
-                                else:
-                                    event["admissionPauseOnly"] = True
+                                event["admissionPauseOnly"] = True
                         print(json.dumps(event, separators=(",", ":")), flush=True)
                         done, _pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                         for task in done:
@@ -660,9 +642,10 @@ def main(argv: list[str] | None = None) -> int:
                 args, settings.release_id, database_configured=db is not None,
             ) if args.hot_update_enabled else None
             if args.with_frontend:
-                if baseline is not None:
-                    return _serve(None, managed_frontend=True)
-                with managed_bun_frontend(HERE, settings.release_id, settings.bun_executable) as (_child, fe_port):
+                fe_root = baseline[1] if baseline is not None else HERE
+                with managed_bun_frontend(
+                    fe_root, settings.release_id, settings.bun_executable, deps_root=HERE,
+                ) as (_child, fe_port):
                     return _serve(fe_port)
             return _serve(None)
         except HotUpdateError as exc:

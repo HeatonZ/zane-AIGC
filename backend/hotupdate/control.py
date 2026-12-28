@@ -116,7 +116,6 @@ def create_control_app(host: RuntimeHost, *, token: str) -> FastAPI:
             return {
                 **report,
                 "sourceSha": host.admission_source_sha(),
-                "releaseSwitchSupported": bool(getattr(admission, "allow_release_switch", False)),
             }
 
         @app.post("/admission/drain")
