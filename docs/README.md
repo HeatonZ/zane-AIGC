@@ -31,7 +31,6 @@
 - [infrastructure.md](guides/infrastructure.md) — PostgreSQL 权威存储、执行边界与本地源码运行基建。
 - [mcp-runtime.md](guides/mcp-runtime.md) — 后端进程内 HTTP MCP 的接入、权限与热更新连接边界。
 - [ai-handover.md](guides/ai-handover.md) — 本机工作台接入验收：健康检查、身份与契约核对。
-- [rework-prevention.md](guides/rework-prevention.md) — 返工预防：变更风险等级配套的「开工前 3 分钟自检」与「修 bug 防二阶回归检查」模板。
 
 部署与上线：
 
