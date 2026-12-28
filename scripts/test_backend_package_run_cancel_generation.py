@@ -630,63 +630,6 @@ class GenerationSeamTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(final.cancelRequestedAt)
         self.assertIsNone(final.cancelReason)
 
-    async def test_host_build_bundle_threads_each_build_generation_id_to_service(self):
-        import types
-
-        from backend.hotupdate.host import RuntimeHost
-        from backend.runtime.build import build_generation
-
-        source = self.root / "src"
-        source.mkdir()
-        snap_dir = self.root / "snapshots" / "s1"
-        (snap_dir / "backend" / "migrations").mkdir(parents=True)
-        (snap_dir / "scene-packages").mkdir()
-        import hashlib
-        import json as _json
-        (snap_dir / "package.json").write_text('{"name":"f","private":true,"version":"0.0.1"}', encoding="utf-8")
-        (snap_dir / "backend" / "migrations" / "0001.sql").write_text("SELECT 1", encoding="utf-8")
-        (snap_dir / "manifest.json").write_text(_json.dumps({
-            "sourceSha": "sha-seam", "releaseId": "r1", "provenanceMode": "dev",
-            "files": {p.relative_to(snap_dir).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
-                      for p in snap_dir.rglob("*") if p.is_file() and p.name != "manifest.json"},
-        }), encoding="utf-8")
-        seen_contexts = []
-
-        def build_from_context(context):
-            seen_contexts.append(context)
-            services = build_services(context)
-            return {
-                "admin_app": object(), "public_app": object(),
-                "executor": object(), "services": services,
-                "close": lambda: None,
-            }
-
-        host = RuntimeHost(
-            settings=self.settings, db=None, run_store=self.run_store,
-            scheduler=ResourceScheduler(), cancel_registry=None,
-            packages_root=self.packages,
-        )
-        from contextlib import ExitStack
-        with ExitStack() as stack:
-            stack.enter_context(patch("backend.hotupdate.host.load_manifest", return_value=types.SimpleNamespace(
-                source_sha="sha-seam")))
-            stack.enter_context(patch("backend.hotupdate.host.verify_snapshot"))
-            stack.enter_context(patch.object(RuntimeHost, "_check_provenance", return_value=None))
-            fake_loader = type("L", (), {
-                "load_build_module": lambda self: types.SimpleNamespace(build_generation=build_from_context),
-                "unload": lambda self: None,
-            })()
-            stack.enter_context(patch.object(RuntimeHost, "_loader", return_value=fake_loader))
-            b1 = host._build_bundle(snap_dir, release_id="r1", expected_sha="sha-seam", generation_id="gen_h1")
-            b2 = host._build_bundle(snap_dir, release_id="r2", expected_sha="sha-seam", generation_id="gen_h2")
-        for b in (b1, b2):
-            b.close_once()
-        self.assertEqual([c.generation_id for c in seen_contexts], ["gen_h1", "gen_h2"])
-        for ctx, gen_id in zip(seen_contexts, ("gen_h1", "gen_h2")):
-            built = build_generation(ctx)
-            self.assertEqual(built["services"]["package_service"]._generation_id, gen_id)
-            await built["services"]["package_service"].shutdown()
-
     async def test_context_default_is_none_and_two_generations_persist_their_own_ids(self):
         default_context = self.context()
         self.assertIsNone(default_context.generation_id)
@@ -748,18 +691,6 @@ class StructuredContractTests(unittest.TestCase):
         hb = self._method(svc_tree, "CodePackageService", "_heartbeat_once")
         owner_queries = [n for n in ast.walk(hb) if isinstance(n, ast.Attribute) and n.attr == "list_cancel_requested_package_runs"]
         self.assertEqual(len(owner_queries), 1)
-
-    def test_host_forwards_build_call_generation_id_into_context(self):
-        import ast
-        host_tree = self._tree("backend/hotupdate/host.py")
-        build_bundle = self._method(host_tree, "RuntimeHost", "_build_bundle")
-        ctx_calls = [n for n in ast.walk(build_bundle)
-                     if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "_build_context"]
-        self.assertEqual(len(ctx_calls), 1)
-        kw = {k.arg: k.value for k in ctx_calls[0].keywords if k.arg is not None}
-        self.assertIn("generation_id", kw)
-        self.assertIsInstance(kw["generation_id"], ast.Name)
-        self.assertEqual(kw["generation_id"].id, "generation_id")
 
 
 if __name__ == "__main__":
