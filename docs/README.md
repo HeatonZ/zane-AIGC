@@ -103,6 +103,8 @@
 
 ## 计划（`superpowers/plans/`）
 
+- 2026-12-28：[仓储原子创建准入描述符](superpowers/plans/2026-12-28-g-b3-create-descriptor.md) — 只做 G/B3：service 固化受信 create-only 授权描述符，repo 事务内只比对描述符与通用不变量，短剧 adapter 保留原动作/目录/字段规则。
+
 - 2026-12-28：[结果确认回迁到业务扩展回调](superpowers/plans/2026-12-28-g-b2-result-proof.md) — 只做 G/B2 结果证明段：平台保留重新授权、权威读取、revision 推进与失败处理，短剧三动作证明迁到 `ExtensionContract.confirm_outcome`；默认空策略/未知动作/未知结果形态 fail-closed。
 
 - 2026-12-28：[Tela 非 H3 显式 none 回执修复](superpowers/plans/2026-12-28-tela-none-receipt.md) — B 级 provider 修复：最终提交 none 的非 H3 视频经真实 ffprobe 后写 none/0 证明；external 校验不放宽，只有 CPU 测试与 Draft PR，不部署或改场景。

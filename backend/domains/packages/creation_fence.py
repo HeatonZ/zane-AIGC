@@ -9,9 +9,11 @@ from typing import Any
 
 from backend.core.errors import ApiError
 from backend.core.security import Principal
+from .creation_authorization import CreationAuthorization
 from .repo import PackageRepository, StoredPackageRun
 
 INDEX = "episode-state"
+_CREATE_ACTIONS = frozenset({"create_series", "create_episode"})
 _LIMIT = 4 * 1024 * 1024
 _MEDIA = ("character_assets", "scene_assets", "prop_assets", "voice_reference_audio",
           "character_masters", "generated_assets")
@@ -47,6 +49,7 @@ def _index(raw: dict[str, Any] | None) -> dict[str, Any]:
 
 @dataclass(slots=True)
 class CreationFence:
+    is_creation_fence = True
     owner_id: str
     action: str
     series: str
@@ -67,6 +70,25 @@ class CreationFence:
     @property
     def episode_key(self) -> str | None:
         return None if self.episode_no is None else f"{self.series} #{self.episode_no}"
+
+    def authorization_descriptor(self) -> CreationAuthorization:
+        if self.action not in _CREATE_ACTIONS:
+            raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "免费新建操作必须明确限定归属及动作")
+        if not self.package_id:
+            raise ValueError("CreationFence requires a non-empty package_id")
+        prefix = self.owner_id + "/"
+        return CreationAuthorization(
+            package_id=self.package_id,
+            owner_id=self.owner_id,
+            action=self.action,
+            target_key=prefix + self.shard,
+            index_key=prefix + INDEX,
+            index_revision=self.index_revision,
+            guard_key=prefix + self.series_shard if self.episode_key is not None else None,
+            guard_revision=self.series_revision if self.episode_key is not None else None,
+            provenance_field="createdByOperatorRun",
+            free=True,
+        )
 
     def _base(self, key: str) -> tuple[int, dict[str, Any] | None]:
         if key == self.shard:
@@ -114,6 +136,7 @@ class CreationFence:
         if not self.package_id:
             raise ValueError("CreationFence requires a non-empty package_id")
         await self.reauthorize()
+        descriptor = self.authorization_descriptor()
         if self.shard not in self._staged or INDEX not in self._staged:
             raise ApiError(409, "EPISODE_OUTCOME_UNCONFIRMED", "未确认新建账本和目录")
         output = _checked_obj(result)
@@ -149,22 +172,20 @@ class CreationFence:
             ) or entry.get("segments") or any(entry.get(k) for k in _MEDIA):
                 raise _conflict()
             index["episodes"][self.episode_key] = deepcopy(entry)
-        target["createdByOperatorRun"] = run_id
+        target[descriptor.provenance_field] = run_id
         _bounded(target)
         _bounded(index)
         # Recheck initial absence, catalog revision and the authoritative series revision in a
         # single transaction. Existing pointers and sibling projections are never written back.
         await self.reauthorize()
-        prefix = self.owner_id + "/"
         self.commit_uncertain = True
         try:
             return await repo.create_private_ledger(
-                self.package_id, owner_id=self.owner_id, run_id=run_id,
-                completion={**completion, "creationCommitted": {"targetKey": prefix + self.shard, "runId": run_id}},
-                target_key=prefix + self.shard, target_value=target,
-                index_key=prefix + INDEX, index_revision=self.index_revision, index_value=index,
-                guard_key=prefix + self.series_shard if self.episode_key is not None else None,
-                guard_revision=self.series_revision if self.episode_key is not None else None,
+                descriptor.package_id, owner_id=descriptor.owner_id, run_id=run_id,
+                completion={**completion, "creationCommitted": {"targetKey": descriptor.target_key, "runId": run_id}},
+                target_key=descriptor.target_key, target_value=target,
+                index_key=descriptor.index_key, index_revision=descriptor.index_revision, index_value=index,
+                guard_key=descriptor.guard_key, guard_revision=descriptor.guard_revision,
             )
         except ApiError:
             self.commit_uncertain = False  # only definite repository precondition/transaction rejection
