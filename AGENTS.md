@@ -35,7 +35,8 @@
 ```bash
 bun run test:changed                 # 变更相关 Bun 单测
 bun run test:file -- <path>          # 指定单测文件
-bun run test:python                  # Python 单元测试
+bun run check:fast                   # 并行：typecheck | lint | worktree:check | docs:ai:check | docs:structure:check | test:python
+bun run check:fast:fix               # 先同步 docs:ai 生成物，再跑完整 check:fast（改接口后一键自愈）
 bun run check:fast                   # 并行：typecheck | lint | worktree:check | docs:ai:check | docs:structure:check | test:python
 bun run ci:local                     # 合并前全检：check:fast + 全量 Bun 单测
 bun run check                        # 完整验收（含前端 build）
@@ -43,7 +44,7 @@ bun run docs:ai                      # 改了 backend/contracts/ 后重生成 do
 ```
 
 ## 4. 硬边界
-
+- **AI / MCP 同源**：只维护一套服务端业务状态；新业务同步提供同源 HTTP/MCP 入口（`backend/contracts/registry.py`，规范见 `docs/design/ai-development.md`、门禁分级与 compat 退场见 `docs/design/contract-gate-policy.md`），改契约后运行 `bun run docs:ai`（或 `bun run check:fast:fix`），禁止手编 `docs/ai-*`（6 个生成物）。
 - **AI / MCP 同源**：只维护一套服务端业务状态；新业务同步提供同源 HTTP/MCP 入口（`backend/contracts/registry.py`，规范见 `docs/design/ai-development.md`），改契约后运行 `bun run docs:ai`，禁止手编 `docs/ai-*`（6 个生成物）。
 - **文档与目录结构**：受 `scripts/check-docs-structure.mjs` 校验——仓库根与 `docs/` 根只允许白名单文件；新增文档按用途放 `docs/{guides,design,archive,superpowers/plans,superpowers/specs}/` 并在 `docs/README.md` 登记（`plans/specs/archive` 新文件须以 `YYYY-MM-DD-` 开头）。
 - **测试与生产安全**：测试必须使用临时端口、项目与数据；真实模型调用、生产审批与热更新切换须经明确授权，生产只部署已合入 `main` 的提交（细则见 `docs/guides/production-updates.md`、`docs/guides/ai-handover.md`）。

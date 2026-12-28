@@ -62,6 +62,7 @@
 - [logging.md](design/logging.md) — PostgreSQL 持久化日志、关联查询与安全排障契约。
 - [capabilities-and-reruns.md](design/capabilities-and-reruns.md) — 能力包与局部重做：复用通用能力，少造场景专用执行器。
 - [ai-development.md](design/ai-development.md) — AI 业务验收：用同源 HTTP/MCP 闭环证明 AI 能完成业务。
+- [contract-gate-policy.md](design/contract-gate-policy.md) — 契约门禁分级（L0/L1/L2）、生成物自愈与 `compat` 历史兼容层退场规范。
 
 领域与客户端设计：
 

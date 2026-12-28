@@ -1,7 +1,7 @@
 {
   "name": "zane-aigc-studio",
   "private": true,
-  "version": "0.16.2",
+  "version": "0.16.3",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -16,6 +16,7 @@
     "ci:local": "bun run check:fast && bun run test",
     "check": "bun scripts/check.mjs",
     "check:fast": "bun scripts/check.mjs --fast",
+    "check:fast:fix": "bun scripts/check.mjs --fast --fix",
     "test:python": "bun scripts/run-python-tests.mjs",
     "docs:ai": "bun scripts/export-ai-contract.mjs",
     "docs:ai:check": "bun scripts/export-ai-contract.mjs --check",
