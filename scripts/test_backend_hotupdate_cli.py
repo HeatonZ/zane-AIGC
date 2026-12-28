@@ -76,12 +76,11 @@ class _FakeResponse:
 
 
 class _FakeControlClient:
-    def __init__(self, *, current_sha: str, frontend_managed: bool = True, release_switch: bool = True,
+    def __init__(self, *, current_sha: str, frontend_managed: bool = False,
                  fail_validate: bool = False, update_root: Path | None = None) -> None:
         self.current_sha = current_sha
         self.current_release = "base"
         self.frontend_managed = frontend_managed
-        self.release_switch = release_switch
         self.fail_validate = fail_validate
         self.calls: list[tuple[str, str, dict | None]] = []
         self.snapshot_refs: dict[str, int] = {}
@@ -108,8 +107,7 @@ class _FakeControlClient:
                 },
                 "frontendManaged": self.frontend_managed,
                 "admission": {
-                    "pauseEnabled": self.release_switch,
-                    "releaseSwitchSupported": self.release_switch,
+                    "pauseEnabled": False,
                     "uncertain": False,
                 },
                 "snapshotRefs": self.snapshot_refs,
@@ -253,9 +251,9 @@ class HotUpdateCliTests(unittest.TestCase):
         self.assertEqual(json.loads(out)["action"], "restart-required")
         self.assertFalse(any(m == "POST" for m, _, _ in client2.calls))
 
-    def test_deploy_dry_run_cleans_snapshot_and_full_deploy_runs_drain_and_gc(self) -> None:
+    def test_deploy_dry_run_cleans_snapshot_and_full_deploy_runs_reload_and_gc(self) -> None:
         feat_sha = _commit(self.repo, "scene-packages/drama_studio/index.mjs", "export const v = 2;", "package feature")
-        client = _FakeControlClient(current_sha=self.base_sha, release_switch=True, update_root=self.updates)
+        client = _FakeControlClient(current_sha=self.base_sha, update_root=self.updates)
 
         # Dry run validates and removes temporary snapshot.
         code, out, err = self._run_cli(
@@ -266,12 +264,12 @@ class HotUpdateCliTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         dry = json.loads(out)
         self.assertEqual(dry["action"], "dry-run-validated")
-        self.assertTrue(dry["wouldDrain"])
+        self.assertFalse(dry["wouldDrain"])
         # Only old-unreferenced remains.
         self.assertEqual([p.name for p in self.updates.iterdir()], ["old-unreferenced"])
         client.calls.clear()
 
-        # Full deploy runs validate -> apply(drain=True) -> gc.
+        # Full deploy runs validate -> apply -> gc.
         code, out, err = self._run_cli(
             ["deploy", "--config-file", str(self.cfg_path), "--repo-root", str(self.repo),
              "--commit", feat_sha, "--skip-backup", "--skip-preflight"],
@@ -280,13 +278,13 @@ class HotUpdateCliTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         deployed = json.loads(out)
         self.assertEqual(deployed["action"], "deployed")
-        self.assertTrue(deployed["usedDrain"])
+        self.assertFalse(deployed["usedDrain"])
         self.assertEqual(deployed["sourceSha"], feat_sha)
         self.assertEqual(len(deployed["gc"]["deleted"]), 1)
         update_posts = [body for m, p, body in client.calls if m == "POST" and p == "/update"]
         self.assertEqual(len(update_posts), 2)
         self.assertTrue(update_posts[0]["validateOnly"])
-        self.assertTrue(update_posts[1]["drain"])
+        self.assertFalse(update_posts[1].get("drain", False))
 
     def test_deploy_validate_failure_cleans_created_snapshot(self) -> None:
         feat_sha = _commit(self.repo, "scene-packages/drama_studio/index.mjs", "export const v = 2;", "package feature")

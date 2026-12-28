@@ -816,7 +816,6 @@ class ManagedPauseControlTests(unittest.IsolatedAsyncioTestCase):
             status = (await client.get("/admission/status", headers=auth)).json()
             self.assertEqual(status["work"]["waitingRuns"], 1)
             self.assertEqual(status["traffic"]["activeRequests"], 1)
-            self.assertFalse(status["releaseSwitchSupported"])
             self.assertEqual((await client.post("/admission/seal", headers=auth, json=body)).status_code, 409)
             counts["activeRequests"] = 0
             db.db_busy = (True, False, False)

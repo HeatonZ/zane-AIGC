@@ -149,7 +149,7 @@ def make_static_proxy(frontend_port: int):
 
 
 class ManagedFrontend:
-    """Reference-counted isolated Bun frontend process."""
+    """Single-owner isolated Bun frontend process."""
 
     def __init__(
         self,
@@ -166,7 +166,6 @@ class ManagedFrontend:
         self._child = child
         self._close_callback = close_callback
         self._lock = threading.Lock()
-        self._refs = 1
         self._closed = False
 
     @property
@@ -174,29 +173,24 @@ class ManagedFrontend:
         with self._lock:
             return self._closed
 
-    @property
-    def ref_count(self) -> int:
-        with self._lock:
-            return self._refs
-
-    def retain(self) -> ManagedFrontend:
-        with self._lock:
-            if self._closed:
-                raise RuntimeError(f"managed frontend already closed: {self.release_id}")
-            self._refs += 1
-        return self
-
-    def release(self) -> None:
+    def close(self) -> None:
         should_close = False
         with self._lock:
-            if self._closed:
-                return
-            self._refs -= 1
-            if self._refs <= 0:
+            if not self._closed:
                 self._closed = True
                 should_close = True
         if should_close:
             self._close_callback()
+
+    def release(self) -> None:
+        """Backward-compatible alias for ``close``."""
+        self.close()
+
+    def __enter__(self) -> ManagedFrontend:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
 
 
 def start_managed_frontend(
@@ -270,4 +264,4 @@ def managed_bun_frontend(
     try:
         yield handle._child, handle.port
     finally:
-        handle.release()
+        handle.close()

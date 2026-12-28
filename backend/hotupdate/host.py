@@ -413,7 +413,6 @@ class RuntimeHost:
         if self.admission_gate is not None:
             admission_status = {
                 "pauseEnabled": bool(self.admission_gate.pause_enabled),
-                "releaseSwitchSupported": bool(getattr(self.admission_gate, "allow_release_switch", False)),
                 "uncertain": bool(self.admission_gate.uncertain),
             }
         return {

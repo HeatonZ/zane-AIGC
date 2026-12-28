@@ -83,7 +83,7 @@ class CutoverDrainPreflightTests(unittest.IsolatedAsyncioTestCase):
 
     async def observe(self):
         result = await cutover_control._run_preflight(
-            dsn="synthetic-only", sqlite_path=None, repo_root=Path("."), require_clean_git=True, migrations_dir=None,
+            dsn="synthetic-only", repo_root=Path("."), require_clean_git=True, migrations_dir=None,
         )
         self.assertFalse(result["pgDrainObservation"]["admissionFenced"])
         self.assertEqual(result["pgDrainObservation"]["kind"], "read_only_snapshot")

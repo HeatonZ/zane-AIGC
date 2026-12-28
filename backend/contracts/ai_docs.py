@@ -68,11 +68,11 @@ def _build_admin_app() -> Any:
     from backend.engine.queue import MemoryRunStore
     from backend.engine.scheduler import ResourceScheduler
     from backend.engine.cancel import CancelRegistry
-    from backend.runtime.build import GenerationBuildContext, build_apps, build_services
+    from backend.runtime.build import RuntimeBuildContext, build_apps, build_services
 
     data_dir = _external_data_dir()
     settings = BackendSettings(source_root=ROOT, data_dir=data_dir, release_id="contract-export")
-    context = GenerationBuildContext(
+    context = RuntimeBuildContext(
         settings=settings,
         generation_settings=settings,
         db=None,

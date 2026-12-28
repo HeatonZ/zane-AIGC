@@ -52,21 +52,18 @@ flowchart TB
 | `backend/core/mime.py` | 从 `media.py` 拆出的纯 MIME 推断，provider 直接引用 | 不构造 HTTP 响应，不持有 Range/ETag/HEAD 契约 |
 | `backend/core/media.py` | 保留 HTTP Range/ETag/HEAD 媒体响应；继续重导出 `detect_media_mime_type` 保持既有导入兼容 | 不再定义 MIME 扩展映射与推断实现 |
 | `backend/engine/` | RunStore、scheduler、executor、provider interface 与实现；领取、执行、取消恢复、回执及结算。`archived_media.py` 汇总运行归档媒体值与输入路径解析，`tela_serve.py` 管理 serve-only HTTP 与跨 generation 进程租约，`tela_windows.py` 用 STARTUPINFOEX JOB_LIST 原子创建归属 kill-on-close Job 的 Windows 子进程 | 不按场景另建执行引擎，不把模型调用放入前端，不承载 HTTP 媒体响应契约 |
-| `backend/hotupdate/` | 稳定 RuntimeHost、GenerationRouter、候选验证、切换与保留回退 | 不在 generation 切换时重建宿主持有的 DB、队列、scheduler 或取消注册表 |
+| `backend/hotupdate/` | 单宿主 RuntimeHost、快照 provenance 校验、纯 `scene-packages/` 热重载、空闲自动重启与生产单写者闸门 | 不做 Python/前端进程内双代加载，不在重载时重建宿主持有的 DB、队列或 scheduler |
 | `backend/js_worker/` | Python client 监督受限 Bun 代码沙箱，JSON-RPC 代办已授权能力 | 沙箱不直连 DB、网络或任意文件系统；不接收后端凭据 |
-| `backend/migration/` | `sqlite_to_pg.py`：只读旧 SQLite 源、离线导入空 PostgreSQL 并核对；由显式运维命令调用 | 不是在线 SQLite 后端，不双写，不自动迁移历史场景 |
-| `backend/migrations/` | 有序 SQL schema 文件及 `runner.py`；校验版本/checksum，在调用者 PostgreSQL 事务中应用待执行项 | 不等同于旧业务数据导入，不在热更新时任意改 schema |
+| `backend/migrations/` | 有序 SQL schema 文件及 `runner.py`；校验版本/checksum，在调用者 PostgreSQL 事务中应用待执行项 | 不在热重载时任意改 schema |
 | `scripts/` | 启动、监督、热更新、迁移、校验与单测入口；既有路径保持平铺 | 不承担第二份业务状态，不为目录美观搬动生产入口 |
 | `examples/`、`docs/` | 数据/模板/样例与分层文档；文档从 `docs/README.md` 进入 | 不把运行数据或虚拟环境放入源码文档目录 |
 
-## 稳定宿主与 generation
+## 稳定宿主与场景包热重载
 
 - 普通启动由 `scripts/start.py` 调用 `build_services`/`build_apps`；管理 app 的 lifespan 管理 worker，公共 app 不再启动第二个 executor loop。
-- 热更新启动由启动器创建 RuntimeHost、稳定 admin/public GenerationRouter 与回环控制监听器。Host 持有 DB、RunStore、ResourceScheduler、CancelRegistry 与唯一 worker；每个 generation 持有自己的服务、app、registry 与 executor。
-- 候选经快照来源、受保护模块、依赖锁、schema/契约及健康检查后才提升为 current。校验失败关闭候选，原 current 不变；validate-only 不提升。
-- 请求和已领取任务保留其 generation 引用；提升后新请求/任务使用新 current。旧 generation 的保留期从其 active requests/workers 均归零时开始计时，经过保留期后关闭。保留期内可回退；不能把“旧代排空后释放”说成“代码保证提升前等待所有任务空闲”。生产流程仍要求操作者先核验空闲任务和备份。
-- 关闭 generation 不关闭共享 DB、队列或 scheduler。受保护模块别名到稳定宿主，修改这些文件不属于可直接热替换的范围，不能绕过 `backend/hotupdate/policy.py`。
-- Bun 静态前端由启动器单独管理，generation 复用静态代理；Python generation 切换不等于自动重启或重编译 Bun 前端。代码 Worker 是按调用监督的受限子进程，不是常驻业务服务。
+- 热更新启动由启动器创建单宿主 RuntimeHost、唯一 RunDispatcher 与回环控制监听器，共享 DB、RunStore、ResourceScheduler、CancelRegistry 与常驻 `TelaServeManager`。
+- `preflight.py` 采用白名单策略：仅 `scene-packages/`、文档与仅版本号变动的 `package.json` 允许直接热重载（通过快照校验后原子切换 `CodePackageService` 的 `packages_root`）；其余后端/前端/依赖/迁移变动一律走空闲重启。
+- Bun 静态前端由启动器单独管理并注入静态代理；代码 Worker 是按调用监督的受限子进程，不是常驻业务服务。
 
 ## 业务状态与边界
 
