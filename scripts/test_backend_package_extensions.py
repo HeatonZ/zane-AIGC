@@ -599,7 +599,7 @@ class OutcomeConfirmationTests(unittest.IsolatedAsyncioTestCase):
         ))
 
     async def _run_fenced(self, *, package_id, action, inputs, worker, ledger=None,
-                          extensions=None, operator_audit=None, run_id=None):
+                          extensions=None, operator_audit=None, run_id=None, bump_seed=False):
         from backend.domains.packages.extensions import get_default_extension_registry
         from backend.domains.packages.service import EpisodeWriteFence
 
@@ -609,6 +609,8 @@ class OutcomeConfirmationTests(unittest.IsolatedAsyncioTestCase):
         repo = _RecordingRepo()
         seeded = {"key": self.KEY, **(ledger or {})}
         await repo.kv_set(package_id, storage_key, value=seeded, expected_revision=None)
+        if bump_seed:
+            await repo.kv_set(package_id, storage_key, value=seeded, expected_revision=1)
 
         async def reauthorize():
             return Principal(user_id="owner1", username="owner1", role="user", enabled=True)
@@ -620,14 +622,17 @@ class OutcomeConfirmationTests(unittest.IsolatedAsyncioTestCase):
         audit = operator_audit if operator_audit is not None else {
             "action": action, "episodeRef": "ep_ref", "actorUserId": "admin1",
         }
-        res = await svc.start_run(
-            package_id,
-            StartPackageRunRequest(packageRunId=run_id or self.RUN_ID, inputs=inputs, asyncMode=False),
-            principal=principal,
-            enforce_package_acl=False,
-            operator_audit=audit,
-            episode_fence=fence,
-        )
+        try:
+            res = await svc.start_run(
+                package_id,
+                StartPackageRunRequest(packageRunId=run_id or self.RUN_ID, inputs=inputs, asyncMode=False),
+                principal=principal,
+                enforce_package_acl=False,
+                operator_audit=audit,
+                episode_fence=fence,
+            )
+        finally:
+            await svc.shutdown()
         return res, repo, fence, storage_key
 
     async def test_custom_contract_outcome_callback_receives_platform_evidence(self) -> None:
@@ -927,6 +932,19 @@ class OutcomeConfirmationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res.status, "failed")
         self.assertEqual(res.snapshot["error"]["code"], "PACKAGE_OUTPUT_INVALID")
         self.assertEqual(fence.revision, 2)
+
+    async def test_fence_revision_mismatch_is_rejected_before_outcome_proof(self) -> None:
+        async def worker(cb):
+            await cb.store_get(self.SHARD)
+            return {"outputs": {"file": "/movie.mp4"}}
+
+        res, _, fence, _ = await self._run_fenced(
+            package_id="drama_studio", action="assemble_episode", inputs={}, worker=worker,
+            ledger={"mergedFile": "/movie.mp4"}, bump_seed=True,
+        )
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.snapshot["error"]["code"], "EPISODE_REVISION_CHANGED")
+        self.assertEqual(fence.revision, 1)
 
     async def test_drama_movie_result_with_storage_conflict_and_unchanged_revision_is_not_success(self) -> None:
         async def conflict_worker(cb):
