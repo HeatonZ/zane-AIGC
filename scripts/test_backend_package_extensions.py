@@ -538,7 +538,8 @@ class ServiceContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
                         pkg_id,
                         StartPackageRunRequest(packageRunId=f"c-{pkg_id}", action="create_series", inputs={}, asyncMode=False),
                         principal=principal, enforce_package_acl=False,
-                        operator_audit={"action": "create_series", "episodeRef": "ref1", "actorUserId": "owner1"}, episode_fence=fence,
+                        operator_audit={"action": "create_series", "episodeRef": "ref1", "actorUserId": "owner1",
+                                        "targetOwnerId": "owner1"}, episode_fence=fence,
                     )
                 self.assertEqual(res.status, "completed")
             else:
@@ -547,9 +548,62 @@ class ServiceContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
                         pkg_id,
                         StartPackageRunRequest(packageRunId=f"c-{pkg_id}", action="create_series", inputs={}, asyncMode=False),
                         principal=principal, enforce_package_acl=False,
-                        operator_audit={"action": "create_series", "episodeRef": "ref1", "actorUserId": "owner1"}, episode_fence=fence,
+                        operator_audit={"action": "create_series", "episodeRef": "ref1", "actorUserId": "owner1",
+                                        "targetOwnerId": "owner1"}, episode_fence=fence,
                     )
                 self.assertEqual(ctx.exception.code, "EPISODE_SCOPE_REQUIRED")
+
+    async def test_second_business_creation_descriptor_is_stored_and_accepted(self) -> None:
+        from backend.domains.packages.creation_authorization import CreationAuthorization, SNAPSHOT_KEY
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+
+        reg = ExtensionRegistry((ExtensionContract(package_ids=("board_pkg",), user_state=True, creation_fence=True),))
+        principal = Principal(user_id="owner2", username="o", role="admin", enabled=True)
+        descriptor = CreationAuthorization(
+            package_id="board_pkg", owner_id="owner2", action="create_board",
+            target_key="owner2/board_1", index_key="owner2/board-state",
+            index_revision=0, guard_key=None, guard_revision=None,
+            provenance_field="createdByOperatorRun", free=True,
+        )
+
+        class SecondBusinessFence:
+            is_creation_fence = True
+            owner_id = "owner2"
+            package_id = "board_pkg"
+            action = "create_board"
+            commit_uncertain = False
+            revision = 0
+
+            async def reauthorize(self):
+                return principal
+
+            def authorization_descriptor(self):
+                return descriptor
+
+            async def get(self, key):
+                return None
+
+            async def set(self, key, value, opts):
+                return {"revision": 1}
+
+            async def commit(self, repo, run_id, inputs, result, completion):
+                return await repo.finalize_package_run(
+                    run_id, status="completed", billable=False, actual_charged_credits=0, snapshot=completion,
+                )
+
+        svc, repo = self._service(extensions=reg)
+        svc._manifests["board_pkg"] = _make_manifest("board_pkg")
+        svc._worker = _InlineWorker(on_run=lambda cb: cb.store_get("board_1"))
+        res = await svc.start_run(
+            "board_pkg",
+            StartPackageRunRequest(packageRunId="board-run", action="create_board", inputs={}, asyncMode=False),
+            principal=principal, enforce_package_acl=False,
+            operator_audit={"action": "create_board", "episodeRef": "ref1", "actorUserId": "owner2",
+                            "targetOwnerId": "owner2"},
+            episode_fence=SecondBusinessFence(),
+        )
+        self.assertEqual(res.status, "completed")
+        self.assertEqual(repo._runs["board-run"].snapshot[SNAPSHOT_KEY], descriptor.to_snapshot())
 
     def test_presentation_repair_only_for_drama_studio(self) -> None:
         ov = {
@@ -1214,6 +1268,21 @@ class CreationFenceTests(unittest.IsolatedAsyncioTestCase):
             series_revision=0, series_value=None, reauthorize=reauth,
         )
         self.assertEqual(fence.package_id, "")
+
+    def test_drama_creation_descriptor_rejects_unknown_action(self) -> None:
+        from backend.domains.packages.creation_fence import CreationFence
+
+        async def reauth():
+            return Principal(user_id="u1", username="u", role="user", enabled=True)
+
+        fence = CreationFence(
+            owner_id="u1", action="delete_series", series="S", episode_no=None,
+            shard="s1", series_shard="series_S", index_revision=0, index_value=None,
+            series_revision=0, series_value=None, reauthorize=reauth, package_id="drama_studio",
+        )
+        with self.assertRaises(ApiError) as ctx:
+            fence.authorization_descriptor()
+        self.assertEqual((ctx.exception.status_code, ctx.exception.code), (403, "EPISODE_SCOPE_REQUIRED"))
 
 
 if __name__ == "__main__":

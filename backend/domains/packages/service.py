@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 import re
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 import uuid
 
 from backend.contracts.registry import OperationResult
@@ -59,7 +59,7 @@ from .models import (
     UpdatePackageConfigRequest,
 )
 from .repo import PackageRepository, StoredLegacyArchive, StoredPackageConfig, StoredPackageKv, StoredPackageRun
-from .creation_fence import CreationFence
+from .creation_authorization import CreationAuthorization, SNAPSHOT_KEY
 from .extensions import ExtensionRegistry, get_default_extension_registry, get_legacy_action_labels
 from .extensions.contract import OutcomeEvidence
 from .input_validation import (
@@ -68,6 +68,9 @@ from .input_validation import (
     validate_package_inputs,
     validate_package_worker_output,
 )
+
+if TYPE_CHECKING:
+    from .creation_fence import CreationFence
 
 _PKG_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 _KV_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
@@ -115,6 +118,12 @@ class EpisodeWriteFence:
     revision: int
     reauthorize: Callable[[], Awaitable[Principal]]
     retake_segment: str | None = None
+
+
+def _as_creation_fence(fence: EpisodeWriteFence | CreationFence | None) -> CreationFence | None:
+    if fence is None or getattr(fence, "is_creation_fence", None) is not True:
+        return None
+    return fence  # type: ignore[return-value]
 
 
 SceneRunBridgeFn = Callable[[dict[str, str], dict[str, Any], PackageExecution], Awaitable[dict[str, Any]]]
@@ -854,7 +863,7 @@ class CodePackageService:
         episode_fence: EpisodeWriteFence | CreationFence | None = None,
     ) -> WorkerCallbacks:
         exec_by_key = {e["key"]: e for e in executors}
-        creation = episode_fence if isinstance(episode_fence, CreationFence) else None
+        creation = _as_creation_fence(episode_fence)
         contract = self._extensions.for_package(package_id)
         if creation and (not (contract and contract.creation_fence) or creation.owner_id != execution.owner_user_id):
             raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "新建目标归属错误")
@@ -1051,14 +1060,22 @@ class CodePackageService:
         # Admins (including the fixed local-owner in single-tenant local mode) have
         # unlimited credits and are exempt from package billing/reservation.
         billable = principal is not None and getattr(principal, "role", None) != "admin"
-        if isinstance(episode_fence, CreationFence):
-            # This typed fence denies every asset, child, export and other write.
+        creation = _as_creation_fence(episode_fence)
+        creation_authorization: CreationAuthorization | None = None
+        if creation is not None:
+            # This fence denies every asset, child, export and other write.
             contract = self._extensions.for_package(package_id)
-            if (not (contract and contract.creation_fence)
-                    or principal is None or principal.user_id != episode_fence.owner_id
-                    or not operator_audit or operator_audit.get("action") != episode_fence.action
-                    or episode_fence.action not in ("create_series", "create_episode")
-                    or merged_inputs.get("action") != episode_fence.action):
+            creation_authorization = creation.authorization_descriptor()
+            if (not isinstance(creation_authorization, CreationAuthorization)
+                    or not (contract and contract.creation_fence)
+                    or principal is None or principal.user_id != creation.owner_id
+                    or creation_authorization.package_id != package_id
+                    or creation_authorization.owner_id != creation.owner_id
+                    or creation_authorization.action != creation.action
+                    or not operator_audit
+                    or operator_audit.get("action") != creation_authorization.action
+                    or merged_inputs.get("action") != creation_authorization.action
+                    or creation_authorization.free is not True):
                 raise ApiError(403, "EPISODE_SCOPE_REQUIRED", "免费新建操作必须明确限定归属及动作")
             billable = False
         owner_id = principal.user_id if principal is not None else None
@@ -1084,6 +1101,8 @@ class CodePackageService:
             max_reserved_credits=reserved_units,
             snapshot={
                 **audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs), "logs": [],
+                **({SNAPSHOT_KEY: creation_authorization.to_snapshot()}
+                   if creation_authorization is not None else {}),
                 # Persist before starting the worker: a successor may boot after our writer session is lost.
                 **({"releaseAdmissionGuard": True} if admission is not None else {}),
             },
@@ -1153,10 +1172,12 @@ class CodePackageService:
                 completion = {
                     **audit_fields, "title": run_title, "inputs": deepcopy(merged_inputs),
                     "result": out.get("result"), "logs": logs,
+                    **({SNAPSHOT_KEY: creation_authorization.to_snapshot()}
+                       if creation_authorization is not None else {}),
                 }
-                if isinstance(episode_fence, CreationFence):
-                    fin = await episode_fence.commit(self._repo, pkg_run_id, merged_inputs,
-                                                     out.get("result"), completion)
+                if creation is not None:
+                    fin = await creation.commit(self._repo, pkg_run_id, merged_inputs,
+                                                out.get("result"), completion)
                 elif episode_fence is not None and operator_audit is not None:
                     # Some legacy native paths log a final storage conflict and still return a movie.
                     # Platform owns reauthorization, authoritative read and the revision gate; the
@@ -1184,7 +1205,7 @@ class CodePackageService:
                     confirmed = confirm(evidence) is True
                     if episode_fence.revision <= initial_episode_revision or not confirmed:
                         raise ApiError(409, "EPISODE_OUTCOME_UNCONFIRMED", "未在该分集确认操作结果；请核对原回执，不要重发")
-                if not isinstance(episode_fence, CreationFence):
+                if creation is None:
                     # Close the window between a DB cancel request and local task notification:
                     # a completion only wins if no cancel request was persisted before it settled.
                     latest = await self._repo.get_package_run(pkg_run_id)
@@ -1222,7 +1243,7 @@ class CodePackageService:
                     return _to_run_response(row, billable=billable, title=man.title, action_labels=self._action_labels)
                 if not isinstance(exc, (Exception, asyncio.CancelledError)):
                     raise
-                creation_unknown = isinstance(episode_fence, CreationFence) and episode_fence.commit_uncertain
+                creation_unknown = creation is not None and creation.commit_uncertain
                 err_code = "EPISODE_OUTCOME_UNCONFIRMED" if creation_unknown else (
                     "PACKAGE_RUN_CANCELLED" if is_cancelled else getattr(exc, "code", "PACKAGE_EXECUTION_FAILED"))
                 if creation_unknown:
@@ -1238,8 +1259,9 @@ class CodePackageService:
                         observed = None
                     if (observed is not None and observed.status == "completed"
                             and observed.snapshot.get("operatorAction") == operator_audit
+                            and creation_authorization is not None
                             and observed.snapshot.get("creationCommitted") == {
-                                "targetKey": episode_fence.owner_id + "/" + episode_fence.shard,
+                                "targetKey": creation_authorization.target_key,
                                 "runId": pkg_run_id,
                             }):
                         return _to_run_response(observed, billable=False, title=man.title, action_labels=self._action_labels)

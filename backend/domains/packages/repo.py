@@ -14,6 +14,7 @@ from backend.core.db import Database
 from backend.core.errors import ApiError
 from backend.domains.auth.service import card_code_id_from_owner
 from backend.domains.credits.units import from_units
+from .creation_authorization import CreationAuthorization, CreationAuthorizationError, SNAPSHOT_KEY
 
 
 def _iso(val: Any) -> str:
@@ -165,19 +166,50 @@ def _creation_checks(target_key: str, index_key: str, index_revision: int,
     return checks
 
 
+def _validated_creation_authorization(
+    package_id: str, owner_user_id: str | None, billable: bool,
+    max_reserved_credits: int, snapshot: dict[str, Any],
+) -> None:
+    if SNAPSHOT_KEY not in snapshot:
+        return
+    try:
+        authorization = CreationAuthorization.from_snapshot(snapshot[SNAPSHOT_KEY])
+    except CreationAuthorizationError as exc:
+        raise ApiError(400, "INVALID_REQUEST", "创建授权描述符无效") from exc
+    audit = snapshot.get("operatorAction")
+    inputs = snapshot.get("inputs")
+    if (authorization.package_id != package_id or authorization.owner_id != owner_user_id
+            or authorization.free is not True or billable or max_reserved_credits != 0
+            or not isinstance(audit, dict) or audit.get("targetOwnerId") != authorization.owner_id
+            or audit.get("action") != authorization.action
+            or not isinstance(inputs, dict) or inputs.get("action") != authorization.action):
+        raise ApiError(400, "INVALID_REQUEST", "创建授权描述符无效")
+
+
 def _check_creation_run(run: StoredPackageRun | None, package_id: str, owner_id: str,
                         run_id: str, target_key: str, target_value: dict[str, Any],
-                        index_key: str, completion: dict[str, Any]) -> StoredPackageRun:
+                        index_key: str, index_revision: int, guard_key: str | None,
+                        guard_revision: int | None, completion: dict[str, Any]) -> StoredPackageRun:
     audit = completion.get("operatorAction")
     if (run is None or run.package_id != package_id or run.owner_user_id != owner_id
             or run.package_run_id != run_id or run.status != "running"
             or run.max_reserved_credits != 0 or run.settled_credits != 0
             or not isinstance(audit, dict) or audit != run.snapshot.get("operatorAction")
             or audit.get("targetOwnerId") != owner_id
-            or audit.get("action") not in ("create_series", "create_episode")
-            or completion.get("creationCommitted") != {"targetKey": target_key, "runId": run_id}
-            or target_value.get("createdByOperatorRun") != run_id
-            or not target_key.startswith(owner_id + "/") or index_key != owner_id + "/episode-state"):
+            or completion.get(SNAPSHOT_KEY) != run.snapshot.get(SNAPSHOT_KEY)
+            or completion.get("creationCommitted") != {"targetKey": target_key, "runId": run_id}):
+        raise _creation_conflict()
+    try:
+        authorization = CreationAuthorization.from_snapshot(run.snapshot.get(SNAPSHOT_KEY))
+    except CreationAuthorizationError as exc:
+        raise _creation_conflict() from exc
+    if (authorization.package_id != package_id or authorization.owner_id != owner_id
+            or authorization.action != audit.get("action")
+            or authorization.target_key != target_key or authorization.index_key != index_key
+            or authorization.index_revision != index_revision
+            or authorization.guard_key != guard_key or authorization.guard_revision != guard_revision
+            or authorization.free is not True
+            or target_value.get(authorization.provenance_field) != run_id):
         raise _creation_conflict()
     return run
 
@@ -257,6 +289,7 @@ class MemoryPackageRepo:
         lease_ttl_seconds: int = 60,
         generation_id: str | None = None,
     ) -> StoredPackageRun:
+        _validated_creation_authorization(package_id, owner_user_id, billable, max_reserved_credits, snapshot)
         async with self._lock:
             if package_run_id in self._runs:
                 raise ApiError(409, "PACKAGE_RUN_ALREADY_EXISTS", "场景包运行 ID 已存在，请直接查询结果")
@@ -486,7 +519,8 @@ class MemoryPackageRepo:
                     await self._credit_repo.active_package_for_code_id(code_id, self._now()) != package_id):
                 raise ApiError(403, "EPISODE_OWNER_AUTH_CHANGED", "分集归属者的授权已失效")
             run = _check_creation_run(self._runs.get(run_id), package_id, owner_id, run_id, target_key,
-                                      target_value, index_key, completion)
+                                      target_value, index_key, index_revision, guard_key, guard_revision,
+                                      completion)
             for key, expected in checks.items():
                 current = self._kv.get((package_id, key))
                 if (current.revision if current else 0) != expected:
@@ -619,6 +653,7 @@ class PostgresPackageRepo:
         lease_ttl_seconds: int = 60,
         generation_id: str | None = None,
     ) -> StoredPackageRun:
+        _validated_creation_authorization(package_id, owner_user_id, billable, max_reserved_credits, snapshot)
         reserved = max_reserved_credits if billable else 0
         async with self._db.write_tx() as cur:
             if self.admission_gate is not None:
@@ -934,7 +969,8 @@ class PostgresPackageRepo:
             """, (run_id,))
             row = await cur.fetchone()
             _check_creation_run(self._run(row) if row is not None else None, package_id, owner_id, run_id,
-                                target_key, target_value, index_key, completion)
+                                target_key, target_value, index_key, index_revision, guard_key,
+                                guard_revision, completion)
             for key, expected in sorted(checks.items()):
                 await cur.execute(
                     "SELECT revision FROM code_package_kv WHERE package_id = %s AND kv_key = %s FOR UPDATE",
