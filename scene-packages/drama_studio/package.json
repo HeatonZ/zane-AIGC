@@ -1,13 +1,13 @@
 {
   "zaneScenePackage": {
     "title": "短剧工坊",
-    "version": "3.11.0",
-    "summary": "面向 Agent 的短剧/漫剧原子化视频生产工具：外部 Agent 主导剧本与编排，工坊提供角色/场景/道具资产、分镜图、动态视频出片、整轨 TTS、审片裁切与轻合片/剪辑工程（.otio）导出。",
-    "description": "面向 Agent 的短剧/漫剧原子化视频生产工具（不做全链路剧情代写或重剪辑）：剧本、分镜策略与创作编排由调用方 Agent 自主主导；工坊按需提供角色/场景/道具资产定妆与音色锁、分镜拆段、逐段/批量视频出片（produce_segment / render_episode）、整轨 TTS（render_voice_tracks）、视听审片与无损裁切，最终既可轻量合片（assemble_episode），也可零渲染导出 export_editing_plan（zane.editing_plan/v1 + .otio）交给外部 NLE / Remotion / 剪辑 Agent 承接。需要纯中性无内置体裁约束时传 format_preset='neutral'。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：外部剧本可直接用 create_episode/update_episode 写入；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 与单格 storyboard_image 逐段出片。",
+    "version": "3.11.1",
+    "summary": "面向 Agent 的 AI 动态短剧/漫剧生产工具：提供角色四视图与音色锁、场景/道具定妆、分镜拆段、Ref2VA/I2V 动态视频分段出片（单段/批量）、角色整轨 TTS、前 3 秒抽帧视听审片、无损裁切/超分补帧，以及轻量拼片或 .otio 专业剪辑工程导出。",
+    "description": "面向 Agent 的 AI 动态短剧/漫剧视频生产工具（不代写剧情、不做重剪辑，所有能力均可按需单步或组合调用）：\n- 资产与音色锁（design_visual_assets / manage_assets）：生成角色四视图设定页/锁脸母图并自动绑定角色音色，沉淀主场景与核心道具。\n- 分镜与动态视频出片（generate_storyboard / produce_segment / render_episode）：调用视频生成模型按段或按镜头表批量生成带角色原声对白（单段最多 3 路说话人音色）的动态视频片段，支持 dry_run 预检与自动质检。\n- 配音与段级精修（render_voice_tracks / review_segment / trim_take / upscale_segment / select_take）：按角色批量生成整轨 TTS，支持 openingSheet 前 3 秒 4fps 穿模审片、无损裁头尾与超分补帧。\n- 合片与 NLE 交接（assemble_episode / export_editing_plan）：支持轻量拼片与压屏字幕/花字叠加，或零渲染导出 zane.editing_plan/v1 与 OpenTimelineIO（.otio）工程交专业剪辑软件精剪。\n- 不需要内置短剧体裁或禁 BGM 约束时传 format_preset='neutral'。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：外部剧本可直接用 create_episode/update_episode 写入；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 与单格 storyboard_image 逐段出片。",
     "adminRuns": {
       "enabled": true,
       "label": "短剧工坊",
-      "description": "短剧工坊独立管理端制作与审片看板：按剧集/分集查看四阶段管线进度（剧本与设定 → 视觉定妆 → 分镜拆段 → 出片与合片）、成片视频与分镜定妆画廊、脚本与底层运行。",
+      "description": "短剧工坊独立管理端审片与排障看板：按剧集/分集查看剧本、定妆资产（角色四视图/音色/场景/道具）、分镜拆段、动态视频分段、视听审片记录与合片/工程导出状态。",
       "uiEntry": "admin-ui/index.html"
     },
     "executors": [
@@ -1343,12 +1343,12 @@
       },
       "hero": {
         "eyebrow": "短剧工坊",
-        "headline": "面向 Agent 的短剧/漫剧原子化视频生产工具",
-        "subline": "按需调用角色/场景/道具定妆、分镜出图、动态视频分段、整轨 TTS 与审片裁切；支持轻合片或导出 .otio 工程交给外部剪辑。"
+        "headline": "AI 动态视频分段出片与审片工具",
+        "subline": "支持角色四视图与音色锁、Ref2VA/I2V 动态视频出片、整轨 TTS、前 3 秒抽帧审片、无损裁切/超分，以及轻拼片或 .otio 工程交接 NLE。"
       },
       "workspace": {
         "title": "短剧工坊",
-        "subtitle": "面向 Agent 的原子化生产工具：按需组合资产定妆、分镜、分段出片、整轨 TTS、审片与轻合片/剪辑工程导出。",
+        "subtitle": "面向 Agent 的动态视频生产工具：按需调用角色四视图与音色锁、分镜、动态视频出片、整轨 TTS、视听审片裁切、超分及轻拼片/.otio 导出。",
         "resultTitle": "当前产出",
         "emptyHint": "建好剧和集（或写好本集剧本）、完成定妆与分镜后，选中任意分段点「出这一段」。",
         "history": true,
@@ -1624,7 +1624,7 @@
     },
     "mcp": {
       "enabled": true,
-      "description": "短剧工坊（v3.11.0）：面向 Agent 的短剧/漫剧原子化视频生产工具集（不做全链路剧情代写或重剪辑，所有动作均可按需组合调用）。核心能力：状态全景查询（inspect_episode）、剧集/分集账本（create_series / create_episode / update_episode）、角色/场景/道具定妆与音色锁（design_visual_assets / manage_assets）、分镜出图（generate_storyboard）、单段预检与动态出片（produce_segment，支持 dry_run=true）、批量出片（render_episode）、按角色整轨 TTS（render_voice_tracks）、视听审片与无损裁切（review_segment / trim_take / select_take）、轻量合片（assemble_episode）及零渲染导出剪辑工程（export_editing_plan，支持 emit_otio=true 供外部 NLE / Remotion / 剪辑 Agent 承接）；卡死分段可用 reset_stale_segments 清理。约束说明：内置短剧体裁默认无 BGM 且注重对白交锋，若不需要任何内置体裁/禁 BGM 约束请传 format_preset='neutral'；文字/金额/印章易乱码请开 symbolic_prop_mode；强情绪请写具体五官动作。",
+      "description": "短剧工坊（v3.11.1）：面向 Agent 的 AI 动态短剧/漫剧视频生产工具集（不代写剧情、不做重剪辑，动作可按需组合调用）。实装能力：① 状态查询与账本（inspect_episode / create_series / create_episode / update_episode / review_story）；② 视觉定妆与音色锁（design_visual_assets / manage_assets，含角色四视图、场景、道具与角色音色绑定）；③ 分镜与动态视频生成（generate_storyboard / produce_segment[dry_run 预检、最多 3 说话人音色、自动抽 openingSheet 4fps] / render_episode 批量出片）；④ 配音与视频精修（render_voice_tracks 按角色整轨 TTS / review_segment 视听审片 / select_take / trim_take 无损裁头尾 / upscale_segment 超分补帧 / reset_stale_segments）；⑤ 交付出口（assemble_episode 轻量拼片与压屏叠加，或 export_editing_plan[emit_otio=true] 零渲染导出 .otio 工程交专业 NLE 精剪）。默认短剧体裁偏向多角色原声对白、无 BGM，传 format_preset='neutral' 可关闭内置体裁约束；文字/金额/印章易乱码请开 symbolic_prop_mode；强情绪写具体五官动作。",
       "resources": [
         {
           "key": "episode-state",
