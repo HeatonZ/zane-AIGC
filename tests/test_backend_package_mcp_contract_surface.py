@@ -78,11 +78,13 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # nested JSON schemas, review_scope/review_gate, and sets idempotentHint=not billable.
     # drama_studio v3.10.0 adds emit_otio and zero-render export_editing_plan, and
     # clarifies the light-assembly boundary in assemble_episode description;
-    # refresh projected_actions/combined only.
-    "combined": "4e3c6f2564e873fe04a9cfc8c9a596e32138964c6baff064c9d7541e82821436",
+    # story_video v3.10.0 adds structured storyboard_frames, prop_assets,
+    # asset_layout, inherit_prev_frame, per-shot framing/binding inputs, and
+    # expanded motion options; refresh projected_actions/projected_resources/combined only.
+    "combined": "670850bcb3f035b79b2a8e244a8d5c992e40cee61d4c22e4f87c1db7ceef66e2",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "a957850b576461182347c2d078751e5ca54fd6a9719d84ab5e5b5d2107c69521",
-    "projected_resources": "97f5c1d56072309286a7ed5c26907529aa033c0394287463725dc5186b34817e",
+    "projected_actions": "bb39c30b777bf313de92b3ba5d04eb6e0d571a52d049992b6b4667a5d059fb99",
+    "projected_resources": "5b0a69dfebfaef0558923f2a23b5128aa475411e2096ec11a76c1adc3db07d78",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
 BASELINE_HTTP_DIGESTS: dict[str, str] = {

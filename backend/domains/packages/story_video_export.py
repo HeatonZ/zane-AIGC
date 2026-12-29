@@ -13,6 +13,7 @@ from backend.engine.providers.video_postproc import run_process
 from .service import PackageExecution
 from .story_video_compose import (
     SubtitleCue,
+    VALID_STORY_MOTIONS,
     build_story_ass,
     build_story_ffmpeg_args,
     distribute_cue_timings,
@@ -41,8 +42,12 @@ async def compose_story_video_export(
     if fps < 12 or fps > 60:
         raise ApiError(400, "INVALID_EXPORT_PLAN", "帧率需在 12 至 60 之间")
     motion = str(plan.get("motion") or "ken_burns").strip().lower()
-    if motion not in ("ken_burns", "static"):
+    if motion not in VALID_STORY_MOTIONS:
         motion = "ken_burns"
+    raw_image_motions = plan.get("imageMotions")
+    image_motions: list[str] | None = None
+    if isinstance(raw_image_motions, list) and len(raw_image_motions) == len(raw_images):
+        image_motions = [str(m or "").strip().lower() for m in raw_image_motions]
     transition = str(plan.get("transition") or "crossfade").strip().lower()
     if transition not in ("crossfade", "cut"):
         transition = "crossfade"
@@ -146,6 +151,7 @@ async def compose_story_video_export(
             fps=fps,
             transition=transition,
             motion=motion,
+            image_motions=image_motions,
             ass_filename=ass_filename,
             output_path=temp,
             filter_script_path=work_dir / "story_filter.ffscript",

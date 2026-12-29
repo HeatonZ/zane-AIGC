@@ -156,6 +156,16 @@ function extractMeta(run) {
       if (u) pushUnique(images, u, a?.assetName || `参考资产 #${i + 1}`);
     });
   }
+  if (Array.isArray(outputs.propAssets)) {
+    outputs.propAssets.forEach((a, i) => {
+      const u = typeof a === "string"
+        ? a
+        : (a?.url || a?.previewUrl || (a?.assetId && Number(a?.assetVersion) > 0
+            ? `/api/v1/assets/${encodeURIComponent(a.assetId)}/versions/${a.assetVersion}/media`
+            : ""));
+      if (u) pushUnique(images, u, a?.assetName || `道具参考 #${i + 1}`);
+    });
+  }
   if (typeof outputs.audio === "string") {
     pushUnique(audios, outputs.audio, action === "generate_bgm" ? "配套纯音乐" : "说书人旁白");
   }

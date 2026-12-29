@@ -2,7 +2,7 @@
  * 视觉定妆与资产库管理动作：generate_assets / manage_assets（list / upsert / remove / revert）。
  * 支持系列级与故事级双作用域沉淀及版本历史回滚。
  */
-import { buildCharacterReferencePrompt, buildSceneReferencePrompt } from "../script.mjs";
+import { buildCharacterReferencePrompt, buildPropReferencePrompt, buildSceneReferencePrompt } from "../script.mjs";
 import { runImageScene } from "../sdk.mjs";
 import {
   archiveAssetVersions,
@@ -40,8 +40,9 @@ export async function generateAssets({ framework, inputs = {}, log }) {
   const ctx = resolveInheritedContext(seriesDoc, storyDoc, inputs);
   const charPrompt = String(inputs.character_prompt ?? ctx.character_prompt ?? "").trim();
   const scenePrompt = String(inputs.scene_prompt ?? "").trim();
-  if (!charPrompt && !scenePrompt) {
-    throw new Error("请提供 character_prompt（主角定妆描述）或 scene_prompt（场景参考描述）");
+  const propPrompt = String(inputs.prop_prompt ?? "").trim();
+  if (!charPrompt && !scenePrompt && !propPrompt) {
+    throw new Error("请提供 character_prompt（主角定妆描述）、scene_prompt（场景参考描述）或 prop_prompt（道具基准描述）");
   }
 
   const styleNegative = resolveEffectiveNegative({
@@ -51,6 +52,7 @@ export async function generateAssets({ framework, inputs = {}, log }) {
 
   const generatedChars = [];
   const generatedScenes = [];
+  const generatedProps = [];
   const runIds = [];
 
   if (charPrompt) {
@@ -59,6 +61,7 @@ export async function generateAssets({ framework, inputs = {}, log }) {
       stylePreset: ctx.style_preset,
       styleLock: ctx.style_lock,
       styleNegative,
+      assetLayout: inputs.asset_layout || "portrait",
     });
     const res = await runImageScene(framework, {
       inputValues: {
@@ -98,6 +101,29 @@ export async function generateAssets({ framework, inputs = {}, log }) {
     runIds.push(res.runId);
   }
 
+  if (propPrompt) {
+    const propName = String(inputs.prop_name || inputs.asset_name || "关键道具参考图").trim();
+    const prompt = buildPropReferencePrompt(propPrompt, ctx.image_style, {
+      stylePreset: ctx.style_preset,
+      styleLock: ctx.style_lock,
+      styleNegative,
+      symbolicPropMode: ctx.symbolic_prop_mode,
+    });
+    const res = await runImageScene(framework, {
+      inputValues: {
+        provider: "auto",
+        prompt,
+        ratio: ctx.ratio,
+        mp: ctx.image_mp,
+      },
+      title: `故事道具基准：${propName}`,
+      log,
+    });
+    const ref = toCompactAssetRef(res.media[0], propName);
+    if (ref) generatedProps.push(ref);
+    runIds.push(res.runId);
+  }
+
   const targetKey = saveScope === "story" ? storyStoreKey(series, episodeNo) : seriesStoreKey(series);
   const fallbackFactory = saveScope === "story"
     ? () => createEmptyStory(series, episodeNo)
@@ -112,6 +138,10 @@ export async function generateAssets({ framework, inputs = {}, log }) {
       doc.scene_assets = mergeAssetList(doc.scene_assets, generatedScenes);
       archiveAssetVersions(doc, "scene_assets", generatedScenes, series);
     }
+    if (generatedProps.length) {
+      doc.prop_assets = mergeAssetList(doc.prop_assets, generatedProps);
+      archiveAssetVersions(doc, "prop_assets", generatedProps, series);
+    }
     doc.updatedAt = new Date().toISOString();
   }, log);
 
@@ -121,7 +151,7 @@ export async function generateAssets({ framework, inputs = {}, log }) {
     await syncSeriesSummary(framework, updated, log);
   }
 
-  const assets = [...generatedChars, ...generatedScenes];
+  const assets = [...generatedChars, ...generatedScenes, ...generatedProps];
   return {
     outputs: {
       action: "generate_assets",
@@ -131,6 +161,7 @@ export async function generateAssets({ framework, inputs = {}, log }) {
       assets,
       characterAssets: generatedChars,
       sceneAssets: generatedScenes,
+      propAssets: generatedProps,
       runIds,
       receipt: {
         mode: "visual_assets",
@@ -175,6 +206,7 @@ export async function manageAssets({ framework, inputs = {}, log }) {
         scope,
         characterAssets: ctx.character_assets,
         sceneAssets: ctx.scene_assets,
+        propAssets: ctx.prop_assets,
         voiceReference: ctx.voice_reference,
         history: (scope === "story" ? storyDoc?.asset_history : seriesDoc?.asset_history) || {},
       },

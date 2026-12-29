@@ -142,6 +142,9 @@ export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
   pushField(receiptItems, "执行模式", receipt.mode);
   if (receipt.imageCount !== undefined) pushField(receiptItems, "静帧数量", receipt.imageCount);
   if (receipt.frameCount !== undefined) pushField(receiptItems, "本次出图数", receipt.frameCount);
+  if (receipt.propRefCount !== undefined && receipt.propRefCount > 0) pushField(receiptItems, "绑定道具数", receipt.propRefCount);
+  pushField(receiptItems, "景别", receipt.shotType);
+  pushField(receiptItems, "机位与构图", receipt.cameraAngle);
   if (receipt.hasCover !== undefined) pushField(receiptItems, "含故事封面", receipt.hasCover ? "是" : "否");
   if (receipt.hasBgm !== undefined) pushField(receiptItems, "含背景音乐", receipt.hasBgm ? "是" : "否");
   pushField(receiptItems, "状态说明", outputs.message);

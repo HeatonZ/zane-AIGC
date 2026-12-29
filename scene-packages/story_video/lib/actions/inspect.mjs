@@ -115,6 +115,7 @@ export async function inspectStory({ framework, inputs = {} }) {
               styleLock: seriesDoc.style_lock || "",
               styleNegative: seriesDoc.style_negative || "",
               symbolicPropMode: Boolean(seriesDoc.symbolic_prop_mode),
+              inheritPrevFrame: Boolean(seriesDoc.inherit_prev_frame),
               ratio: seriesDoc.ratio || "",
               imageMp: seriesDoc.image_mp || "1",
               voice: seriesDoc.voice || "",
@@ -127,12 +128,13 @@ export async function inspectStory({ framework, inputs = {} }) {
         assets: {
           characters: (seriesDoc.character_assets || []).map(compactAssetInfo).filter(Boolean),
           scenes: (seriesDoc.scene_assets || []).map(compactAssetInfo).filter(Boolean),
+          props: (seriesDoc.prop_assets || []).map(compactAssetInfo).filter(Boolean),
           voiceReferences: (seriesDoc.voice_reference || []).map(compactAssetInfo).filter(Boolean),
         },
         storyCount: stories.length,
         stories,
         message: seriesExists
-          ? `系列「${series}」当前共有 ${stories.length} 篇故事、${(seriesDoc.character_assets || []).length} 个主角参考资产与 ${(seriesDoc.scene_assets || []).length} 个场景参考资产。`
+          ? `系列「${series}」当前共有 ${stories.length} 篇故事、${(seriesDoc.character_assets || []).length} 个主角参考资产、${(seriesDoc.scene_assets || []).length} 个场景参考资产与 ${(seriesDoc.prop_assets || []).length} 个道具参考资产。`
           : `系列「${series}」尚未创建。`,
       },
     };
@@ -152,6 +154,17 @@ export async function inspectStory({ framework, inputs = {} }) {
       index: f.index,
       text: f.text || "",
       prompt: f.prompt || "",
+      shotType: f.shotType || "",
+      cameraAngle: f.cameraAngle || "",
+      lighting: f.lighting || "",
+      depthLayers: f.depthLayers || "",
+      action: f.action || "",
+      characterNames: Array.isArray(f.characterNames) ? f.characterNames : [],
+      sceneName: f.sceneName || "",
+      propNames: Array.isArray(f.propNames) ? f.propNames : [],
+      inheritPrevFrame: f.inheritPrevFrame ?? null,
+      motion: f.motion || "",
+      durationWeight: f.durationWeight ?? null,
       selectedTakeId: f.selectedTakeId || null,
       takeCount: Array.isArray(f.takes) ? f.takes.length : 0,
       hasImage: Boolean(selectedImage),
@@ -193,6 +206,7 @@ export async function inspectStory({ framework, inputs = {} }) {
         styleLock: ctx.style_lock,
         styleNegative: ctx.style_negative,
         symbolicPropMode: Boolean(ctx.symbolic_prop_mode),
+        inheritPrevFrame: Boolean(ctx.inherit_prev_frame),
         ratio: ctx.ratio,
         imageMp: ctx.image_mp,
         voice: ctx.voice,
@@ -204,6 +218,7 @@ export async function inspectStory({ framework, inputs = {} }) {
       assets: {
         characters: (ctx.character_assets || []).map(compactAssetInfo).filter(Boolean),
         scenes: (ctx.scene_assets || []).map(compactAssetInfo).filter(Boolean),
+        props: (ctx.prop_assets || []).map(compactAssetInfo).filter(Boolean),
         voiceReferences: (ctx.voice_reference || []).map(compactAssetInfo).filter(Boolean),
       },
       progress: {

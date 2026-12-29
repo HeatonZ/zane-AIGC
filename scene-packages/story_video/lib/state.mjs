@@ -194,9 +194,12 @@ export function createEmptySeries(series) {
     character_prompt: "",
     character_assets: [],
     scene_assets: [],
+    prop_assets: [],
+    inherit_prev_frame: false,
     asset_history: {
       character_assets: {},
       scene_assets: {},
+      prop_assets: {},
       voice_reference: {},
     },
     deleted: false,
@@ -243,9 +246,12 @@ export function createEmptyStory(series, episodeNo) {
     character_prompt: "",
     character_assets: [],
     scene_assets: [],
+    prop_assets: [],
+    inherit_prev_frame: null,
     asset_history: {
       character_assets: {},
       scene_assets: {},
+      prop_assets: {},
       voice_reference: {},
     },
     frames: [],
@@ -337,13 +343,14 @@ export function extractAssetEntityKey(ref, fallback = "default") {
 export function getAssetFieldFromType(rawType) {
   const t = String(rawType || "character").trim().toLowerCase();
   if (["scene", "scenes", "scene_assets", "背景", "场景"].includes(t)) return "scene_assets";
+  if (["prop", "props", "prop_assets", "道具", "物件"].includes(t)) return "prop_assets";
   if (["voice", "voice_reference", "音色", "配音"].includes(t)) return "voice_reference";
   return "character_assets";
 }
 
 export function archiveAssetVersions(doc, field, refs, seriesName) {
   if (!doc.asset_history || typeof doc.asset_history !== "object") {
-    doc.asset_history = { character_assets: {}, scene_assets: {}, voice_reference: {} };
+    doc.asset_history = { character_assets: {}, scene_assets: {}, prop_assets: {}, voice_reference: {} };
   }
   if (!doc.asset_history[field] || typeof doc.asset_history[field] !== "object") {
     doc.asset_history[field] = {};
@@ -373,6 +380,110 @@ export function mergeAssetList(existing = [], incoming = []) {
   return out;
 }
 
+const ASSET_NAME_SUFFIX_RE = /(?:[·・\-—_\s]*(?:定妆参考图|场景参考图|道具参考图|参考图|设定图|设定页|道具图|定妆照|三视图|四视图))$/;
+const INACTIVE_PROP_CONTEXT_RE = /未发光|未亮|熄灭|暗淡|静止|合上|关闭/;
+const ACTIVE_PROP_CONTEXT_RE = /发光|爆发|点亮|激活|燃烧|开启/;
+const INACTIVE_PROP_NAME_RE = /未发光|未亮|熄灭|暗淡|静止|合上|关闭/;
+const ACTIVE_PROP_NAME_RE = /发光|爆发|点亮|激活|燃烧|开启/;
+
+function normalizeAssetDisplayName(raw, seriesName = "") {
+  let text = String(raw ?? "").trim();
+  if (seriesName && text.startsWith(`${seriesName}-`)) {
+    text = text.slice(seriesName.length + 1);
+  }
+  text = text.replace(ASSET_NAME_SUFFIX_RE, "").replace(/[（(][^）)]*[）)]/g, "").trim();
+  return text.toLowerCase();
+}
+
+export function normalizeNameList(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return Array.from(new Set(raw.map((item) => String(item ?? "").trim()).filter(Boolean)));
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith("[")) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return Array.from(new Set(parsed.map((item) => String(item ?? "").trim()).filter(Boolean)));
+        }
+      } catch {
+        // Fall through to delimiter splitting.
+      }
+    }
+    return Array.from(new Set(trimmed.split(/[\n,，、;；]+/).map((item) => item.trim()).filter(Boolean)));
+  }
+  return [];
+}
+
+export function filterAssetsForShot(assets = [], {
+  explicitNames = [],
+  contextText = "",
+  matchByContext = false,
+  seriesName = "",
+} = {}) {
+  const list = Array.isArray(assets) ? assets.filter(Boolean) : [];
+  if (!list.length) return [];
+
+  const targets = normalizeNameList(explicitNames)
+    .map((name) => ({
+      raw: name.toLowerCase(),
+      norm: normalizeAssetDisplayName(name, seriesName),
+    }))
+    .filter((entry) => entry.raw);
+
+  if (targets.length) {
+    return list.filter((ref) => {
+      const rawName = typeof ref === "object" ? String(ref.assetName || ref.name || "").trim() : String(ref || "").trim();
+      const rawLower = rawName.toLowerCase();
+      const normName = normalizeAssetDisplayName(rawName, seriesName);
+      const assetId = typeof ref === "object" ? String(ref.assetId || "").trim().toLowerCase() : "";
+      return targets.some((t) => {
+        if (assetId && assetId === t.raw) return true;
+        if (rawLower && (rawLower === t.raw || rawLower.includes(t.raw) || t.raw.includes(rawLower))) return true;
+        if (normName && t.norm && (normName === t.norm || normName.includes(t.norm) || t.norm.includes(normName))) return true;
+        return false;
+      });
+    });
+  }
+
+  if (!matchByContext) {
+    return list;
+  }
+
+  const ctxLower = String(contextText || "").toLowerCase();
+  if (!ctxLower.trim()) return [];
+
+  const matched = list.filter((ref) => {
+    const rawName = typeof ref === "object" ? String(ref.assetName || ref.name || "").trim() : String(ref || "").trim();
+    const normName = normalizeAssetDisplayName(rawName, seriesName);
+    return normName.length >= 2 && ctxLower.includes(normName);
+  });
+
+  if (matched.length <= 1) return matched;
+
+  const propLabel = (ref) => (typeof ref === "object" ? String(ref.assetName || ref.name || "") : String(ref || ""));
+  const wantsInactive = INACTIVE_PROP_CONTEXT_RE.test(ctxLower);
+  const wantsActive = !wantsInactive && ACTIVE_PROP_CONTEXT_RE.test(ctxLower);
+  const hasInactiveVariant = matched.some((ref) => INACTIVE_PROP_NAME_RE.test(propLabel(ref)));
+  const hasActiveVariant = matched.some((ref) => ACTIVE_PROP_NAME_RE.test(propLabel(ref)) && !INACTIVE_PROP_NAME_RE.test(propLabel(ref)));
+
+  if (wantsInactive && hasInactiveVariant && hasActiveVariant) {
+    return matched.filter((ref) => {
+      const name = propLabel(ref);
+      const isInactive = INACTIVE_PROP_NAME_RE.test(name);
+      const isActive = !isInactive && ACTIVE_PROP_NAME_RE.test(name);
+      return !isActive;
+    });
+  }
+  if (wantsActive && hasActiveVariant && hasInactiveVariant) {
+    return matched.filter((ref) => !INACTIVE_PROP_NAME_RE.test(propLabel(ref)));
+  }
+  return matched;
+}
+
 export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
   const s = seriesDoc || {};
   const e = storyDoc || {};
@@ -397,6 +508,7 @@ export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
 
   const characterAssets = mergeAssetList(s.character_assets, e.character_assets);
   const sceneAssets = mergeAssetList(s.scene_assets, e.scene_assets);
+  const propAssets = mergeAssetList(s.prop_assets, e.prop_assets);
   const voiceReference = mergeAssetList(s.voice_reference, e.voice_reference);
 
   return {
@@ -408,6 +520,7 @@ export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
     style_lock: pickStr("style_lock", ""),
     style_negative: pickStr("style_negative", ""),
     symbolic_prop_mode: pickBool("symbolic_prop_mode", false),
+    inherit_prev_frame: pickBool("inherit_prev_frame", false),
     ratio: normalizeRatioOption(pickStr("ratio", "9:16 (Portrait Widescreen)")),
     image_mp: normalizeMpOption(pickStr("image_mp", "1")),
     voice: pickStr("voice", DEFAULT_AUDIOCPP_VOICE_DESCRIPTION),
@@ -425,6 +538,7 @@ export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
     character_prompt: pickStr("character_prompt", ""),
     character_assets: characterAssets,
     scene_assets: sceneAssets,
+    prop_assets: propAssets,
   };
 }
 
@@ -488,8 +602,10 @@ export async function syncSeriesSummary(framework, seriesDoc, log) {
       ratio: seriesDoc.ratio,
       voice: seriesDoc.voice,
       symbolic_prop_mode: Boolean(seriesDoc.symbolic_prop_mode),
+      inherit_prev_frame: Boolean(seriesDoc.inherit_prev_frame),
       characterAssetCount: Array.isArray(seriesDoc.character_assets) ? seriesDoc.character_assets.length : 0,
       sceneAssetCount: Array.isArray(seriesDoc.scene_assets) ? seriesDoc.scene_assets.length : 0,
+      propAssetCount: Array.isArray(seriesDoc.prop_assets) ? seriesDoc.prop_assets.length : 0,
       updatedAt: seriesDoc.updatedAt,
     };
   }, log);

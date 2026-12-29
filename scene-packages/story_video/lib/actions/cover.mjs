@@ -9,6 +9,7 @@ import {
   assetRefIdentity,
   createEmptySeries,
   createEmptyStory,
+  filterAssetsForShot,
   getSelectedFrameImage,
   loadDoc,
   nextTakeId,
@@ -24,10 +25,15 @@ import {
 } from "../state.mjs";
 import { resolveEffectiveNegative, resolveEffectiveStyle } from "../style_presets.mjs";
 
-function collectCoverReferences(ctx, storyDoc, extraRefs = []) {
+function collectCoverReferences(ctx, storyDoc, extraRefs = [], coverContextText = "") {
   const manualRefs = normalizeMediaList(extraRefs).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const charRefs = (ctx.character_assets || []).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const sceneRefs = (ctx.scene_assets || []).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const propRefs = filterAssetsForShot(ctx.prop_assets, {
+    contextText: coverContextText,
+    matchByContext: true,
+    seriesName: storyDoc?.series || "",
+  }).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const frameRefs = (storyDoc.frames || [])
     .map((f) => toRuntimeMediaRef(getSelectedFrameImage(f)))
     .filter(Boolean)
@@ -35,7 +41,7 @@ function collectCoverReferences(ctx, storyDoc, extraRefs = []) {
 
   const combined = [];
   const seen = new Set();
-  for (const ref of [...manualRefs, ...charRefs, ...sceneRefs, ...frameRefs]) {
+  for (const ref of [...manualRefs, ...charRefs, ...sceneRefs, ...propRefs, ...frameRefs]) {
     const id = assetRefIdentity(ref);
     if (!id || seen.has(id)) continue;
     seen.add(id);
@@ -45,6 +51,7 @@ function collectCoverReferences(ctx, storyDoc, extraRefs = []) {
   return {
     refs: combined,
     hasCharacterRef: manualRefs.length > 0 || charRefs.length > 0,
+    hasPropRef: propRefs.length > 0,
   };
 }
 
@@ -70,7 +77,12 @@ export async function generateCover({ framework, inputs = {}, log }) {
     styleNegative: ctx.style_negative,
   });
   const coverRatio = normalizeRatioOption(inputs.cover_ratio || ctx.ratio, ctx.ratio);
-  const { refs, hasCharacterRef } = collectCoverReferences(ctx, storyDoc, inputs.reference_images);
+  const coverContextText = [
+    inputs.cover_prompt || "",
+    inputs.cover_title || storyDoc.title || "",
+    Array.isArray(storyDoc.storyLines) ? storyDoc.storyLines.slice(0, 3).join(" ") : "",
+  ].filter(Boolean).join(" ");
+  const { refs, hasCharacterRef } = collectCoverReferences(ctx, storyDoc, inputs.reference_images, coverContextText);
 
   const finalPrompt = buildCoverPrompt({
     coverPrompt: inputs.cover_prompt,

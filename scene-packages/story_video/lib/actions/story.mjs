@@ -74,6 +74,9 @@ function applyStoryFields(doc, seriesDoc, inputs) {
   if (inputs.symbolic_prop_mode !== undefined && inputs.symbolic_prop_mode !== "") {
     doc.symbolic_prop_mode = normalizeBool(inputs.symbolic_prop_mode, false);
   }
+  if (inputs.inherit_prev_frame !== undefined && inputs.inherit_prev_frame !== "") {
+    doc.inherit_prev_frame = normalizeBool(inputs.inherit_prev_frame, false);
+  }
   if (inputs.ratio !== undefined && String(inputs.ratio).trim()) {
     doc.ratio = normalizeRatioOption(inputs.ratio);
   }
@@ -115,6 +118,13 @@ function applyStoryFields(doc, seriesDoc, inputs) {
     doc.character_assets = mergeAssetList(doc.character_assets, uploadedRefs);
   }
 
+  const uploadedProps = normalizeMediaList(inputs.prop_assets)
+    .map((item) => toCompactAssetRef(item, "道具参考图"))
+    .filter(Boolean);
+  if (uploadedProps.length) {
+    doc.prop_assets = mergeAssetList(doc.prop_assets, uploadedProps);
+  }
+
   const uploadedVoice = normalizeMediaList(inputs.voice_audio);
   if (uploadedVoice.length) {
     doc.narration = {
@@ -132,6 +142,11 @@ function applyStoryFields(doc, seriesDoc, inputs) {
 
   const hasNewStory = inputs.story !== undefined && String(inputs.story).trim() !== "";
   const hasNewPrompts = inputs.image_prompts !== undefined && String(inputs.image_prompts).trim() !== "";
+  const hasNewStoryboard = inputs.storyboard_frames !== undefined && inputs.storyboard_frames !== null && (
+    Array.isArray(inputs.storyboard_frames)
+      ? inputs.storyboard_frames.length > 0
+      : String(inputs.storyboard_frames).trim() !== ""
+  );
   if (hasNewStory) {
     const rawStory = String(inputs.story).trim();
     const lines = splitStoryIntoLines(rawStory);
@@ -142,8 +157,8 @@ function applyStoryFields(doc, seriesDoc, inputs) {
     doc.storyLines = lines;
   }
 
-  if (hasNewStory || hasNewPrompts || !Array.isArray(doc.frames) || !doc.frames.length) {
-    const planned = buildFramePlan(inputs.image_prompts, doc.storyLines || [], effectiveStyle);
+  if (hasNewStory || hasNewPrompts || hasNewStoryboard || !Array.isArray(doc.frames) || !doc.frames.length) {
+    const planned = buildFramePlan(inputs.image_prompts, doc.storyLines || [], effectiveStyle, inputs.storyboard_frames);
     if (planned.length) {
       doc.frames = reconcileFrames(doc.frames, planned);
     }
@@ -250,6 +265,17 @@ export async function createStory({ framework, inputs = {}, log }) {
         frameId: f.frameId,
         text: f.text,
         prompt: f.prompt,
+        ...(f.shotType ? { shotType: f.shotType } : {}),
+        ...(f.cameraAngle ? { cameraAngle: f.cameraAngle } : {}),
+        ...(f.lighting ? { lighting: f.lighting } : {}),
+        ...(f.depthLayers ? { depthLayers: f.depthLayers } : {}),
+        ...(f.action ? { action: f.action } : {}),
+        ...(Array.isArray(f.characterNames) && f.characterNames.length ? { characterNames: f.characterNames } : {}),
+        ...(f.sceneName ? { sceneName: f.sceneName } : {}),
+        ...(Array.isArray(f.propNames) && f.propNames.length ? { propNames: f.propNames } : {}),
+        ...(f.inheritPrevFrame !== null && f.inheritPrevFrame !== undefined ? { inheritPrevFrame: Boolean(f.inheritPrevFrame) } : {}),
+        ...(f.motion ? { motion: f.motion } : {}),
+        ...(f.durationWeight ? { durationWeight: f.durationWeight } : {}),
         takeCount: f.takes.length,
       })),
       warnings,

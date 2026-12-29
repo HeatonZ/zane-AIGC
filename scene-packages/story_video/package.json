@@ -1,9 +1,9 @@
 {
   "zaneScenePackage": {
     "title": "故事视频",
-    "version": "3.9.0",
-    "summary": "只做工具的静帧故事视频工坊：剧情与分镜由调用方 Agent 传入，工坊负责系列账本、定妆资产、逐镜抽卡选片、配音/配乐缓存、封面与合片，不做剧情代写或叙事内容门禁。",
-    "description": "面向 Agent 与创作者的纯工具化静帧故事视频工坊（纯 Bun + ESM）：\n\n1. 剧情与创作完全由调用方主导：create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED），工坊不做剧情代写、不做赛道写作规范强制校验、也不再设置叙事硬门禁。\n2. 一键直出（create_story_video）：传入文案（或配音）、配图（或画面提示词）与可选配乐，直接合成 MP4（可选 with_cover 同时出封面），仅返回非阻断的口播与节奏工程提示。\n3. 系列与故事账本（create_series / update_series / create_story / update_story / inspect_story / review_story）：系列级画风锁、音色与定妆参考图配置一次，全系列自动继承；inspect_story 提供单次只读全景进度查询与下一步建议；review_story 仅运行纯本地口播与节奏工程体检。\n4. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n5. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用。\n6. 默认参数与提示：默认 image_mp=1（走 auto 智能路由，2/4 走本地高清生图）；默认 audio.cpp voice_design 中文声音描述；招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
+    "version": "3.10.0",
+    "summary": "只做工具的分镜级故事视频工坊：支持结构化镜头卡（景别/机位/光影/纵深/动作）、道具资产库（prop_assets）、跨镜连续性锚定与多种镜头运镜，不做剧情代写或叙事内容门禁。",
+    "description": "面向 Agent 与创作者的纯工具化静帧故事视频工坊（纯 Bun + ESM）：\n\n1. 剧情与创作完全由调用方主导：create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED），工坊不做剧情代写、不做赛道写作规范强制校验、也不再设置叙事硬门禁。\n2. 一键直出（create_story_video）：传入文案（或配音）、配图/提示词或结构化分镜镜头卡（storyboard_frames）与可选配乐，直接合成 MP4（可选 with_cover 同时出封面），仅返回非阻断的口播与节奏工程提示。\n3. 系列与故事账本（create_series / update_series / create_story / update_story / inspect_story / review_story）：系列级画风锁、音色、定妆/场景/道具参考图与跨镜连续性设置配置一次，全系列自动继承；inspect_story 提供单次只读全景进度查询与下一步建议；review_story 仅运行纯本地口播与节奏工程体检。\n4. 定妆/场景/道具资产与版本回滚（generate_assets / manage_assets）：沉淀主角（支持 turnaround 三视图设定页）、场景与关键道具（prop_assets）基准图，支持按镜精准绑定、防误绑与历史版本回滚。\n5. 逐镜分镜抽卡、运镜与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：每镜支持景别/机位/光影/纵深/微表情动作、上一镜连续性锁与独立运镜（cinematic / zoom_in / zoom_out / pan_left / pan_right / tilt_up / tilt_down / dramatic_push / static），单张静帧与封面均可独立重抽多版选片，旁白与配乐缓存复用。\n6. 默认参数与提示：默认 image_mp=1（走 auto 智能路由，2/4 走本地高清生图）；默认 audio.cpp voice_design 中文声音描述；招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
     "adminRuns": {
       "enabled": true,
       "label": "故事视频",
@@ -296,11 +296,19 @@
       {
         "key": "motion",
         "type": "select",
-        "label": "画面动效",
+        "label": "画面动效（全局默认，单镜可覆盖）",
         "required": false,
         "options": [
           "ken_burns",
-          "static"
+          "cinematic",
+          "static",
+          "zoom_in",
+          "zoom_out",
+          "pan_left",
+          "pan_right",
+          "tilt_up",
+          "tilt_down",
+          "dramatic_push"
         ],
         "defaultValue": "ken_burns"
       },
@@ -388,6 +396,147 @@
         "required": false
       },
       {
+        "key": "prop_prompt",
+        "type": "textarea",
+        "label": "关键道具基准描述（generate_assets 阶段可选）",
+        "required": false
+      },
+      {
+        "key": "prop_name",
+        "type": "text",
+        "label": "关键道具参考图名称（generate_assets 可选）",
+        "required": false,
+        "maximum": 60
+      },
+      {
+        "key": "asset_layout",
+        "type": "select",
+        "label": "主角定妆图版式（portrait 半身定妆 / turnaround 三视图设定页）",
+        "required": false,
+        "options": [
+          "portrait",
+          "turnaround"
+        ],
+        "defaultValue": "portrait"
+      },
+      {
+        "key": "prop_assets",
+        "type": "image_list",
+        "label": "关键道具参考图（可选；按镜上下文或 prop_names 精准绑定，避免串镜）",
+        "required": false,
+        "maximum": 16
+      },
+      {
+        "key": "storyboard_frames",
+        "type": "json",
+        "label": "结构化分镜镜头卡数组（可选；含 frame_id、text、prompt、shot_type、camera_angle、lighting、depth_layers、shot_action、character_names、scene_name、prop_names、inherit_prev_frame、motion、duration_weight）",
+        "required": false,
+        "items": {
+          "type": "object",
+          "properties": {
+            "frame_id": { "type": "string", "maxLength": 24 },
+            "text": { "type": "string", "maxLength": 400 },
+            "prompt": { "type": "string", "maxLength": 1000 },
+            "shot_type": { "type": "string", "maxLength": 80 },
+            "camera_angle": { "type": "string", "maxLength": 120 },
+            "lighting": { "type": "string", "maxLength": 160 },
+            "depth_layers": { "type": "string", "maxLength": 200 },
+            "shot_action": { "type": "string", "maxLength": 240 },
+            "action": { "type": "string", "maxLength": 240 },
+            "character_names": { "type": "array", "items": { "type": "string", "maxLength": 60 }, "maxItems": 8 },
+            "scene_name": { "type": "string", "maxLength": 60 },
+            "prop_names": { "type": "array", "items": { "type": "string", "maxLength": 60 }, "maxItems": 8 },
+            "inherit_prev_frame": { "type": "boolean" },
+            "motion": { "type": "string", "maxLength": 32 },
+            "duration_weight": { "type": "number", "minimum": 0.2, "maximum": 10 }
+          },
+          "additionalProperties": false
+        }
+      },
+      {
+        "key": "shot_type",
+        "type": "text",
+        "label": "单镜景别（produce_frame 可选，如 极端特写 / 中近景 / 低机位全景）",
+        "required": false,
+        "maximum": 80
+      },
+      {
+        "key": "camera_angle",
+        "type": "text",
+        "label": "单镜机位与构图（produce_frame 可选，如 过肩仰拍三分法 / 斜角俯拍）",
+        "required": false,
+        "maximum": 120
+      },
+      {
+        "key": "lighting",
+        "type": "text",
+        "label": "单镜光影与明暗（produce_frame 可选，如 暖烛主光+冷蓝轮廓光）",
+        "required": false,
+        "maximum": 160
+      },
+      {
+        "key": "depth_layers",
+        "type": "text",
+        "label": "单镜前中后景纵深分层（produce_frame 可选）",
+        "required": false,
+        "maximum": 200
+      },
+      {
+        "key": "shot_action",
+        "type": "textarea",
+        "label": "单镜微表情与物理动作（produce_frame 可选，请勿使用顶层 action）",
+        "required": false
+      },
+      {
+        "key": "character_names",
+        "type": "json",
+        "label": "本镜绑定角色名列表（produce_frame 可选；留空则继承全部角色参考）",
+        "required": false,
+        "items": { "type": "string", "maxLength": 60 },
+        "maxItems": 8
+      },
+      {
+        "key": "prop_names",
+        "type": "json",
+        "label": "本镜绑定道具名列表（produce_frame 可选；留空则按本镜文本自动匹配道具）",
+        "required": false,
+        "items": { "type": "string", "maxLength": 60 },
+        "maxItems": 8
+      },
+      {
+        "key": "inherit_prev_frame",
+        "type": "boolean",
+        "label": "跨镜连续性锚定：将上一镜作为第 1 张参考图",
+        "required": false,
+        "defaultValue": false
+      },
+      {
+        "key": "frame_motion",
+        "type": "select",
+        "label": "单镜运镜覆盖（produce_frame 可选）",
+        "required": false,
+        "options": [
+          "ken_burns",
+          "cinematic",
+          "static",
+          "zoom_in",
+          "zoom_out",
+          "pan_left",
+          "pan_right",
+          "tilt_up",
+          "tilt_down",
+          "dramatic_push"
+        ]
+      },
+      {
+        "key": "duration_weight",
+        "type": "number",
+        "label": "单镜时长权重（produce_frame 可选，默认 1，影响合片切镜节奏）",
+        "required": false,
+        "minimum": 0.2,
+        "maximum": 10
+      },
+      {
         "key": "reference_images",
         "type": "image_list",
         "label": "人物/画风参考图（可选；传入后直接锁定全部分镜的人物与画风）",
@@ -441,11 +590,12 @@
       {
         "key": "asset_type",
         "type": "select",
-        "label": "资产类别（character / scene / voice）",
+        "label": "资产类别（character / scene / prop / voice）",
         "required": false,
         "options": [
           "character",
           "scene",
+          "prop",
           "voice"
         ],
         "defaultValue": "character"
@@ -575,7 +725,7 @@
     },
     "mcp": {
       "enabled": true,
-      "description": "纯工具化静帧故事视频工作坊（v3.9.0）：剧情与分镜由调用方 Agent 自主传入，工坊只负责系列账本、定妆资产、逐镜出图/选片、配音/配乐缓存、封面制作与合片，不再代写剧情或设置叙事硬门禁。create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED）；create_story_video / create_story / update_story / review_story 仅执行纯本地口播与节奏工程体检（空文案、剧本冒号对白、字幕行长、静帧密度、预计时长），异常只写 warnings 绝不阻断出片。inspect_story 提供单次只读全景查询与下一步建议。默认 image_mp=1（auto 智能路由）；文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
+      "description": "纯工具化分镜级故事视频工作坊（v3.10.0）：剧情与结构化分镜镜头卡由调用方 Agent 自主传入，工坊负责系列账本、定妆/场景/道具资产库（prop_assets）、按镜防误绑与上一镜连续性锚定、逐镜出图/选片、配音/配乐缓存、封面制作、多样镜头运镜与合片。create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED）；异常口播体检只写 warnings 绝不阻断出片。inspect_story 提供单次只读全景查询（含 assets.props 与分镜元数据）。默认 image_mp=1（auto 智能路由）；文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
       "resources": [
         {
           "key": "story-state",
@@ -613,13 +763,16 @@
             "voice_reference",
             "image_mp",
             "image_prompts",
+            "storyboard_frames",
             "image_style",
             "style_preset",
             "style_lock",
             "style_negative",
             "symbolic_prop_mode",
+            "inherit_prev_frame",
             "character_prompt",
             "reference_images",
+            "prop_assets",
             "with_cover",
             "cover_prompt",
             "cover_title",
@@ -641,6 +794,7 @@
             "style_lock",
             "style_negative",
             "symbolic_prop_mode",
+            "inherit_prev_frame",
             "ratio",
             "image_mp",
             "voice",
@@ -655,7 +809,8 @@
             "motion",
             "transition",
             "character_prompt",
-            "reference_images"
+            "reference_images",
+            "prop_assets"
           ],
           "requiredFields": [
             "series"
@@ -675,6 +830,7 @@
             "style_lock",
             "style_negative",
             "symbolic_prop_mode",
+            "inherit_prev_frame",
             "ratio",
             "image_mp",
             "voice",
@@ -689,7 +845,8 @@
             "motion",
             "transition",
             "character_prompt",
-            "reference_images"
+            "reference_images",
+            "prop_assets"
           ],
           "requiredFields": [
             "series"
@@ -724,6 +881,7 @@
             "story",
             "constraints",
             "image_prompts",
+            "storyboard_frames",
             "images",
             "voice_audio",
             "style_preset",
@@ -731,6 +889,7 @@
             "style_lock",
             "style_negative",
             "symbolic_prop_mode",
+            "inherit_prev_frame",
             "ratio",
             "image_mp",
             "voice",
@@ -744,7 +903,8 @@
             "motion",
             "transition",
             "character_prompt",
-            "reference_images"
+            "reference_images",
+            "prop_assets"
           ],
           "requiredFields": [
             "series"
@@ -767,11 +927,13 @@
             "story",
             "constraints",
             "image_prompts",
+            "storyboard_frames",
             "style_preset",
             "image_style",
             "style_lock",
             "style_negative",
             "symbolic_prop_mode",
+            "inherit_prev_frame",
             "ratio",
             "image_mp",
             "voice",
@@ -783,7 +945,8 @@
             "bgm_prompt",
             "bgm_volume",
             "motion",
-            "transition"
+            "transition",
+            "prop_assets"
           ],
           "requiredFields": [
             "series",
@@ -843,15 +1006,18 @@
         {
           "action": "generate_assets",
           "toolName": "generate_assets",
-          "description": "生成主角定妆照或主场景基准参考图，并沉淀至系列或故事资产库以锁定全片一致性。",
+          "description": "生成主角定妆照（支持 turnaround 三视图设定页）、主场景基准参考图或关键道具基准设定图（prop_prompt），并沉淀至系列或故事资产库以锁定全片一致性。",
           "inputFields": [
             "series",
             "episode_no",
             "save_scope",
             "character_prompt",
+            "asset_layout",
             "scene_prompt",
+            "prop_prompt",
             "asset_name",
             "scene_name",
+            "prop_name",
             "style_preset",
             "image_style",
             "style_lock",
@@ -889,12 +1055,23 @@
         {
           "action": "produce_frame",
           "toolName": "produce_frame",
-          "description": "生成或重抽指定静帧（如 f01、f02，或传 all 补齐全部缺失静帧），追加新版本 take 并设为当前选中。",
+          "description": "生成或重抽指定分镜关键帧（如 f01、f02，或传 all 补齐全部缺失静帧），支持景别/机位/光影/纵深/动作、按镜绑定角色/场景/道具、上一镜连续性锚定与单镜运镜权重，追加新版本 take 并设为当前选中。",
           "inputFields": [
             "series",
             "episode_no",
             "frame_id",
             "frame_prompt",
+            "shot_type",
+            "camera_angle",
+            "lighting",
+            "depth_layers",
+            "shot_action",
+            "character_names",
+            "scene_name",
+            "prop_names",
+            "inherit_prev_frame",
+            "frame_motion",
+            "duration_weight",
             "reference_images",
             "style_preset",
             "image_style",
