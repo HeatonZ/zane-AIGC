@@ -311,6 +311,9 @@ export async function inspectEpisode({ framework, inputs }) {
       panelCount: seg.panel_count ?? (Array.isArray(seg.panels) ? seg.panels.length : null),
       hasStoryboard,
       storyboardImage: seg.storyboard_image ? compactRefInfo(seg.storyboard_image, series) : null,
+      hasLockedVoice: Array.isArray(seg.voice_lines) && seg.voice_lines.length > 0,
+      voiceDurationSec: Number.isFinite(Number(seg.voice_duration_sec)) ? Number(seg.voice_duration_sec) : null,
+      recommendedSeconds: Number.isFinite(Number(seg.recommended_seconds)) ? Number(seg.recommended_seconds) : null,
       takesCount: takes.length,
       activeTakeId: seg.activeTakeId || null,
       speakers: Array.isArray(seg.speakers) ? seg.speakers : [],
@@ -452,6 +455,16 @@ export async function inspectEpisode({ framework, inputs }) {
     segments,
     pendingHumanAudioSegments,
     staleRunningSegments,
+    animatic: epDoc.animatic
+      ? {
+          file: epDoc.animatic.file || epDoc.animatic.url || null,
+          url: epDoc.animatic.url || epDoc.animatic.file || null,
+          durationSec: epDoc.animatic.durationSec ?? null,
+          shotCount: epDoc.animatic.shotCount ?? null,
+          subtitleCount: epDoc.animatic.subtitleCount ?? null,
+          at: epDoc.animatic.at || null,
+        }
+      : null,
     mergedEpisode: {
       mergedFile,
       mergedAt: epDoc.mergedAt || null,

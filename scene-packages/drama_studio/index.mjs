@@ -5,9 +5,10 @@
  * - 建集/写稿：create_series / create_episode / update_episode（剧本由外部提供）
  * - 定妆：generate_assets
  * - 分镜与分段出片：generate_storyboard / run_segment / render_episode / select_take / upscale_segment
- * - 整轨 TTS：render_voice_tracks
+ * - 预配音与静态预演：render_voice_tracks / render_animatic
  * - 整集拼片：assemble_episode（含 editing_plan 导入）
  */
+import { renderAnimatic } from "./lib/actions/animatic.mjs";
 import { generateAssets } from "./lib/actions/assets.mjs";
 import { exportEditingPlan, rebuildEpisode } from "./lib/actions/assemble.mjs";
 import { createEpisode, deleteEpisode, updateEpisode } from "./lib/actions/episode.mjs";
@@ -44,6 +45,7 @@ export default function createPackage(framework) {
     select_take: (ctx) => selectTake(ctx),
     trim_take: (ctx) => trimTake(ctx),
     render_voice_tracks: (ctx) => renderVoiceTracks(ctx),
+    render_animatic: (ctx) => renderAnimatic(ctx),
     upscale_segment: (ctx) => upscaleSegment(ctx),
     rebuild_episode: (ctx) => rebuildEpisode(ctx),
     assemble_episode: (ctx) => rebuildEpisode(ctx),

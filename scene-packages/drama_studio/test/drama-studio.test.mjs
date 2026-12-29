@@ -4376,12 +4376,12 @@ describe("drama_studio full pipeline", () => {
     expect(insp.outputs.plannedDurationSec).toBe(600);
   });
 
-  test("v3.12.1 manifest strictly describes real dynamic video, voice-lock, postproc, .otio, and native audio features without Remotion overlap", async () => {
+  test("v3.13.0 manifest strictly describes real dynamic video, voice-lock, postproc, .otio, and native audio features without Remotion overlap", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     const spec = pkgJson.zaneScenePackage;
-    expect(spec.version).toBe("3.12.1");
+    expect(spec.version).toBe("3.13.0");
     expect(spec.title).toBe("短剧工坊");
     for (const text of [spec.summary, spec.description, spec.mcp.description]) {
       expect(text).not.toContain("Remotion");

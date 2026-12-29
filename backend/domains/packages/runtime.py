@@ -632,7 +632,7 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
             )
 
         if file is not None:
-            if file not in ("editing_plan_v1.json", "edit_result.json", "episode.otio") and re.fullmatch(
+            if file not in ("editing_plan_v1.json", "edit_result.json", "episode.otio", "animatic.mp4") and re.fullmatch(
                 r"editing_media/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", file
             ) is None:
                 raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")

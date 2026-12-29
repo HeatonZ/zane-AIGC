@@ -44,6 +44,48 @@ export function createMockFramework(sceneHandlers = {}) {
           sources: stored.tracks, durationSec: duration, mixFilter: "mock", h3Children: plan.clips },
         qc: derived.qc ?? { probe: { durationSec: duration, hasAudio: stored.tracks.length > 0 } } };
     }
+    if (plan.kind === "segment-audio" && plan.phase === "probe") {
+      const tracks = Array.isArray(plan.tracks) ? plan.tracks : [];
+      const gap = Number.isFinite(Number(plan.trackGapSec)) ? Number(plan.trackGapSec) : 0;
+      const probedTracks = tracks.map((t, idx) => ({
+        ...t,
+        durationSec: 2.1,
+        sha256: `mock-sha-${idx}`,
+        model: "mock-audiocpp",
+      }));
+      const total = probedTracks.reduce((sum, t) => sum + t.durationSec, 0) + gap * Math.max(0, probedTracks.length - 1);
+      return { tracks: probedTracks, totalDurationSec: Math.round(total * 1000000) / 1000000, trackGapSec: gap, count: probedTracks.length };
+    }
+    if (plan.kind === "animatic-video") {
+      const shots = Array.isArray(plan.shots) ? plan.shots : [];
+      let cursor = 0;
+      const summaries = shots.map((shot) => {
+        const dur = Number.isFinite(Number(shot.durationSec)) && Number(shot.durationSec) > 0
+          ? Number(shot.durationSec)
+          : (Array.isArray(shot.audios) && shot.audios.length ? shot.audios.length * 2.1 + (plan.padSec ?? 0.4) : (plan.defaultSilentSec ?? 3.0));
+        const start = cursor;
+        cursor += dur;
+        return {
+          segment: shot.segment,
+          startSec: Math.round(start * 1000) / 1000,
+          endSec: Math.round(cursor * 1000) / 1000,
+          durationSec: Math.round(dur * 1000) / 1000,
+          audioCount: Array.isArray(shot.audios) ? shot.audios.length : 0,
+          subtitleCount: Array.isArray(shot.subtitles) ? shot.subtitles.length : 0,
+        };
+      });
+      const url = `/api/v1/self/packages/drama_studio/runs/export-${++seq}/export?file=animatic.mp4`;
+      return {
+        url,
+        file: url,
+        ref: { assetId: `mock-animatic-${seq}`, assetVersion: 1, previewUrl: url },
+        durationSec: Math.round(cursor * 1000) / 1000,
+        shotCount: summaries.length,
+        subtitleCount: summaries.reduce((sum, s) => sum + s.subtitleCount, 0),
+        shots: summaries,
+        cues: [],
+      };
+    }
     if (plan.kind === "segment-audio" && plan.phase === "cleanup") {
       return { cleaned: true, ticket: plan.ticket };
     }

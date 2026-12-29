@@ -90,9 +90,12 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # (removes misplaced Remotion reference); refreshes projected_resources/combined only.
     # drama_studio v3.12.0 adds audio_mode=native (H3 native audio) and describes native behavior
     # in produce_segment; refresh projected_actions/combined only.
-    "combined": "b1d6f6028f01cb6a5f44070abfdb9b9512d4d01715c255423821e5758f478997",
+    # drama_studio v3.13.0 adds Audio-First render_voice_tracks (granularity='segment') /
+    # produce_segment locked voice reuse inputs and zero-GPU render_animatic;
+    # refresh projected_actions/combined only.
+    "combined": "4ee83e815c5c8965ed61e54dfdd5f80a4b9d9fce7f87b41af570fca11bddfb4b",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "309f9ac9c307765e8d529ea22225d44fae4ef2ff06dc89f4146b0bc56c6a49f2",
+    "projected_actions": "ebd52b3239326b2bd98e8dc64e1732b80b6c52ae153db87885680551b67436b1",
     "projected_resources": "7b93c39ed9eeeaff2c029b4c87574b7d4042fd208bd41e60d61bb64b47162fcd",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
