@@ -7,15 +7,16 @@ from contextlib import AbstractAsyncContextManager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from backend.core.errors import ApiError
+from backend.domains.credits.units import from_units
 from backend.core.security import EpisodeChildAdmission
 from backend.domains.auth.service import card_code_id_from_owner
 
 from .contracts import ExternalReceiptRecord, ExternalReceiptState
-from .queue_models import ACTIVE_RUN_STATUSES, RunStatus, RunSubmissionUnconfirmed, StoredRun, StoredRunEvent, StoredSubscription, StoredWakeOutbox, _RunNotifier, _iso
+from .queue_models import ACTIVE_RUN_STATUSES, RunStatus, RunSubmissionUnconfirmed, StoredRun, StoredRunEvent, StoredSubscription, StoredWakeOutbox, _RunNotifier, _iso, _uuid_or_none
 
 
 class MemoryRunStore:
