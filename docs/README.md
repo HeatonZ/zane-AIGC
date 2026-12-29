@@ -113,6 +113,7 @@
 - 2026-12-28：[输入兼容 policy 迁入包扩展声明](superpowers/plans/2026-12-28-g-b1-input-compat-policy.md) — 只做 G/B1：平台默认空 `input_compatibility` policy，原短剧/故事白名单、默认动作、别名与字段转换迁到扩展声明；外部 HTTP/MCP/manifest 契约不变，空 policy 与自定义第三包隔离、四入口一致及边界回归。
 
 - 2026-12-28：[业务动作标签迁到 extension contribution](superpowers/plans/2026-12-28-g-action-labels.md) — 只做 G/A2：保留标题算法、旧记录与无 labels helper 兼容回退；默认/自定义标签、各 service fast path 和 MCP digest 等价验证。
+- 2026-12-28：[短剧 episode-video 合片 handler 迁入扩展](superpowers/plans/2026-12-28-g-a3-episode-export.md) — 把合片与 editing plan 业务函数机械迁入短剧导出模块，保留 export kind gate、NLE、ZIP/read 和产物行为。
 - 2026-12-28：[R3 Concat 宿主导出](superpowers/plans/2026-12-28-r3-concat-backend.md) — 同一 R3 的原生裁剪、默认 J-cut 保持、有效音频回执和 Draft PR 验收；[规格](superpowers/specs/2026-12-28-r3-concat-backend.md)。
 - 2026-12-28：[R3 Concat 后续修订](superpowers/plans/2026-12-28-r3-concat-followups.md) — 原生 Concat 持久计划提示、advisory QC 回执与“母版/发布件”边界。
 - 2026-12-29：[R3 Concat 默认值与尾部证据](superpowers/plans/2026-12-29-r3-concat-defaults.md) — 默认 concat、默认 J-cut=0、三段 effective 验收与 31ms 音频尾截断回执。

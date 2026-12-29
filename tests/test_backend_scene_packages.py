@@ -693,6 +693,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(self.runs, "get_run", return_value=seg_detail),
             mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"),
             mock.patch("backend.domains.packages.runtime.run_process", side_effect=fake_run_process),
+            mock.patch("backend.domains.packages.episode_video_export.run_process", side_effect=fake_run_process),
         ):
             composed = await self.runtime._compose_episode(
                 {"kind": "episode-video", "segments": [{"runId": seg_run_id, "files": [seg_url]}]},
@@ -999,6 +1000,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"),
             mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"),
             mock.patch("backend.domains.packages.runtime.run_process", side_effect=fake_run_process),
+            mock.patch("backend.domains.packages.episode_video_export.run_process", side_effect=fake_run_process),
         ):
             # 1. concat_copy without trim
             composed_copy = await self.runtime._compose_episode(
@@ -1061,11 +1063,11 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(sample[2], 80)
 
     async def test_compose_episode_supports_10min_limits_and_preserves_60_overlays(self) -> None:
-        from backend.domains.packages import runtime as pkg_runtime
+        from backend.domains.packages import episode_video_export, runtime as pkg_runtime
 
-        self.assertGreaterEqual(pkg_runtime._COMPOSE_SEGMENT_LIMIT, 400)
-        self.assertGreaterEqual(pkg_runtime._COMPOSE_OVERLAY_LIMIT, 400)
-        self.assertGreaterEqual(pkg_runtime._COMPOSE_TIMEOUT_SECONDS, 1200)
+        self.assertGreaterEqual(episode_video_export._COMPOSE_SEGMENT_LIMIT, 400)
+        self.assertGreaterEqual(episode_video_export._COMPOSE_OVERLAY_LIMIT, 400)
+        self.assertGreaterEqual(episode_video_export._COMPOSE_TIMEOUT_SECONDS, 1200)
         self.assertGreaterEqual(pkg_runtime._EXPORT_LIMIT_BYTES, 2 * 1024 * 1024 * 1024)
 
         mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 64
@@ -1125,8 +1127,9 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(self.runs, "get_run", return_value=seg_detail),
             mock.patch.object(self.runtime, "_ffmpeg_path", return_value="ffmpeg"),
             mock.patch.object(self.runtime, "_ffprobe_path", return_value="ffprobe"),
-            mock.patch("backend.domains.packages.runtime.build_episode_ffmpeg_args", side_effect=fake_build_args),
+            mock.patch("backend.domains.packages.episode_video_export.build_episode_ffmpeg_args", side_effect=fake_build_args),
             mock.patch("backend.domains.packages.runtime.run_process", side_effect=fake_run_process),
+            mock.patch("backend.domains.packages.episode_video_export.run_process", side_effect=fake_run_process),
         ):
             composed = await self.runtime._compose_episode(
                 {"kind": "episode-video", "segments": [{"runId": seg_run_id, "files": [asset_url]}], "overlays": overlays},

@@ -262,7 +262,7 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
         video_url, original = self.source("video", "video", 3)
         flag = {"cancel": False}
         execution = PackageExecution("drama_studio", "parent", self.execution.principal, "owner", is_cancel_requested=lambda: flag["cancel"])
-        from backend.domains.packages import runtime as module
+        from backend.domains.packages import episode_video_export as module
         native = module.run_process
         async def process(args, **kwargs):
             if str(args[0]).lower().endswith(("ffmpeg", "ffmpeg.exe")):

@@ -33,28 +33,9 @@ from backend.engine.archived_media import media_collection, media_items
 from backend.engine.providers.video_postproc import run_process
 
 from .extensions import ExtensionRegistry, get_default_extension_registry
-from . import concat_backend
-from .episode_compose import (
-    EpisodeClipSpec,
-    EpisodeDubSpec,
-    EpisodeFxSpec,
-    EpisodeOverlaySpec,
-    EpisodeSfxSpec,
-    build_episode_ffmpeg_args,
-    effective_episode_audio_cuts,
-    needs_nle_pipeline,
-    resolve_cjk_font_path,
-)
 from .frame_extract import final_ref, frame_args
-from .segment_audio import audio_source_info, check_execution_cancel, execution_cancel, verify_mixed_clip
 from .repo import PackageRepository
 from .service import PackageExecution
-from .editing_plan import (
-    canonical_json_bytes,
-    editing_plan_sha256,
-    validate_editing_plan,
-    write_editing_plan_atomic,
-)
 
 _ARCHIVE_URL = re.compile(r"/api/(?:v1/(?:self/)?|workflows/)runs/([^/]+)/media/([^/?#]+)")
 _ASSET_MEDIA_URL = re.compile(r"^/api/v1/(?:self/)?assets/([^/?#]+)/versions/(\d+)/media(?:\?.*)?$")
@@ -63,13 +44,7 @@ _SCENE_TIMEOUT_SECONDS = 2100
 _EXPORT_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 _EXPORT_MEDIA_LIMIT = 200
 _EXPORT_FILENAME = "story-edit-package.zip"
-_EPISODE_FILENAME = "episode.mp4"
 _COMPOSE_TIMEOUT_SECONDS = 1200
-_COMPOSE_SEGMENT_LIMIT = 400
-_COMPOSE_OVERLAY_LIMIT = 400
-_COMPOSE_SFX_LIMIT = 100
-_COMPOSE_FX_LIMIT = 150
-_COMPOSE_DUB_LIMIT = 100
 _VIDEO_QC_TIMEOUT_SECONDS = 180
 _PACKAGE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff", ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus"}
@@ -86,9 +61,6 @@ from .media.runtime_episode import EpisodeComposeMixin
 from .media.runtime_media_ops import MediaOpsMixin
 
 _SILENCE_END_RE = re.compile(r"silence_end:\s*(?P<end>[0-9.]+)\s*\|\s*silence_duration:\s*(?P<dur>[0-9.]+)")
-_EDITING_PLAN_SCHEMA = "zane.editing_plan/v1"
-_EDITING_PLAN_FILENAME = "editing_plan_v1.json"
-_EDITING_MEDIA_DIR = "editing_media"
 
 
 class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
@@ -564,7 +536,6 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
         if contract is None or kind not in contract.export_kinds:
             raise ApiError(400, "INVALID_EXPORT_PLAN", "未支持的场景包导出计划")
         handlers = {
-            "episode-video": self._compose_episode,
             "video-keyframes": self._extract_video_keyframes,
             "split-storyboard-panels": self._split_storyboard_panels,
             "concat-segment-clips": self._concat_segment_clips,

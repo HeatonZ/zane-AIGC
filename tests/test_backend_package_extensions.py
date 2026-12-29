@@ -4,6 +4,7 @@ from __future__ import annotations
 import ast
 import importlib
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -222,6 +223,38 @@ class ExtensionDiscoveryTests(unittest.TestCase):
                 if name not in before and name.startswith("backend.domains.packages.extensions."):
                     del sys.modules[name]
 
+    def test_episode_export_module_imports_without_dynamic_imports(self) -> None:
+        source_path = (
+            Path(__file__).resolve().parent.parent
+            / "backend" / "domains" / "packages" / "episode_video_export.py"
+        )
+        tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
+        dynamic_calls = [
+            node for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and (
+                (isinstance(node.func, ast.Name) and node.func.id == "__import__")
+                or (isinstance(node.func, ast.Attribute) and node.func.attr == "import_module")
+            )
+        ]
+        self.assertEqual(dynamic_calls, [])
+        repo_root = Path(__file__).resolve().parent.parent
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                "from backend.domains.packages.episode_video_export import "
+                "_EPISODE_FILENAME, compose_episode_video_export; "
+                "assert callable(compose_episode_video_export); "
+                "assert _EPISODE_FILENAME == 'episode.mp4'",
+            ],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_default_directory_discovers_business_contracts_and_singleton(self) -> None:
         discover_extensions, get_default = self._load_discovery_api()
         reg = discover_extensions()
@@ -245,6 +278,10 @@ class ExtensionDiscoveryTests(unittest.TestCase):
                          ("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips"))
         self.assertTrue(callable(reg.for_package("drama_studio").export_handlers["segment-audio"]))
         self.assertNotIn("segment-audio",reg.for_package("drama_episode").export_handlers)
+        studio_episode_handler = reg.for_package("drama_studio").export_handlers.get("episode-video")
+        episode_episode_handler = reg.for_package("drama_episode").export_handlers.get("episode-video")
+        self.assertTrue(callable(studio_episode_handler))
+        self.assertIs(studio_episode_handler, episode_episode_handler)
         self.assertEqual(reg.for_package("story_video").export_kinds, ("story-video", "story-timeline"))
         self.assertEqual(reg.for_package("drama_studio").export_video_filename, "episode.mp4")
         self.assertEqual(reg.for_package("drama_episode").export_video_filename, "episode.mp4")
@@ -1000,13 +1037,25 @@ class RuntimeContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
         async def story_handler(runtime, plan, execution):
             return await make_handler("story-video")(plan, execution)
 
+        async def episode_handler(runtime, plan, execution):
+            return await make_handler("episode-video")(plan, execution)
+
         default_reg = get_default_extension_registry()
+        studio_base = default_reg.for_package("drama_studio")
+        episode_base = default_reg.for_package("drama_episode")
         story_base = default_reg.for_package("story_video")
-        other_contracts = [c for c in default_reg.contracts() if "story_video" not in c.package_ids]
-        reg = ExtensionRegistry((*other_contracts, replace(story_base, export_handlers={"story-video": story_handler})))
+        other_contracts = [
+            c for c in default_reg.contracts()
+            if not any(package_id in c.package_ids for package_id in ("drama_studio", "drama_episode", "story_video"))
+        ]
+        reg = ExtensionRegistry((
+            replace(studio_base, export_handlers={**studio_base.export_handlers, "episode-video": episode_handler}),
+            replace(episode_base, export_handlers={**episode_base.export_handlers, "episode-video": episode_handler}),
+            replace(story_base, export_handlers={"story-video": story_handler}),
+            *other_contracts,
+        ))
         rt, repo = self._runtime(extensions=reg)
 
-        rt._compose_episode = make_handler("episode-video")
         rt._extract_video_keyframes = make_handler("video-keyframes")
         rt._split_storyboard_panels = make_handler("split-storyboard-panels")
         rt._concat_segment_clips = make_handler("concat-segment-clips")
@@ -1039,6 +1088,11 @@ class RuntimeContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
                         await rt.write_export({"kind": kind}, ex)
                     self.assertEqual(ctx.exception.code, "INVALID_EXPORT_PLAN")
 
+            self.assertEqual(
+                [entry for entry in calls if entry[0] == "episode-video"],
+                [("episode-video", "drama_studio"), ("episode-video", "drama_episode")],
+            )
+
             ex_story = PackageExecution("story_video", "prun1", None, "u1")
             out = await rt.write_export({"kind": "story-video"}, ex_story)
             self.assertEqual(out, {"via": "story-video"})
@@ -1066,10 +1120,17 @@ class RuntimeContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
     async def test_write_export_unmapped_contract_kind_rejected(self) -> None:
         from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
 
+        handler_calls = []
+
+        async def undeclared_handler(_runtime, _plan, _execution):
+            handler_calls.append(True)
+            return {"unexpected": True}
+
         reg = ExtensionRegistry((
             ExtensionContract(
                 package_ids=("custom_export_pkg",),
                 export_kinds=("brand-new-kind", "story-timeline"),
+                export_handlers={"episode-video": undeclared_handler},
             ),
         ))
         rt, repo = self._runtime(extensions=reg)
@@ -1095,6 +1156,11 @@ class RuntimeContractBehaviorTests(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(ctx.exception.status_code, 400)
         self.assertEqual(ctx.exception.code, "INVALID_EXPORT_PLAN")
+
+        with self.assertRaises(ApiError) as ctx:
+            await rt.write_export({"kind": "episode-video"}, ex)
+        self.assertEqual(ctx.exception.code, "INVALID_EXPORT_PLAN")
+        self.assertEqual(handler_calls, [])
 
         tl = await rt.write_export(
             {"kind": "story-timeline", "images": [{"runId": "r1", "outputKey": "k"}], "srt": "s", "fcpxml": "<fcpxml/>"},

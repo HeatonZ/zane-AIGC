@@ -92,7 +92,7 @@ class EditingPlanRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.ffprobe_patch.start()
         self.addCleanup(self.ffprobe_patch.stop)
         self.process_patch = mock.patch(
-            "backend.domains.packages.runtime.run_process",
+            "backend.domains.packages.episode_video_export.run_process",
             side_effect=self._fake_run_process,
         )
         self.process_patch.start()
@@ -201,7 +201,7 @@ class EditingPlanRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("J" in warning or "L" in warning for warning in result["editingPlan"]["warnings"]))
 
     async def test_emit_true_maps_text_overlays_to_v1_captions(self) -> None:
-        with mock.patch("backend.domains.packages.runtime.resolve_cjk_font_path", return_value="C:/Windows/Fonts/msyh.ttc"):
+        with mock.patch("backend.domains.packages.episode_video_export.resolve_cjk_font_path", return_value="C:/Windows/Fonts/msyh.ttc"):
             result = await self._compose(
                 emit=True,
                 overlays=[
@@ -228,7 +228,7 @@ class EditingPlanRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["editingPlan"]["sha256"], hashlib.sha256(canonical_json_bytes(plan)).hexdigest())
 
     async def test_non_text_overlay_maps_to_captions_with_warning(self) -> None:
-        with mock.patch("backend.domains.packages.runtime.resolve_cjk_font_path", return_value="C:/Windows/Fonts/msyh.ttc"):
+        with mock.patch("backend.domains.packages.episode_video_export.resolve_cjk_font_path", return_value="C:/Windows/Fonts/msyh.ttc"):
             result = await self._compose(emit=True, overlays=[
                 {"type": "stamp", "text": "视觉印章", "startSec": 0.0, "endSec": 1.0},
             ])
@@ -238,7 +238,7 @@ class EditingPlanRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("逐条" in warning and "样式" in warning for warning in result["editingPlan"]["warnings"]))
 
     async def test_short_overlay_uses_minimum_render_duration(self) -> None:
-        with mock.patch("backend.domains.packages.runtime.resolve_cjk_font_path", return_value="C:/Windows/Fonts/msyh.ttc"):
+        with mock.patch("backend.domains.packages.episode_video_export.resolve_cjk_font_path", return_value="C:/Windows/Fonts/msyh.ttc"):
             result = await self._compose(emit=True, overlays=[
                 {"type": "text", "text": "瞬时", "startSec": 1.0, "endSec": 1.0},
             ])
@@ -259,7 +259,7 @@ class EditingPlanRuntimeTests(unittest.IsolatedAsyncioTestCase):
         old_plan = (self.export_dir / "editing_plan_v1.json").read_bytes()
         old_media = {path.name: path.read_bytes() for path in (self.export_dir / "editing_media").iterdir()}
         with mock.patch(
-            "backend.domains.packages.runtime.write_editing_plan_atomic",
+            "backend.domains.packages.episode_video_export.write_editing_plan_atomic",
             side_effect=OSError("simulated plan write failure"),
         ):
             with self.assertRaises(OSError):

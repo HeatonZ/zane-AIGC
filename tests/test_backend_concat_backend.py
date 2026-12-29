@@ -114,6 +114,11 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         process = mock.patch("backend.domains.packages.runtime.run_process", side_effect=self.fake_process)
         process.start()
         self.addCleanup(process.stop)
+        episode_process = mock.patch(
+            "backend.domains.packages.episode_video_export.run_process", side_effect=self.fake_process,
+        )
+        episode_process.start()
+        self.addCleanup(episode_process.stop)
         materialize = mock.patch.object(self.runtime, "_materialize_story_media", side_effect=self.fake_materialize)
         materialize.start()
         self.addCleanup(materialize.stop)
@@ -684,7 +689,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         for mode, reason, status in (("trim-failed", "concat_failed:clip_trim_refused", 502),
                                      ("trim-locked", "concat_busy", 503), ("trim-timeout", "concat_timeout", 504)):
             plan = self.plan(segments=[{"runId": "source-run", "files": [self.urls[0]], "trimStart": 0.5}])
-            with self.subTest(mode=mode), mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 2.0):
+            with self.subTest(mode=mode), mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", 2.0):
                 result = await self.compose(plan, mode=mode, child=True)
                 self.assertEqual(result["exportBackend"], "ffmpeg")
                 self.assertEqual(result["fallbackReason"], reason)
@@ -804,7 +809,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
             {"runId": "source-run", "files": [self.urls[0]], "audioMode": "raw", "trimStart": 0, "trimEnd": 2},
         ])
         verify = mock.AsyncMock(return_value={"dialogueFingerprint": "fp-1"})
-        with mock.patch("backend.domains.packages.runtime.verify_mixed_clip", verify):
+        with mock.patch("backend.domains.packages.episode_video_export.verify_mixed_clip", verify):
             result = await self.compose(plan)
         self.assertEqual(result["exportBackend"], "ffmpeg")
         self.assertEqual(result.get("effectiveJCutSec"), [0, 0.2, 0])
@@ -965,7 +970,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_clean()
 
     async def test_timeout_falls_back_and_reaps_the_entire_process_tree_and_job(self) -> None:
-        with mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.7):
+        with mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", 0.7):
             result = await self.compose(mode="timeout", child=True)
         self.assertEqual(result.get("fallbackReason"), "concat_timeout")
         self.assertEqual(result.get("exportBackend"), "ffmpeg")
@@ -973,7 +978,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_clean()
 
     async def test_timeout_with_fallback_false_is_a_504_without_a_final_output(self) -> None:
-        with mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.7):
+        with mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", 0.7):
             with self.assertRaises(ApiError) as caught:
                 await self.compose(self.plan(exportBackendFallback=False), mode="timeout", child=True)
         self.assertEqual(caught.exception.status_code, 504)
@@ -1068,7 +1073,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         cancelled = False
         execution = PackageExecution("drama_studio", "fallback-cancel", self.owner, self.owner.user_id,
                                      is_cancel_requested=lambda: cancelled)
-        with mock.patch("backend.domains.packages.runtime.run_process", side_effect=process):
+        with mock.patch("backend.domains.packages.episode_video_export.run_process", side_effect=process):
             pending = asyncio.create_task(self.compose(self.plan(audioLimiter=True), execution=execution))
             await asyncio.wait_for(started.wait(), 5)
             cancelled = True
@@ -1119,7 +1124,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
     async def test_lock_wait_timeout_is_busy_and_does_not_block_ffmpeg_fallback(self) -> None:
         await self.runtime._concat_lock.acquire()
         try:
-            with mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.1):
+            with mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", 0.1):
                 result = await self.compose()
                 self.assertEqual(result["fallbackReason"], "concat_busy")
                 self.assertEqual(result["exportBackend"], "ffmpeg")
@@ -1197,7 +1202,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         receipt = self.target.parent / "edit_result.json"
         receipt.write_bytes(b"previous-receipt")
         with self.slow_source_copy() as (_started, closed, reads), \
-             mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.12):
+             mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", 0.12):
             began = time.monotonic()
             with self.assertRaises(ApiError) as caught:
                 await self.compose(self.plan(exportBackendFallback=False))
@@ -1226,7 +1231,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                 return await original(path)
 
             with self.subTest(cancel=cancel), mock.patch.object(self.runtime, "_probe_media_info", side_effect=probe), \
-                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.9):
+                 mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", 0.9):
                 pending = asyncio.create_task(self.compose(self.plan(exportBackendFallback=False), child=True))
                 await asyncio.wait_for(started.wait(), 2)
                 if cancel:
@@ -1302,13 +1307,13 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
             await self.assert_clean()
 
     async def test_large_stderr_is_drained_without_blocking_protocol_or_leaking_resources(self) -> None:
-        with mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 3):
+        with mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", 3):
             result = await self.compose(mode="stderr-flood")
         self.assertEqual(result["exportBackend"], "concat")
         await self.assert_clean()
 
     async def test_initialize_timeout_has_the_same_cleanup_contract(self) -> None:
-        with mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.7):
+        with mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", 0.7):
             result = await self.compose(mode="init-timeout")
         self.assertEqual(result["fallbackReason"], "concat_timeout")
         self.assertEqual(result["exportBackend"], "ffmpeg")
@@ -1577,7 +1582,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
 
             with self.subTest(existing=existing), mock.patch.object(concat_backend._McpClient, "close", slow_close), \
                  mock.patch.object(concat_backend.asyncio, "wait", gated_wait), \
-                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.8):
+                 mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", 0.8):
                 pending = asyncio.create_task(self.compose(
                     self.plan(exportBackendFallback=False, emitEditingPlan=True), execution=execution, child=True, delay=0.5,
                 ))
@@ -1903,7 +1908,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                         time.sleep(max(deadline - (time.monotonic() - started), 0.0) + 0.2)
 
             with self.subTest(mode=mode), mock.patch.object(concat_backend._Publication, "discard", discard), \
-                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", deadline):
+                 mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", deadline):
                 started = time.monotonic()
                 pending = asyncio.create_task(self.compose(self.plan(exportBackendFallback=False), execution=execution))
                 try:
@@ -2018,7 +2023,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(cancel=cancel), mock.patch.object(concat_backend, "_Publication", side_effect=publication), \
                  mock.patch.object(concat_backend._McpClient, "close", close), \
                  mock.patch.object(concat_backend.os, "replace", side_effect=replace), \
-                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 2.0):
+                 mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", 2.0):
                 pending = asyncio.create_task(self.compose(self.plan(exportBackendFallback=False), execution=execution))
                 await asyncio.wait_for(started.wait(), 2)
                 if cancel:
@@ -2080,7 +2085,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                 return result
 
             with self.subTest(cancel=cancel), mock.patch.object(self.runtime, "_write_editing_plan_receipt", side_effect=build), \
-                 mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.9):
+                 mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", 0.9):
                 pending = asyncio.create_task(self.compose(self.plan(emitEditingPlan=True, exportBackendFallback=False)))
                 await asyncio.wait_for(started.wait(), 2)
                 if cancel:
@@ -2201,7 +2206,7 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         with mock.patch.object(self.runtime._packages, "get_package_run", side_effect=lookup), \
-             mock.patch("backend.domains.packages.runtime._COMPOSE_TIMEOUT_SECONDS", 0.1):
+             mock.patch("backend.domains.packages.episode_video_export._COMPOSE_TIMEOUT_SECONDS", 0.1):
             try:
                 await asyncio.wait_for(self.compose(self.plan(exportBackendFallback=False)), 1)
             except ApiError as error:
