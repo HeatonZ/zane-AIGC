@@ -84,10 +84,12 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # expanded motion options;
     # story_video v3.11.0 rebrands to 故事分镜工坊, updates defaults (电影级叙事分镜 / cinematic),
     # and refreshes aux_tools/projected_actions/projected_resources/combined.
-    "combined": "40f564b25cd081dae0aa3926f482808ca015cfb6df753330474993d3e2d9c98f",
+    # drama_studio v3.11.0 aligns copy to pure composable Agent production tool (removes 全链路 framing
+    # and documents export_editing_plan/.otio + neutral preset); refreshes projected_actions/projected_resources/combined.
+    "combined": "bc68112dd859a4e9810db03204a876fba84717920363d6cf474a790292da51cf",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "1fa616ece8cd13050fbded3c66807804c3c4b484e2eb0b3b359881adccbf425e",
-    "projected_resources": "f05287ecb6cd327f35c67a5d6f183feb7ec03fd88f5308623f3c09f3bedd2fb8",
+    "projected_actions": "fdf5fcb7b7e3e5b8c5705a5c3ea2e8d9d87090f8350cebe47f2e301672495c42",
+    "projected_resources": "e03aba6335191397cd5b5cdb3d0c490b35c6e55738bf082e95d3bf8778ffafae",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
 BASELINE_HTTP_DIGESTS: dict[str, str] = {

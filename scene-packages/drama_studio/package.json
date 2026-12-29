@@ -1,9 +1,9 @@
 {
   "zaneScenePackage": {
-    "title": "短剧工坊（全链路）",
-    "version": "3.10.0",
-    "summary": "只做工具的短剧工坊：外部传入剧本/梗概，内部完成视觉定妆、分镜拆段、逐镜出片、整轨 TTS、审片与整集拼片。",
-    "description": "工坊只做工具，不写剧情：剧本/梗概由外部传入。内部完成视觉定妆、分镜拆段、逐镜出片、整轨 TTS、审片与整集拼片；不再提供选题孵化、故事创作、长文改编或节奏策划入口。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：外部剧本可直接用 create_episode/update_episode 写入；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 与单格 storyboard_image 逐段出片。",
+    "title": "短剧工坊",
+    "version": "3.11.0",
+    "summary": "面向 Agent 的短剧/漫剧原子化视频生产工具：外部 Agent 主导剧本与编排，工坊提供角色/场景/道具资产、分镜图、动态视频出片、整轨 TTS、审片裁切与轻合片/剪辑工程（.otio）导出。",
+    "description": "面向 Agent 的短剧/漫剧原子化视频生产工具（不做全链路剧情代写或重剪辑）：剧本、分镜策略与创作编排由调用方 Agent 自主主导；工坊按需提供角色/场景/道具资产定妆与音色锁、分镜拆段、逐段/批量视频出片（produce_segment / render_episode）、整轨 TTS（render_voice_tracks）、视听审片与无损裁切，最终既可轻量合片（assemble_episode），也可零渲染导出 export_editing_plan（zane.editing_plan/v1 + .otio）交给外部 NLE / Remotion / 剪辑 Agent 承接。需要纯中性无内置体裁约束时传 format_preset='neutral'。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：外部剧本可直接用 create_episode/update_episode 写入；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 与单格 storyboard_image 逐段出片。",
     "adminRuns": {
       "enabled": true,
       "label": "短剧工坊",
@@ -79,7 +79,7 @@
       {
         "key": "idea",
         "type": "textarea",
-        "label": "创意灵感 / 故事梗概 / 原始长文（选题、故事、改编、策划阶段用）",
+        "label": "本集梗概 / 原始参考文本（可选，供外部剧本未就绪时记录背景）",
         "required": false,
         "placeholder": "输入赛道关键词、一句话脑洞或待改编长文。"
       },
@@ -534,7 +534,7 @@
       {
         "key": "format_overrides",
         "type": "json",
-        "label": "自定义体裁标准覆盖（可选 JSON 对象；可覆盖 recommendedSegmentSeconds/maxRecommendedSegmentSeconds/minDialogueRatio/minDialogueLinesPer10s/minStoryDialogueRatio/styleLockNegative/auditWeights/subtitleStyle，全链路继承）",
+        "label": "自定义体裁标准覆盖（可选 JSON 对象；可覆盖 recommendedSegmentSeconds/maxRecommendedSegmentSeconds/minDialogueRatio/minDialogueLinesPer10s/minStoryDialogueRatio/styleLockNegative/auditWeights/subtitleStyle，跨集继承）",
         "required": false,
         "properties": {
           "recommendedSegmentSeconds": {
@@ -600,7 +600,7 @@
       {
         "key": "director_treatment",
         "type": "textarea",
-        "label": "导演阐述 / 视听语言圣经（可选；策划阶段也会自动沉淀并全链路继承）",
+        "label": "导演阐述 / 视听语言圣经（可选，支持跨集继承）",
         "required": false,
         "placeholder": "写清摄影机运动语法、光影色温随情绪的迁移、表演克制/外放调性与声音留白规则。"
       },
@@ -614,7 +614,7 @@
       {
         "key": "custom_prompt",
         "type": "textarea",
-        "label": "外部自定义提示词 / 编剧与导演规范（可选；优先级高于内置默认标准，支持全链路继承或单步传参覆盖）",
+        "label": "外部自定义提示词 / 编剧与导演规范（可选；优先级高于内置默认标准，支持跨集继承或单步传参覆盖）",
         "required": false,
         "placeholder": "传入你自己的编剧方法论、节奏拆解要求或导演提示词；配合 prompt_mode=replace 可完全接管内置默认规则。"
       },
@@ -1343,12 +1343,12 @@
       },
       "hero": {
         "eyebrow": "短剧工坊",
-        "headline": "剧本 → 定妆 → 分镜 → 出片合片，四阶段短剧工作台",
-        "subline": "跨集自动继承世界观与定妆资产，分镜直连分段队列，逐段审片选片后一键无损合片。"
+        "headline": "面向 Agent 的短剧/漫剧原子化视频生产工具",
+        "subline": "按需调用角色/场景/道具定妆、分镜出图、动态视频分段、整轨 TTS 与审片裁切；支持轻合片或导出 .otio 工程交给外部剪辑。"
       },
       "workspace": {
         "title": "短剧工坊",
-        "subtitle": "先新建一部剧并配置一次全局设定，再在剧下逐集、逐段创作。",
+        "subtitle": "面向 Agent 的原子化生产工具：按需组合资产定妆、分镜、分段出片、整轨 TTS、审片与轻合片/剪辑工程导出。",
         "resultTitle": "当前产出",
         "emptyHint": "建好剧和集（或写好本集剧本）、完成定妆与分镜后，选中任意分段点「出这一段」。",
         "history": true,
@@ -1618,18 +1618,18 @@
       },
       "resultLabels": {
         "sectionTitle": "当前产出",
-        "emptyHint": "出片通常需要几分钟到十几分钟，纯文本策划只需十几秒",
+        "emptyHint": "视频出片通常需要几分钟，资产定妆与分镜生成通常只需数十秒",
         "cta": "出这一段"
       }
     },
     "mcp": {
       "enabled": true,
-      "description": "短剧工坊全链路工具集（Agent 标准调用顺序：① inspect_episode 查看剧集/分集全景、审查状态与 nextRecommendedAction → ② create_series / create_episode / update_episode 建剧建集 → ③ review_story 审查剧情与台词质量并盖章 pass（改剧本自动变 stale）→ ④ design_visual_assets 定妆并自动锁音色 → ⑤ generate_storyboard 拆段与出分镜 → ⑥ produce_segment(dry_run=true) 预检后正式出片（硬锁 [Shot 1] 顺应分镜第 1 格朝向防穿模，自动抽 openingSheet 前 3 秒 4fps 密集帧）→ ⑦ review_segment 查看 openingSheet/contactSheet 并实听实际音轨核验无穿模无变声，合格传 pass、不合格传 retake+director_notes 重拍 → ⑧ assemble_episode 整集合片；卡死分段用 reset_stale_segments 清理）。硬约束：全程严禁背景音乐/配乐，仅保留必要角色原声对白与音效；文字/金额/印章易乱码请开 symbolic_prop_mode；强情绪写具体五官动作。",
+      "description": "短剧工坊（v3.11.0）：面向 Agent 的短剧/漫剧原子化视频生产工具集（不做全链路剧情代写或重剪辑，所有动作均可按需组合调用）。核心能力：状态全景查询（inspect_episode）、剧集/分集账本（create_series / create_episode / update_episode）、角色/场景/道具定妆与音色锁（design_visual_assets / manage_assets）、分镜出图（generate_storyboard）、单段预检与动态出片（produce_segment，支持 dry_run=true）、批量出片（render_episode）、按角色整轨 TTS（render_voice_tracks）、视听审片与无损裁切（review_segment / trim_take / select_take）、轻量合片（assemble_episode）及零渲染导出剪辑工程（export_editing_plan，支持 emit_otio=true 供外部 NLE / Remotion / 剪辑 Agent 承接）；卡死分段可用 reset_stale_segments 清理。约束说明：内置短剧体裁默认无 BGM 且注重对白交锋，若不需要任何内置体裁/禁 BGM 约束请传 format_preset='neutral'；文字/金额/印章易乱码请开 symbolic_prop_mode；强情绪请写具体五官动作。",
       "resources": [
         {
           "key": "episode-state",
           "name": "短剧工坊剧集与分集进度状态",
-          "description": "读取当前账号在短剧工坊中的剧集设定、角色/场景资产、各分集策划/分镜进度与分段产出。"
+          "description": "读取当前账号在短剧工坊中的剧集设定、角色/场景/道具资产、各分集分镜与分段产出、整轨 TTS 及剪辑工程状态。"
         }
       ],
       "actions": [
@@ -1916,7 +1916,7 @@
         {
           "action": "run_segment",
           "toolName": "produce_segment",
-          "description": "为指定剧集、集号与段号生成视频片段（建议先传 dry_run=true 零算力预检实际提示词、参考图映射与说话人/音色绑定，确认无误再正式出片）。默认以本段分镜图作为 Ref2VA 构图与分镜节奏主锚；全程严禁背景音乐/配乐，严禁第三人称旁白但允许第一人称角色内心戏 mode=inner_monologue；内置 GPU 调用前静态预检与 fix_hint 自愈提示；自动抽帧、contactSheet 与 ffmpeg 质检 qc；默认不承接上一段尾帧（短剧快切以角色定妆、场景与本段分镜图为主锚；仅在连续动作跨段需要时显式传 inherit_prev_last_frame=true）。",
+          "description": "为指定剧集、集号与段号生成视频片段（建议先传 dry_run=true 零算力预检实际提示词、参考图映射与说话人/音色绑定，确认无误再正式出片）。默认以本段分镜图作为 Ref2VA 构图与分镜节奏主锚；内置短剧体裁默认无背景音乐且偏向角色原声对白/第一人称内心戏（mode=inner_monologue），传 format_preset='neutral' 时不施加内置体裁限制；内置 GPU 调用前静态预检与 fix_hint 自愈提示；自动抽帧、contactSheet 与 ffmpeg 质检 qc；默认不承接上一段尾帧（短剧快切以角色定妆、场景与本段分镜图为主锚；仅在连续动作跨段需要时显式传 inherit_prev_last_frame=true）。",
           "inputFields": [
             "series",
             "episode_no",
