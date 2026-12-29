@@ -96,6 +96,18 @@ _DRAMA_INPUT_COMPATIBILITY = InputCompatibilityPolicy(
 )
 
 
+def _project_drama_title(inputs: Mapping[str, Any], action_label: str) -> str | None:
+    """Short-drama run title stitching, owned by the drama extension."""
+    series = str(inputs.get("series") or "").strip()
+    if not series:
+        return None
+    episode_no = str(inputs.get("episode_no") or "").strip()
+    segment = str(inputs.get("segment") or "").strip()
+    head = f"{series} 第{episode_no}集" if episode_no else series
+    tail_parts = [part for part in (segment, action_label) if part]
+    return f"{head} · {' '.join(tail_parts)}" if tail_parts else head
+
+
 def _drama_segment(ledger: Mapping[str, Any], segment: Any) -> dict[str, Any] | None:
     if not isinstance(segment, str) or not segment:
         return None
@@ -152,6 +164,7 @@ CONTRACTS: tuple[ExtensionContract, ...] = (
         presentation_repair=_repair_drama_presentation,
         admin_mcp=_DRAMA_ADMIN_MCP,
         action_labels=dict(LEGACY_ACTION_LABELS),
+        title_projection=_project_drama_title,
         input_compatibility=_DRAMA_INPUT_COMPATIBILITY,
         confirm_outcome=_confirm_drama_outcome,
     ),
@@ -166,6 +179,7 @@ CONTRACTS: tuple[ExtensionContract, ...] = (
         export_strict_video=True,
         presentation_repair=None,
         action_labels=dict(LEGACY_ACTION_LABELS),
+        title_projection=_project_drama_title,
         confirm_outcome=_confirm_drama_outcome,
     ),
 )
