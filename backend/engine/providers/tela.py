@@ -268,7 +268,7 @@ class TelaProvider:
         streams = await cls._probe_h3_streams(path, cancel_event)
         count = sum(s.get("codec_type") == "audio" for s in streams)
         if not count:
-            raise ApiError(502, "H3_NATIVE_AUDIO_MISSING", "H3 native 产物缺少实测音轨，禁止交付")
+            raise ApiError(502, "H3_NATIVE_AUDIO_MISSING", "native 音画模式产物缺少实测音轨，禁止交付")
         return count
 
     @staticmethod
@@ -332,6 +332,7 @@ class TelaProvider:
                 raise ApiError(409, "TELA_NOT_CONFIGURED", "Tela 可执行文件或模型目录无效")
             model_args = self._model_arguments(settings, role, models)
             h3_video = self._is_h3_video(role, model_args)
+            native_audio = role != "image" and active_inputs.get("audio") == "native"
             h3_audio_mode: str | None = None
             if h3_video:
                 requested_audio = active_inputs.get("audio")
@@ -344,8 +345,8 @@ class TelaProvider:
                 if media_items(active_inputs.get("audio_reference")):
                     raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "H3 不接受参考音频；对白音色只属于 audio.cpp 外轨")
                 active_inputs["audio"] = h3_audio_mode
-            elif active_inputs.get("audio") in ("native", "generate"):
-                raise ApiError(400, "TELA_INVALID_INPUT", "仅 H3 支持 audio=native；Tela 其它模型请使用 none")
+            elif native_audio and media_items(active_inputs.get("audio_reference")):
+                raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "native 音画模式不接受参考音频")
             kind = "image" if role == "image" else "video"
             # 请求验证及幂等回执检查完成前，不启动或切换 GPU 模型。
             if self._artifacts_root is None:
@@ -427,13 +428,14 @@ class TelaProvider:
                     if sha256(data).hexdigest() == marker.get("sha256") and len(data) == marker.get("size") and _valid_tela_media(data, kind):
                         replay_outputs: dict[str, Any] = {"result": _media_value(kind, filename, ctx.run_id)}
                         cached_meta = marker.get("meta") or read_tela_artifact_meta(output_file)
-                        if h3_video:
-                            if not isinstance(cached_meta, dict) or cached_meta.get("audio") != h3_audio_mode:
-                                raise ApiError(409, "H3_NATIVE_AUDIO_FORBIDDEN", "H3 缓存音频模式与本次请求不一致，拒绝重放")
-                            if h3_audio_mode == "native":
+                        replay_audio_mode = h3_audio_mode if h3_video else ("native" if native_audio else None)
+                        if replay_audio_mode is not None:
+                            if not isinstance(cached_meta, dict) or cached_meta.get("audio") != replay_audio_mode:
+                                raise ApiError(409, "H3_NATIVE_AUDIO_FORBIDDEN", "缓存音频模式与本次请求不一致，拒绝重放")
+                            if replay_audio_mode == "native":
                                 count = await self._verify_h3_native_audio(output_file, ctx.cancel_event)
                                 if cached_meta.get("audioStreamCount") != count:
-                                    raise ApiError(409, "H3_NATIVE_AUDIO_MISSING", "H3 native 缓存音轨计数不一致，拒绝重放")
+                                    raise ApiError(409, "H3_NATIVE_AUDIO_MISSING", "native 缓存音轨计数不一致，拒绝重放")
                             else:
                                 count = await self._verify_h3_raw(output_file, ctx.cancel_event)
                                 if cached_meta.get("audioStreamCount") not in (None, count):
@@ -504,6 +506,8 @@ class TelaProvider:
                 expected_h3_audio = "generate" if h3_audio_mode == "native" else "none"
                 if fields.get("audio") != expected_h3_audio:
                     raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "H3 最终提交声音模式无效")
+            elif native_audio:
+                fields["audio"] = "generate"
             silent_video = kind == "video" and fields.get("audio") == "none"
             timeout = min(int(settings.get("timeoutMinutes") or 30), int(active_config.get("timeoutMinutes") or settings.get("timeoutMinutes") or 30)) * 60
             try:
@@ -518,6 +522,8 @@ class TelaProvider:
                 render = serve.render_image if kind == "image" else serve.render_video
                 if h3_video and fields.get("audio") != ("generate" if h3_audio_mode == "native" else "none"):
                     raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "H3 序列化提交声音模式无效")
+                if native_audio and not h3_video and fields.get("audio") != "generate":
+                    raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "native 序列化提交声音模式无效")
                 idle = settings.get("serveIdleFreeSeconds")
                 data = await render(prompt, fields=fields, timeout_seconds=timeout, cancel_event=ctx.cancel_event,
                                     idle_seconds=int(idle) if idle is not None else 1800)
@@ -535,10 +541,11 @@ class TelaProvider:
             with tempfile.TemporaryDirectory(prefix=f"tela-{slot[:8]}-", dir=str(run_dir)) as scratch:
                 temporary = Path(scratch) / filename
                 temporary.write_bytes(data)
-                if h3_video:
+                if h3_video or native_audio:
+                    native_delivery = h3_audio_mode == "native" if h3_video else True
                     h3_audio_stream_count = (
                         await self._verify_h3_native_audio(temporary, ctx.cancel_event)
-                        if h3_audio_mode == "native"
+                        if native_delivery
                         else await self._verify_h3_raw(temporary, ctx.cancel_event)
                     )
                 elif silent_video:
@@ -548,6 +555,8 @@ class TelaProvider:
             audio_meta: dict[str, Any] = {}
             if h3_video:
                 audio_meta = {"audio": h3_audio_mode, "audioStreamCount": h3_audio_stream_count}
+            elif native_audio:
+                audio_meta = {"audio": "native", "audioStreamCount": h3_audio_stream_count}
             elif silent_video:
                 audio_meta = {"audio": "none", "audioStreamCount": 0}
             artifact_meta: dict[str, Any] = {

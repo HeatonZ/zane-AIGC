@@ -144,7 +144,7 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
         receipt = result["audioReceipt"]
         self.assertEqual(receipt["rawAudioStreamCount"], 0)
         self.assertEqual(receipt["mixedAudioStreamCount"], 1)
-        self.assertEqual(receipt["h3Children"][0]["model"], "10Eros_v1.safetensors")
+        self.assertEqual(receipt["h3Children"][0]["model"], case.NON_H3_CHECKPOINT)
         self.assertEqual(receipt["h3Children"][0]["rawSha256"], outcome.outputs["meta"]["sha256"])
 
     async def test_non_h3_generate_without_none_receipt_cannot_enter_external_mix(self):

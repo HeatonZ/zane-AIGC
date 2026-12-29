@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "短剧工坊",
-    "version": "3.12.0",
+    "version": "3.12.1",
     "summary": "面向 Agent 的 AI 动态短剧/漫剧生产工具：提供角色四视图与音色锁、场景/道具定妆、分镜拆段、Ref2VA/I2V 动态视频分段出片（单段/批量）、角色整轨 TTS、前 3 秒抽帧视听审片、无损裁切/超分补帧，以及轻量拼片或 .otio 专业剪辑工程导出。",
     "description": "面向 Agent 的 AI 动态短剧/漫剧视频生产工具（不代写剧情、不做重剪辑，所有能力均可按需单步或组合调用）：\n- 资产与音色锁（design_visual_assets / manage_assets）：生成角色四视图设定页/锁脸母图并自动绑定角色音色，沉淀主场景与核心道具。\n- 分镜与动态视频出片（generate_storyboard / produce_segment / render_episode）：调用视频生成模型按段或按镜头表批量生成带角色原声对白（单段最多 3 路说话人音色）的动态视频片段，支持 dry_run 预检与自动质检。\n- 配音与段级精修（render_voice_tracks / review_segment / trim_take / upscale_segment / select_take）：按角色批量生成整轨 TTS，支持 openingSheet 前 3 秒 4fps 穿模审片、无损裁头尾与超分补帧。\n- 合片与 NLE 交接（assemble_episode / export_editing_plan）：支持轻量拼片与压屏字幕/花字叠加，或零渲染导出 zane.editing_plan/v1 与 OpenTimelineIO（.otio）工程交专业剪辑软件精剪。\n- 不需要内置短剧体裁或禁 BGM 约束时传 format_preset='neutral'。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：外部剧本可直接用 create_episode/update_episode 写入；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 与单格 storyboard_image 逐段出片。",
     "adminRuns": {
