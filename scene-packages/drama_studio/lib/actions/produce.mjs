@@ -708,6 +708,10 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   // 画面与表演最优先：先给导演返工指令、本段核心画面与多镜头硬切结构，再给台词与参考图锚定，最后附精简全局约束
   const parts = [];
   const isReplacePromptMode = inherited.prompt_mode === "replace";
+  const passDialogueToH3 = segmentAudioMode === "native" || segmentAudioMode === "script";
+  const h3OrderedBeats = passDialogueToH3
+    ? effectiveH3Beats
+    : effectiveH3Beats.map((beat) => (beat && typeof beat === "object" ? { ...beat, dialogue: "", speaker: "" } : beat));
   const useH3StructuredPrompt = inputs.h3_structured_prompt !== false && !inherited.raw_prompt && !isReplacePromptMode;
   const h3Compiled = useH3StructuredPrompt
     ? buildH3StructuredPromptBlock({
@@ -715,12 +719,14 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         hasLastFrame: Boolean(inputs.last_frame_image || inputs.last_frame),
         durationSec: sceneInputs.time,
         brief: briefForPrompt,
-        orderedBeats: effectiveH3Beats,
-        dialogueLines: dialogueInfo.entries.length
-          ? dialogueInfo.entries.map((entry) => (entry.speaker ? `${entry.speaker}：${entry.line}` : entry.line))
-          : (hasExplicitDialogue ? [] : (Array.isArray(plannedSeg?.dialogue_lines) ? plannedSeg.dialogue_lines : [])),
-        dialogueEntries: dialogueInfo.entries,
-        speakerBindings: dialogueInfo.speakerBindings,
+        orderedBeats: h3OrderedBeats,
+        dialogueLines: passDialogueToH3
+          ? (dialogueInfo.entries.length
+            ? dialogueInfo.entries.map((entry) => (entry.speaker ? `${entry.speaker}：${entry.line}` : entry.line))
+            : (hasExplicitDialogue ? [] : (Array.isArray(plannedSeg?.dialogue_lines) ? plannedSeg.dialogue_lines : [])))
+          : [],
+        dialogueEntries: passDialogueToH3 ? dialogueInfo.entries : [],
+        speakerBindings: passDialogueToH3 ? dialogueInfo.speakerBindings : [],
         refEntries,
         voiceRefEntries: audioRefsForPrompt,
         style: effectiveSegmentStyle,
@@ -728,7 +734,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
         shotMode,
         allowHybridMode: isFirstFrameRefsRoute,
-        explicitDialogueOverride,
+        explicitDialogueOverride: passDialogueToH3 ? explicitDialogueOverride : false,
       })
     : null;
 
@@ -798,7 +804,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     if (beatsInfo.block) {
       parts.push(beatsInfo.block);
     }
-    if (dialogueInfo.block) {
+    if (passDialogueToH3 && dialogueInfo.block) {
       if (hasExplicitDialogue && dialogueInfo.entries.length > 0) {
         parts.push("【台词优先级声明】以下显式传入的 dialogue 数组为本段唯一权威台词，覆盖 brief 或分镜格中的任何冲突台词。");
       }
@@ -906,7 +912,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         parts.push(h3Compiled.block);
       }
       const h3PreserveNote = h3Compiled?.block
-        ? "；若目标引擎为 Tela/MiniMax-H3，请严格保留上方 MiniMax-H3 Official Structured Prompt 的标准英文字段头（subject_definitions/detailed_description/overall_soundscape/non_diegetic_music 或 integrated_multimodal_description）、[Shot N] At MM:SS.mmm 时间轴与 <d>[Chinese] ...</d> 对白标签；且 <d>[Chinese] ...</d> 标签内的中文台词必须逐字保留原中文汉字，严禁翻译成英文。"
+        ? (passDialogueToH3
+          ? "；若目标引擎为 Tela/MiniMax-H3，请严格保留上方 MiniMax-H3 Official Structured Prompt 的标准英文字段头（subject_definitions/detailed_description/overall_soundscape/non_diegetic_music 或 integrated_multimodal_description）、[Shot N] At MM:SS.mmm 时间轴与 <d>[Chinese] ...</d> 对白标签；且 <d>[Chinese] ...</d> 标签内的中文台词必须逐字保留原中文汉字，严禁翻译成英文。"
+          : "；若目标引擎为 Tela/MiniMax-H3，请严格保留上方 MiniMax-H3 Official Structured Prompt 的标准英文字段头（subject_definitions/detailed_description/overall_soundscape/non_diegetic_music 或 integrated_multimodal_description）与 [Shot N] At MM:SS.mmm 时间轴，但本段为外轨配音无声拍摄，严禁输出对白标签、台词文本或强迫角色正脸大张嘴念台词。")
         : "。";
       const shotConvergenceRule = lockedShotCount > 0
         ? `严格锁定恰好 ${lockedShotCount} 个 [Shot]（[Shot 1]..[Shot ${lockedShotCount}]）与分镜格一一对应、严禁在单个 Beat 内再拆新镜头或合并少于 ${lockedShotCount} 个`
@@ -919,7 +927,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   }
 
   sceneInputs.audio = segmentAudioMode === "native" ? "native" : "none";
-  if (segmentAudioMode !== "native") sceneInputs.prompt = silentH3Prompt(sceneInputs.prompt);
+  if (segmentAudioMode !== "native") sceneInputs.prompt = silentH3Prompt(sceneInputs.prompt, { stripDialogue: !passDialogueToH3 });
   if (inputs.dry_run === true) {
     const segAssetCoverage = auditEpisodeAssetCoverage({
       segments: plannedSeg ? { [segment]: { ...plannedSeg, storyboard_image: segmentStoryboardImage || plannedSeg.storyboard_image || null } } : {},
@@ -1237,7 +1245,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           first_frame: [kfRef],
           ...(baseRefEntries.length ? { references: baseRefEntries.map((e) => e.ref) } : {}),
           audio: "none",
-          prompt: silentH3Prompt(panelPromptParts.join("\n\n")),
+          prompt: silentH3Prompt(panelPromptParts.join("\n\n"), { stripDialogue: !passDialogueToH3 }),
         };
         const pRes = await runBoundScene(framework, {
           scene: "video",
@@ -1570,6 +1578,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     await syncSummary(framework, finalUpdated.value, log).catch(() => {});
   }
 
+  const seenTexts = new Set();
   const texts = extractTexts(outputs).filter((item) => {
     const keyName = String(item.key || "");
     const trimmed = String(item.text || "").trim();
@@ -1578,6 +1587,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
       return false;
     }
+    if (seenTexts.has(trimmed)) return false;
+    seenTexts.add(trimmed);
     return true;
   });
   const segmentsSoFar = sortSegmentIds(finalUpdated?.value?.segments || { [segment]: { segment } });

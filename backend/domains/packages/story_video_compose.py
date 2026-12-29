@@ -89,6 +89,37 @@ def _escape_ass_text(text: str) -> str:
 
 
 _NO_LINE_START_PUNCT = frozenset("。，、！？；：”’》）】…,.!?;:)]}")
+_WRAP_BREAK_CHARS = frozenset("，。！？；：、,.!?;: ）】》」』")
+
+
+def _balanced_two_line_split(para: str, max_units: float) -> tuple[str, str] | None:
+    total_units = sum(0.55 if ord(c) < 128 else 1.0 for c in para)
+    if total_units <= max_units or total_units > max_units * 1.95:
+        return None
+    half = total_units / 2.0
+    best_idx = -1
+    best_dist = float("inf")
+    running = 0.0
+    for idx, ch in enumerate(para):
+        running += 0.55 if ord(ch) < 128 else 1.0
+        if ch not in _WRAP_BREAK_CHARS:
+            continue
+        split_at = idx + 1
+        left = para[:split_at].strip()
+        right = para[split_at:].strip()
+        if not left or not right or len(right) <= 2 or right[0] in _NO_LINE_START_PUNCT:
+            continue
+        left_u = sum(0.55 if ord(c) < 128 else 1.0 for c in left)
+        right_u = sum(0.55 if ord(c) < 128 else 1.0 for c in right)
+        if left_u > max_units or right_u > max_units:
+            continue
+        dist = abs(running - half)
+        if dist < best_dist:
+            best_dist = dist
+            best_idx = split_at
+    if best_idx > 0:
+        return para[:best_idx].strip(), para[best_idx:].strip()
+    return None
 
 
 def wrap_subtitle_text(text: str, *, width: int, font_size: int) -> str:
@@ -101,6 +132,10 @@ def wrap_subtitle_text(text: str, *, width: int, font_size: int) -> str:
     for paragraph in cleaned.split("\n"):
         para = paragraph.strip()
         if not para:
+            continue
+        balanced = _balanced_two_line_split(para, max_units)
+        if balanced is not None:
+            out_lines.extend(balanced)
             continue
         buf: list[str] = []
         units = 0.0

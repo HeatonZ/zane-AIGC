@@ -267,5 +267,36 @@ class EpisodeComposeTest(unittest.TestCase):
             self.assertTrue(out.is_file() and out.stat().st_size > 1000)
             self.assertIn(b"ftyp", out.read_bytes()[:16])
 
+    def test_drawtext_balanced_wrap_avoids_leading_punctuation_and_uses_outline_shadow(self) -> None:
+        line = "从你把杯子转了半圈开始，我就换掉了桌上的U盘。"
+        filt = build_drawtext_filter(
+            EpisodeOverlaySpec(kind="text", text=line, start_sec=0.0, end_sec=3.8, position="bottom", font_size=40),
+            font_path=None,
+            video_height=1344,
+            video_width=768,
+        )
+        self.assertNotIn("box=1", filt)
+        self.assertIn("borderw=3", filt)
+        self.assertIn("shadowcolor=", filt)
+        self.assertIn("line_spacing=8", filt)
+        self.assertIn("\\n", filt.replace("\n", "\\n"))
+        text_part = filt.split("text='", 1)[1].split("':fontsize=", 1)[0]
+        lines = text_part.split("\n")
+        self.assertGreaterEqual(len(lines), 2)
+        for seg_line in lines[1:]:
+            self.assertNotIn(seg_line[0], "。，、！？；：”’》）】,.!?;:)]}")
+        self.assertEqual(lines[0], "从你把杯子转了半圈开始，")
+
+        inner_f = build_drawtext_filter(
+            EpisodeOverlaySpec(kind="inner_monologue", text=line, start_sec=0.0, end_sec=3.0, font_size=40),
+            font_path=None,
+            video_height=1344,
+            video_width=768,
+        )
+        self.assertNotIn("box=1", inner_f)
+        self.assertIn("fontcolor=#D8ECFF", inner_f)
+        self.assertIn("borderw=3", inner_f)
+
+
 if __name__ == "__main__":
     unittest.main()
