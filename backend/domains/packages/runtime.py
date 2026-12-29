@@ -41,6 +41,7 @@ _ARCHIVE_URL = re.compile(r"/api/(?:v1/(?:self/)?|workflows/)runs/([^/]+)/media/
 _ASSET_MEDIA_URL = re.compile(r"^/api/v1/(?:self/)?assets/([^/?#]+)/versions/(\d+)/media(?:\?.*)?$")
 _MEDIA_KINDS = {"image", "video", "audio"}
 _SCENE_TIMEOUT_SECONDS = 2100
+_USER_RUN_LIMIT_RETRY_DELAY_SECONDS = 2.0
 _EXPORT_LIMIT_BYTES = 2 * 1024 * 1024 * 1024
 _EXPORT_MEDIA_LIMIT = 200
 _EXPORT_FILENAME = "story-edit-package.zip"
@@ -188,6 +189,11 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
                             raise
                         gate.hold_parent(permit, child_run_id=run_id, reason="child_submission_unconfirmed")
                     except ApiError as exc:
+                        if exc.code == "USER_RUN_LIMIT_REACHED":
+                            if execution.is_cancel_requested is not None and execution.is_cancel_requested():
+                                raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消") from exc
+                            await asyncio.sleep(_USER_RUN_LIMIT_RETRY_DELAY_SECONDS)
+                            continue
                         if gate is None or not gate.allows_waiting_after_rejection(exc):
                             raise
                         # Only an exact pre-write refusal may retry, using the original UUID.

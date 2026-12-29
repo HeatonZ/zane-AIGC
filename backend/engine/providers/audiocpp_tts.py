@@ -28,6 +28,9 @@ class AudioCppTtsProvider:
     """Route voice cloning, design, and built-in synthesis through audio.cpp."""
 
     _MING3_IP_VOICE_IDS = frozenset({"US_Emma", "US_James", "UK_George", "UK_Charlotte"})
+    _MING3_MAX_VOICE_CLONE_REF_SECONDS = 20.0
+    _MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS = 120
+    _MING3_DEFAULT_TEXT_CHUNK_SIZE = 80
 
     capability_id = "core.audiocpp_tts"
     gpu_mode: GpuMode = "exclusive"
@@ -74,6 +77,17 @@ class AudioCppTtsProvider:
         value["device"] = device
         value["timeoutSeconds"] = timeout
         return value
+    @staticmethod
+    def _probe_wav_duration_seconds(path: Path) -> float | None:
+        import wave
+        try:
+            with wave.open(str(path), "rb") as audio:
+                rate = audio.getframerate()
+                if rate <= 0:
+                    return None
+                return audio.getnframes() / rate
+        except (OSError, EOFError, wave.Error):
+            return None
 
     @staticmethod
     def _validate_wav(path: Path) -> bool:
@@ -125,6 +139,20 @@ class AudioCppTtsProvider:
                 raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "voice_clone 必须提供恰好一条本次运行已归档 reference_audio")
             if mode != "voice_clone" and refs:
                 raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "reference_audio 仅可用于 voice_clone")
+            if mode == "voice_clone":
+                ref_duration = self._probe_wav_duration_seconds(refs[0])
+                if ref_duration is not None and ref_duration > self._MING3_MAX_VOICE_CLONE_REF_SECONDS:
+                    raise ApiError(
+                        400,
+                        "AUDIOCPP_TTS_INVALID_INPUT",
+                        f"voice_clone 参考音频过长（{ref_duration:.1f}s），Ming3 语音克隆上限为 {int(self._MING3_MAX_VOICE_CLONE_REF_SECONDS)}s（建议 3–15 秒清晰片段），否则会超出 512 上下文上限",
+                    )
+                if reference_text and len(reference_text.strip()) > self._MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS:
+                    raise ApiError(
+                        400,
+                        "AUDIOCPP_TTS_INVALID_INPUT",
+                        f"voice_clone 参考文本过长（{len(reference_text.strip())} 字），Ming3 语音克隆上限为 {self._MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS} 字，请裁剪为与 3–15 秒参考音频对应的短句",
+                    )
             if mode == "voice_design" and not ((voice_description and voice_description.strip()) or (instruct and instruct.strip())):
                 raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "voice_design 必须提供 voice_description 或 instruct")
             family = "ming3_tts"
@@ -164,6 +192,11 @@ class AudioCppTtsProvider:
                     argv.extend(["--request-option", f"instruct={prompt}"])
                 elif mode == "custom_voice" and voice_id:
                     argv.extend(["--request-option", "template_name=ip", "--request-option", f"voice_id={voice_id.strip()}"])
+                if len(text.strip()) > self._MING3_DEFAULT_TEXT_CHUNK_SIZE:
+                    argv.extend([
+                        "--text-chunk-size", str(self._MING3_DEFAULT_TEXT_CHUNK_SIZE),
+                        "--text-chunk-mode", "endline",
+                    ])
                 if seed is not None:
                     argv.extend(["--seed", str(seed)])
                 argv.extend(["--out", str(temp_output), "--out-format", "pcm16", "--metrics"])

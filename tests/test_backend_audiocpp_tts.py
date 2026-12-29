@@ -344,5 +344,35 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("0.9.8", got.json()["version"])
 
 
+    async def test_voice_clone_rejects_overlong_reference_audio_and_text_before_spawn(self):
+        long_ref = self.run_dir / "inputs" / "files" / "long_ref.wav"
+        # 25 seconds at 1000 Hz mono 16-bit PCM = 25000 frames
+        pcm = b"\x00\x00" * 25000
+        long_ref.write_bytes(
+            struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(pcm), b"WAVE", b"fmt ", 16, 1, 1, 1000, 2000, 2, 16, b"data", len(pcm)) + pcm
+        )
+        long_ref_input = {"kind": "media", "mediaKind": "audio", "items": [{"kind": "audio", "locator": {"type": "path", "value": str(long_ref)}}]}
+        with patch.object(audiocpp_tts, "run_process", new=AsyncMock()) as spawn:
+            res_audio = await self.provider().execute(self.ctx(inputs={"text": "短台词", "mode": "voice_clone", "reference_audio": long_ref_input}))
+            self.assertEqual(res_audio.error_code, "AUDIOCPP_TTS_INVALID_INPUT")
+            self.assertIn("参考音频过长", res_audio.error_message)
+            res_text = await self.provider().execute(self.ctx(inputs={**self.inputs, "mode": "voice_clone", "reference_text": "字" * 121}))
+            self.assertEqual(res_text.error_code, "AUDIOCPP_TTS_INVALID_INPUT")
+            self.assertIn("参考文本过长", res_text.error_message)
+            spawn.assert_not_awaited()
+
+    async def test_long_text_enables_endline_text_chunking(self):
+        captured = []
+        async def spawn(argv, **_kw):
+            captured.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        long_text = "这是一段很长的旁白句子。\n" * 10
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider().execute(self.ctx(inputs={**self.inputs, "text": long_text}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(captured[captured.index("--text-chunk-size") + 1], "80")
+        self.assertEqual(captured[captured.index("--text-chunk-mode") + 1], "endline")
+
 if __name__ == "__main__":
     unittest.main()
