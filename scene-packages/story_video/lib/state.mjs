@@ -172,7 +172,7 @@ export function createEmptySeries(series) {
     series,
     series_bible: "",
     story_track: "",
-    narrative_gate: "strict",
+    narrative_gate: "off",
     style_preset: "电影感叙事插画",
     image_style: DEFAULT_IMAGE_STYLE,
     style_lock: "",
@@ -402,7 +402,7 @@ export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
   return {
     series_bible: pickStr("series_bible", ""),
     story_track: pickStr("story_track", ""),
-    narrative_gate: pickStr("narrative_gate", "strict"),
+    narrative_gate: pickStr("narrative_gate", "off"),
     style_preset: pickStr("style_preset", "电影感叙事插画"),
     image_style: pickStr("image_style", DEFAULT_IMAGE_STYLE),
     style_lock: pickStr("style_lock", ""),
@@ -482,7 +482,7 @@ export async function syncSeriesSummary(framework, seriesDoc, log) {
     summary.series[seriesDoc.series] = {
       series: seriesDoc.series,
       story_track: seriesDoc.story_track || "",
-      narrative_gate: seriesDoc.narrative_gate || "strict",
+      narrative_gate: seriesDoc.narrative_gate || "off",
       style_preset: seriesDoc.style_preset,
       image_style: seriesDoc.image_style,
       ratio: seriesDoc.ratio,

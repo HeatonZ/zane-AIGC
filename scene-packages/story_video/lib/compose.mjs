@@ -19,11 +19,7 @@ import {
   resolveEffectiveNegative,
   resolveAudioCppVoiceInstruct,
 } from "./style_presets.mjs";
-import {
-  evaluateStoryCraft,
-  formatStrictGateError,
-  normalizeNarrativeGate,
-} from "./narrative.mjs";
+import { evaluateStoryCraft } from "./narrative.mjs";
 
 const VALID_POSITIONS = new Set(["center", "bottom", "top", "none"]);
 const VALID_SIZES = new Set(["small", "medium", "large", "xlarge"]);
@@ -92,21 +88,19 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const plannedPrompts = uploadedImages.length
     ? []
     : parseImagePrompts(inputs.image_prompts, storyLines, imageStyle);
-  const narrativeGate = normalizeNarrativeGate(inputs.narrative_gate, "strict");
   let narrativeAudit = null;
+  const warnings = [];
   if (storyLines.length) {
     narrativeAudit = evaluateStoryCraft({
       story: inputs.story,
       storyLines,
-      hookLine: inputs.hook_line,
-      twistOrInsight: inputs.twist_or_insight,
-      takeaway: inputs.takeaway,
-      payoffLine: inputs.payoff_line,
       storyTrack: inputs.story_track,
       frameCount: uploadedImages.length || plannedPrompts.length || Math.max(1, storyLines.length),
     });
-    if (narrativeGate === "strict" && !narrativeAudit.passed) {
-      throw new Error(formatStrictGateError(narrativeAudit));
+    if (narrativeAudit.issues.length) {
+      warnings.push(
+        `口播与节奏体检提示（${narrativeAudit.issues.length} 条，不阻断出片）：${narrativeAudit.issues.map((it) => it.message).join("；")}`,
+      );
     }
   }
 
@@ -334,7 +328,8 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       },
       imageStyle,
       ...(narrativeAudit ? { narrativeAudit } : {}),
-      ...(stylePreset ? { stylePreset } : {}),
+      ...(narrativeAudit ? { narrativeAudit } : {}),
+      ...(warnings.length ? { warnings } : {}),
       ...(characterReferenceRunId ? { characterReferenceRunId } : {}),
       ...(characterReferenceImage ? { characterReferenceImage } : {}),
       ...(coverImage ? { cover: coverImage } : {}),

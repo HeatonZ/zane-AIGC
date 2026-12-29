@@ -30,17 +30,14 @@ import {
 } from "../style_presets.mjs";
 import { normalizeNarrativeGate, resolveStoryTrack } from "../narrative.mjs";
 
-function applySeriesFields(doc, inputs, revision = 0) {
+function applySeriesFields(doc, inputs) {
   const now = new Date().toISOString();
   if (inputs.series_bible !== undefined) doc.series_bible = String(inputs.series_bible ?? "").trim();
   if (inputs.story_track !== undefined && String(inputs.story_track).trim()) {
     doc.story_track = resolveStoryTrack(inputs.story_track).id;
   }
   if (inputs.narrative_gate !== undefined && String(inputs.narrative_gate).trim()) {
-    const requestedGate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || "strict");
-    // 禁止对已创建的系列从 strict 降级绕过门禁（基于 revision 判断，避免同毫秒创建/更新绕过）
-    const isExistingStrict = revision > 0 && (doc.narrative_gate || "strict") === "strict";
-    doc.narrative_gate = isExistingStrict ? "strict" : requestedGate;
+    doc.narrative_gate = normalizeNarrativeGate(inputs.narrative_gate, "off");
   }
   if (inputs.style_preset !== undefined && String(inputs.style_preset).trim()) {
     doc.style_preset = String(inputs.style_preset).trim();
@@ -133,8 +130,8 @@ export async function createSeries({ framework, inputs = {}, log }) {
     framework,
     key,
     () => createEmptySeries(series),
-    (current, revision) => {
-      applySeriesFields(current, inputs, revision);
+    (current) => {
+      applySeriesFields(current, inputs);
     },
     log,
   );
@@ -147,8 +144,7 @@ export async function createSeries({ framework, inputs = {}, log }) {
       series,
       storyTrack: trackGuide.id,
       storyTrackLabel: trackGuide.label,
-      narrativeGate: doc.narrative_gate || "strict",
-      trackGuide,
+      narrativeGate: doc.narrative_gate || "off",
       stylePreset: doc.style_preset,
       imageStyle: doc.image_style,
       ratio: doc.ratio,
@@ -156,7 +152,7 @@ export async function createSeries({ framework, inputs = {}, log }) {
       symbolicPropMode: Boolean(doc.symbolic_prop_mode),
       characterAssets: doc.character_assets,
       sceneAssets: doc.scene_assets,
-      message: `已保存系列「${series}」全局设定（赛道：${trackGuide.label}，叙事门禁：${doc.narrative_gate || "strict"}），后续故事将自动继承画风、音色与定妆参考资产。`,
+      message: `已保存系列「${series}」全局设定，后续故事将自动继承画风、音色与定妆参考资产。`,
     },
   };
 }
@@ -168,8 +164,8 @@ export async function updateSeries({ framework, inputs = {}, log }) {
     framework,
     key,
     () => createEmptySeries(series),
-    (current, revision) => {
-      applySeriesFields(current, inputs, revision);
+    (current) => {
+      applySeriesFields(current, inputs);
     },
     log,
   );
@@ -181,8 +177,7 @@ export async function updateSeries({ framework, inputs = {}, log }) {
       series,
       storyTrack: trackGuide.id,
       storyTrackLabel: trackGuide.label,
-      narrativeGate: doc.narrative_gate || "strict",
-      trackGuide,
+      narrativeGate: doc.narrative_gate || "off",
       stylePreset: doc.style_preset,
       imageStyle: doc.image_style,
       ratio: doc.ratio,
@@ -190,7 +185,7 @@ export async function updateSeries({ framework, inputs = {}, log }) {
       symbolicPropMode: Boolean(doc.symbolic_prop_mode),
       characterAssets: doc.character_assets,
       sceneAssets: doc.scene_assets,
-      message: `已更新系列「${series}」全局设定（赛道：${trackGuide.label}，叙事门禁：${doc.narrative_gate || "strict"}）。`,
+      message: `已更新系列「${series}」全局设定。`,
     },
   };
 }

@@ -7,7 +7,6 @@ import {
   resolveEffectiveStyle,
   resolveStylePreset,
 } from "./style_presets.mjs";
-import { assignFrameBeats } from "./narrative.mjs";
 
 const CHARS_PER_AUTO_FRAME = 22;
 export { DEFAULT_IMAGE_STYLE };
@@ -170,21 +169,17 @@ export function parseImagePrompts(rawPrompts, storyLines, style) {
   return prompts;
 }
 
-export function buildFramePlan(rawPrompts, storyLines, style, storyTrack = "") {
+export function buildFramePlan(rawPrompts, storyLines, style) {
   const prompts = parseImagePrompts(rawPrompts, storyLines, style);
   const total = prompts.length;
-  const beats = assignFrameBeats(total, { storyTrack });
   return prompts.map((prompt, idx) => {
     const frameId = `f${String(idx + 1).padStart(2, "0")}`;
     const start = total > 0 ? Math.floor((idx * storyLines.length) / total) : 0;
     const end = total > 0 ? Math.max(start + 1, Math.floor(((idx + 1) * storyLines.length) / total)) : 0;
     const excerpt = storyLines.slice(start, end).join(" ");
-    const beat = beats[idx] || null;
     return {
       frameId,
       index: idx + 1,
-      beatRole: beat?.role || "",
-      beatLabel: beat?.label || "",
       text: excerpt,
       prompt,
       selectedTakeId: null,
