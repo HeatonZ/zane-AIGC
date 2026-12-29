@@ -1,10 +1,10 @@
 /**
- * 故事视频（story_video v3.8.2）入口与动作路由器。
+ * 故事视频（story_video v3.9.0）入口与动作路由器。
  *
- * 兼具两种模式：
- * 1. 一键直出模式（默认 action="create_story_video"）：100% 兼容 v2.x，粘贴故事即可直出 MP4。
- * 2. 分阶段工作坊模式（借鉴短剧工坊）：
- *    - 系列与故事：create_series / update_series / delete_series / create_story / update_story / delete_story
+ * 面向 Agent 的纯工具化静帧故事视频工坊（不做剧情代写、不做叙事内容门禁）：
+ * 1. 一键直出模式（默认 action="create_story_video"）：传入文案（或配音）与配图/提示词即可直出 MP4。
+ * 2. 分阶段工作坊模式：
+ *    - 系列与故事：create_series / update_series / delete_series / create_story / update_story / inspect_story / review_story / delete_story
  *    - 视觉定妆与资产库：generate_assets / manage_assets
  *    - 旁白与配乐缓存：synthesize_voice / generate_bgm
  *    - 静帧逐镜抽卡与选片：produce_frame / select_frame_take
@@ -16,6 +16,7 @@ import { generateAssets, manageAssets } from "./lib/actions/assets.mjs";
 import { generateBgm, synthesizeVoice } from "./lib/actions/audio.mjs";
 import { generateCover, selectCoverTake } from "./lib/actions/cover.mjs";
 import { produceFrame, selectFrameTake } from "./lib/actions/frames.mjs";
+import { inspectStory } from "./lib/actions/inspect.mjs";
 import { createSeries, deleteSeries, updateSeries } from "./lib/actions/series.mjs";
 import { createStory, deleteStory, reviewStory, updateStory } from "./lib/actions/story.mjs";
 import { presentStoryAdminRun } from "./lib/adminRuns.mjs";
@@ -29,12 +30,7 @@ import {
   splitStoryIntoLines,
 } from "./lib/script.mjs";
 import {
-  assignFrameBeats,
-  buildAntiRepetitionBlock,
-  buildStoryWriterPromptBlock,
   evaluateStoryCraft,
-  extractStoryPatternProfile,
-  findAiCliches,
   resolveStoryTrack,
 } from "./lib/narrative.mjs";
 
@@ -46,6 +42,7 @@ export default function createPackage(framework) {
     delete_series: (ctx) => deleteSeries(ctx),
     create_story: (ctx) => createStory(ctx),
     update_story: (ctx) => updateStory(ctx),
+    inspect_story: (ctx) => inspectStory(ctx),
     review_story: (ctx) => reviewStory(ctx),
     delete_story: (ctx) => deleteStory(ctx),
     generate_assets: (ctx) => generateAssets(ctx),
@@ -80,9 +77,4 @@ export const __test = {
   buildCoverPrompt,
   evaluateStoryCraft,
   resolveStoryTrack,
-  assignFrameBeats,
-  buildStoryWriterPromptBlock,
-  extractStoryPatternProfile,
-  buildAntiRepetitionBlock,
-  findAiCliches,
 };

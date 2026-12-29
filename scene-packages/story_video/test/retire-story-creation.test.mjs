@@ -131,7 +131,7 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     }
   });
 
-  test("create_story with only series + story + image_prompts succeeds, warns on failed narrative audit, and reports packageVersion", async () => {
+  test("create_story with only series + story + image_prompts succeeds without content-policing warnings and reports packageVersion", async () => {
     const fw = createMockFramework();
     const pkg = createPackage(fw);
     const res = await pkg.run({
@@ -148,12 +148,11 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     expect(res.outputs.lineCount).toBeGreaterThan(0);
     expect(res.outputs.frameCount).toBeGreaterThan(0);
     expect(res.outputs.narrativeAudit).toBeTruthy();
-    expect(res.outputs.narrativeAudit.passed).toBe(false);
+    expect(res.outputs.narrativeAudit.passed).toBe(true);
     expect(Array.isArray(res.outputs.warnings)).toBe(true);
-    expect(res.outputs.warnings.some((w) => w.includes("叙事质检未通过") && /\d+ 条改进建议/.test(w))).toBe(true);
     const manifest = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     expect(res.outputs.packageVersion).toBe(manifest.zaneScenePackage.version);
-    expect(res.outputs.packageVersion).toBe("3.8.3");
+    expect(res.outputs.packageVersion).toBe("3.9.0");
     expect(fw.sceneCalls).toHaveLength(0);
   });
 
@@ -214,14 +213,14 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     expect(fw.sceneCalls).toHaveLength(0);
   });
 
-  test("v3.8.3 manifest completely removes retired text-planning and story_logic_review executor bindings", () => {
+  test("v3.9.0 manifest completely removes retired text-planning/review bindings and unifies executors to latest", () => {
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     const spec = pkgJson.zaneScenePackage;
-    expect(spec.version).toBe("3.8.3");
+    expect(spec.version).toBe("3.9.0");
     for (const text of [spec.summary, spec.description, spec.mcp.description]) {
       expect(text).not.toMatch(/内置编剧|topic_ideation|story_creation|long_text_adaptation|story_logic_review|STORY_CREATION_RETIRED|auto_story_review/);
     }
-    expect(spec.mcp.description).toContain("调用方传入");
+    expect(spec.mcp.description).toContain("Agent");
 
     const actionOptions = spec.inputs.find((i) => i.key === "action").options;
     const inputKeys = spec.inputs.map((i) => i.key);
@@ -229,6 +228,8 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
       expect(actionOptions).not.toContain(action);
       expect(spec.mcp.actions.find((a) => a.action === action), action).toBeUndefined();
     }
+    expect(actionOptions).toContain("inspect_story");
+    expect(spec.mcp.actions.find((a) => a.action === "inspect_story")?.billable).toBe(false);
     for (const deadKey of ["idea", "source_text", "rewrite_instructions", "episode_count", "target_episodes", "audience", "count", "auto_story_review"]) {
       expect(inputKeys).not.toContain(deadKey);
     }
@@ -236,6 +237,7 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     const executorKeys = spec.executors.map((e) => e.key);
     for (const key of ["image", "music", "tts"]) {
       expect(executorKeys).toContain(key);
+      expect(spec.executors.find((e) => e.key === key)?.versionId).toBe("latest");
     }
     for (const removed of ["topic", "story_writer", "adapt", "story_review"]) {
       expect(executorKeys).not.toContain(removed);

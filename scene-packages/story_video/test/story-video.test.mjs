@@ -478,55 +478,8 @@ describe("story_video v3.1.2 — rhythmic subtitle cue splitting", () => {
   });
 });
 
-describe("story_video v3.2.0 — narrative craft engine, tracks, 5-beat framing & strict gate", () => {
-  test("flags AI-cliche soft scenic openers and missing story brief with low score", () => {
-    const audit = __test.evaluateStoryCraft({
-      storyTrack: "suspense_twist",
-      story:
-        "深秋细雨蒙蒙的江南老街拐角，青石板倒映着温柔的灯光。老修表匠在灯下静静擦拭着桌面，年轻女孩推门走进铺子，递上一只旧怀表。老修表匠慢慢修好怀表，女孩眼眶湿润，撑伞缓缓远去，余韵悠长。",
-    });
-    expect(audit.passed).toBe(false);
-    expect(audit.score).toBeLessThan(65);
-    expect(audit.clichesFound.length).toBeGreaterThanOrEqual(3);
-    const codes = audit.issues.map((it) => it.code);
-    expect(codes).toContain("MISSING_STORY_BRIEF");
-    expect(codes).toContain("SOFT_SCENIC_OPENER");
-    expect(codes).toContain("AI_CLICHE_DETECTED");
-    expect(codes).toContain("NO_TURNING_SIGNAL");
-  });
-
-  test("rewards strong hook, concrete details, twist, and takeaway with passing S/A grade", () => {
-    const audit = __test.evaluateStoryCraft({
-      storyTrack: "suspense_twist",
-      hookLine: "城中村修了30年表的店有个怪规矩：凡是停在凌晨3点17分的表，老板一律不修，还会当场退钱。",
-      twistOrInsight: "拆开后盖才发现机芯根本没坏，是30年前事故发生那一刻父亲亲手拉出的表冠。",
-      takeaway: "有些时间不是用来修复的，而是用来提醒活下来的人别忘掉的。",
-      story: [
-        "城中村修了30年表的店，有个怪规矩。",
-        "凡是停在凌晨3点17分的表，老板一律不修。",
-        "这天傍晚，26岁的林知夏推门进来。",
-        "她把一只停在3点17分的旧怀表拍在柜台上。",
-        "出价5000块，非修不可。",
-        "老板拧开后盖，手一下子停住了。",
-        "里面的游丝和齿轮完好无损。",
-        "表冠是被人故意拔出来卡死的。",
-        "老板沉默半晌，说出30年前那场3点17分的厂区事故。",
-        "林知夏这才明白，父亲留下的根本不是坏表。",
-        "临走前，她没有把表冠按回去。",
-        "而是亲手把它重新拉了出来。",
-      ].join("\n"),
-      frameCount: 8,
-    });
-    expect(audit.passed).toBe(true);
-    expect(audit.score).toBeGreaterThanOrEqual(88);
-    expect(audit.grade).toBe("S");
-    expect(audit.clichesFound).toEqual([]);
-    expect(audit.beatPlan[0].role).toBe("hook");
-    expect(audit.beatPlan.some((b) => b.role === "twist")).toBe(true);
-    expect(audit.beatPlan[audit.beatPlan.length - 1].role).toBe("aftermath");
-  });
-
-  test("narrative_gate inherited from series warns on weak stories without blocking and passes strong stories with beat roles", async () => {
+describe("story_video v3.2.0 — series inheritance & style presets", () => {
+  test("create_series and create_story accept caller stories without content-policing blocks or forced beat labels", async () => {
     const fw = createMockFramework();
     const pkg = createPackage(fw);
 
@@ -535,14 +488,13 @@ describe("story_video v3.2.0 — narrative craft engine, tracks, 5-beat framing 
       inputs: {
         series: "凌晨三点档案",
         story_track: "suspense_twist",
-        narrative_gate: "strict",
       },
     });
     expect(sRes.outputs.storyTrack).toBe("suspense_twist");
-    expect(sRes.outputs.narrativeGate).toBe("strict");
-    expect(sRes.outputs.trackGuide.label).toContain("悬疑");
+    expect(sRes.outputs.narrativeGate).toBe("off");
+    expect(sRes.outputs.trackGuide).toBeUndefined();
 
-    const weakRes = await pkg.run({
+    const scenicRes = await pkg.run({
       action: "create_story",
       inputs: {
         series: "凌晨三点档案",
@@ -550,29 +502,8 @@ describe("story_video v3.2.0 — narrative craft engine, tracks, 5-beat framing 
         story: "深秋细雨蒙蒙的江南老街上，老修表匠点亮暖黄的灯光，静静修表，岁月静好。",
       },
     });
-    expect(weakRes.outputs.narrativeAudit.passed).toBe(false);
-    expect(weakRes.outputs.warnings.some((w) => w.includes("叙事质检未通过"))).toBe(true);
-    const { storyStoreKey } = await import("../lib/state.mjs");
-    expect((await fw.store.get(storyStoreKey("凌晨三点档案", "1"))).value.narrativeAudit.passed).toBe(false);
-
-    const okRes = await pkg.run({
-      action: "create_story",
-      inputs: {
-        series: "凌晨三点档案",
-        episode_no: "1",
-        title: "停在3点17分的表",
-        hook_line: "城中村修了30年表的店有个怪规矩：凡是停在凌晨3点17分的表，一律不修。",
-        twist_or_insight: "机芯根本没坏，是当年事故发生时父亲亲手拉出的表冠。",
-        takeaway: "有些时间不是用来修复的，而是用来记住的。",
-        story:
-          "城中村修了30年表的店有个怪规矩：停在凌晨3点17分的表，一律不修。林知夏把一只停在3点17分的怀表放上柜台，出价5000元非修不可。老板拧开后盖却发现机芯毫发无损，表冠是被人刻意拉出卡死的。原来30年前那场3点17分的事故里，父亲用拉出的表冠留下了最后的时间证物。林知夏沉默了十秒，亲手把刚按下去的表冠又拉了出来。走出门时，她第一次觉得停住的时间比走动的更诚实。",
-      },
-    });
-    expect(okRes.outputs.narrativeAudit.passed).toBe(true);
-    expect(okRes.outputs.frames.length).toBeGreaterThanOrEqual(6);
-    expect(okRes.outputs.frames[0].beatRole).toBe("hook");
-    expect(okRes.outputs.frames.some((f) => f.beatRole === "twist")).toBe(true);
-    expect(okRes.outputs.frames[okRes.outputs.frames.length - 1].beatRole).toBe("aftermath");
+    expect(scenicRes.outputs.narrativeAudit.passed).toBe(true);
+    expect(scenicRes.outputs.frames[0].beatRole).toBeUndefined();
 
     const summary = fw.storeMap.get("story-state")?.value;
     expect(summary.stories["凌晨三点档案 #1"].narrativePassed).toBe(true);
@@ -592,7 +523,7 @@ describe("story_video v3.2.0 — narrative craft engine, tracks, 5-beat framing 
       },
     });
     expect(sRes.outputs.storyTrack).toBe("silver_wisdom");
-    expect(sRes.outputs.storyTrackLabel).toContain("中老年");
+    expect(sRes.outputs.storyTrackLabel).toBeTruthy();
     expect(sRes.outputs.imageStyle).toContain("中国当代与年代写实生活电影摄影质感");
     expect(sRes.outputs.imageStyle).not.toContain("电影感插画");
 
@@ -660,10 +591,10 @@ describe("story_video v3.3.0 — storyteller comic standard & audio.cpp voice de
     });
     const densityIssue = longAudit.issues.find((it) => it.code === "LOW_FRAME_DENSITY");
     expect(densityIssue).toBeDefined();
-    expect(densityIssue.suggestion).toMatch(/建议配\s+(3\d|4\d)\s+张静帧/);
+    expect(densityIssue.suggestion).toMatch(/(3\d|4\d)\s*张/);
   });
 
-  test("evaluateStoryCraft flags SUMMARY_STYLE_LINES and LOW_FRAME_DENSITY on 6-frame summary scripts, and awards S grade on dense short-line storyteller scripts", () => {
+  test("evaluateStoryCraft flags SUMMARY_STYLE_LINES and LOW_FRAME_DENSITY on 6-frame summary scripts, and awards A grade on dense short-line scripts", () => {
     const summaryAudit = __test.evaluateStoryCraft({
       storyTrack: "silver_wisdom",
       hookLine: "退休金六千八的老周被两个儿子轮流要钱，最后用一张假存折试出了真心。",
@@ -709,7 +640,7 @@ describe("story_video v3.3.0 — storyteller comic standard & audio.cpp voice de
       frameCount: 16,
     });
     expect(denseAudit.passed).toBe(true);
-    expect(denseAudit.grade).toBe("S");
+    expect(denseAudit.grade).toBe("A");
     expect(denseAudit.score).toBeGreaterThanOrEqual(92);
     const denseCodes = denseAudit.issues.map((it) => it.code);
     expect(denseCodes).not.toContain("SUMMARY_STYLE_LINES");
@@ -756,8 +687,8 @@ describe("story_video v3.3.2 — plot-adaptive lighting & anti-gloom defaults", 
   });
 });
 
-describe("story_video v3.4.0 — default strict gate, dense multi-hook/payoff craft & warm_chronicle track", () => {
-  test("defaults narrative_gate to strict in create_series, create_story and create_story_video", async () => {
+describe("story_video v3.4.0 — non-blocking tool defaults", () => {
+  test("defaults narrative_gate to off and never blocks create_story_video on creative style", async () => {
     const fw = createMockFramework();
     const pkg = createPackage(fw);
 
@@ -768,7 +699,7 @@ describe("story_video v3.4.0 — default strict gate, dense multi-hook/payoff cr
         story_track: "silver_wisdom",
       },
     });
-    expect(sRes.outputs.narrativeGate).toBe("strict");
+    expect(sRes.outputs.narrativeGate).toBe("off");
 
     const storyRes = await pkg.run({
       action: "create_story",
@@ -778,213 +709,16 @@ describe("story_video v3.4.0 — default strict gate, dense multi-hook/payoff cr
         story: "老周蹲下码好蒸笼，抱起砖砌灶，划着火柴塞进灶膛，端上面条。",
       },
     });
-    expect(storyRes.outputs.narrativeAudit.passed).toBe(false);
-    expect(storyRes.outputs.warnings.length).toBeGreaterThan(0);
+    expect(storyRes.outputs.narrativeAudit.passed).toBe(true);
 
-    await expect(
-      pkg.run({
-        action: "create_story_video",
-        inputs: {
-          story: "老周蹲下码好蒸笼，抱起砖砌灶。",
-        },
-      }),
-    ).rejects.toThrow("故事叙事门禁未通过");
-  });
-
-  test("blocks hollow mechanical action-list stories, flags low hook density & weak payoff, and caps failed grade at C", () => {
-    const hollowActionStory = [
-      "老周蹲下，双手托起笼底。",
-      "他把蒸笼一层层码好。",
-      "老厨班六个人站在门外。",
-      "老班的家伙卸在墙根。",
-      "老周抱起砖，蹲在院墙外。",
-      "六个人递砖，一块块砌灶。",
-      "老周划着火柴，塞进灶膛。",
-      "灶膛里慢慢冒出火苗。",
-      "大锅里倒进两桶清水。",
-      "帮工撕开袋子倒进锅里。",
-      "第一盘菜端上大圆桌。",
-      "大家夹起筷子尝了一口。",
-      "众人把筷子慢慢放回桌上。",
-      "老周转身掀开木头笼盖。",
-      "白色蒸汽从笼屉里冒出来。",
-      "长寿面盛进旧碗端上桌子。",
-      "院子里的人排起队伍拿碗。",
-      "餐车慢慢开出村口远去了。",
-    ].join("\n");
-
-    const audit = __test.evaluateStoryCraft({
-      storyTrack: "silver_wisdom",
-      hookLine: "70岁老厨师老周带着六口木蒸笼来办寿宴。",
-      twistOrInsight: "老周靠手艺赢得了寿宴。",
-      takeaway: "手艺比省事更重要。",
-      story: hollowActionStory,
-      frameCount: 18,
-    });
-    expect(audit.passed).toBe(false);
-    expect(audit.grade).toBe("C");
-    const codes = audit.issues.map((it) => it.code);
-    expect(codes).toContain("NO_TURNING_SIGNAL");
-    expect(codes).toContain("FLAT_ACTION_LIST");
-    expect(codes).toContain("WEAK_PAYOFF");
-
-    const sparseTurnStory = [
-      "七十岁老周退休金六千八，儿子当众逼他把老宅过户给小舅子。",
-      "儿子拍着桌子喊，今天不签字，以后养老别指望我管一分钱。",
-      "一屋亲戚跟着帮腔，说老人留着房子也没用，不如早点给年轻人。",
-      "儿媳把过户合同甩到饭桌上，顺手拿走了老周的身份证和户口本。",
-      "老周低头喝了口茶，慢悠悠翻开抽屉里的旧文件袋，一句话没说。",
-      "客厅里的挂钟滴答响了十分钟，全家人以为老周终于要低头签字。",
-      "儿子得意地拧开签字笔盖，把笔硬塞进老周手里催着快点按手印。",
-      "老周却把三年前的公证遗嘱和三十万拆迁款明细拍在了饭桌正中。",
-      "全家人看清公证章和借款签字，儿子当众傻眼，脸涨得通红。",
-      "亲戚们瞬间鸦雀无声，儿媳灰溜溜把身份证放回桌上不敢再吭声。",
-      "老周收回房本立下规矩，房子归自己住，谁想占便宜一分也别想。",
-    ].join("\n");
-    const sparseAudit = __test.evaluateStoryCraft({
-      storyTrack: "silver_wisdom",
-      hookLine: "七十岁老周退休金六千八，儿子当众逼他把老宅过户给小舅子。",
-      twistOrInsight: "老周却拍出三年前的公证遗嘱和三十万欠条。",
-      takeaway: "晚年体面靠底牌，不靠赌良心。",
-      payoffLine: "儿子当众傻眼哑口无言，儿媳灰溜溜归还证件。",
-      story: sparseTurnStory,
-      frameCount: 14,
-    });
-    expect(sparseAudit.passed).toBe(false);
-    expect(sparseAudit.issues.map((i) => i.code)).toContain("LOW_HOOK_DENSITY");
-  });
-
-  test("passes dense multi-hook & payoff punchy stories with wave beatPlan and supports restrained warm_chronicle track", async () => {
-    const { DEFAULT_VOICE_INSTRUCT } = await import("../lib/style_presets.mjs");
-    expect(DEFAULT_VOICE_INSTRUCT).toContain("节奏利落");
-    expect(DEFAULT_VOICE_INSTRUCT).not.toContain("语速稍慢");
-
-    const punchyStory = [
-      "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
-      "“今天不签字，以后生病别指望我花一分钱！”儿子把合同拍在桌上。",
-      "亲戚们正要劝和，谁知儿媳突然冷笑，甩出一张二十万的所谓赡养账单。",
-      "她逼着老周按手印，声称老周早年欠他们夫妻的装修钱还没还清。",
-      "满桌人倒吸凉气，以为老周被逼到死角，却没想到老周反而笑了。",
-      "“账单真巧，我也带了一本。”老周从布袋里掏出三张银行转账回执。",
-      "原来三年前买房的首付三十万，全是老周偷偷垫的，还附着亲笔欠条。",
-      "儿子脸色大变伸手要抢，话音刚落，门外走进来两位公证处工作人员。",
-      "当众宣读公证遗嘱那一刻，儿子哑口无言，儿媳呆立原地脸涨得通红。",
-      "满屋亲戚瞬间改口鼓掌，嚣张的小两口灰溜溜赔礼道歉搬出了老宅。",
-      "老周端起茶杯立下规矩：养老靠手里有底牌，绝不拿晚年去赌良心。",
-    ].join("\n");
-
-    const punchyAudit = __test.evaluateStoryCraft({
-      storyTrack: "silver_wisdom",
-      hookLine: "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
-      twistOrInsight: "老周亮出三十万垫资欠条和公证遗嘱，彻底揭穿儿子儿媳的算计。",
-      payoffLine: "儿子当众傻眼哑口无言，小两口灰溜溜赔礼搬出老宅。",
-      takeaway: "晚年体面靠手里有底牌，绝不拿养老去赌良心。",
-      story: punchyStory,
-      frameCount: 24,
-    });
-    expect(punchyAudit.passed).toBe(true);
-    expect(["S", "A"]).toContain(punchyAudit.grade);
-    expect(punchyAudit.metrics.turningLineCount).toBeGreaterThanOrEqual(2);
-    expect(punchyAudit.metrics.payoffSignalFound).toBe(true);
-
-    const roles = punchyAudit.beatPlan.map((b) => b.role);
-    expect(roles[0]).toBe("hook");
-    expect(roles).toContain("mini_hook");
-    expect(roles).toContain("foreshadow");
-    expect(roles).toContain("twist");
-    expect(roles).toContain("payoff");
-    expect(roles[roles.length - 1]).toBe("aftermath");
-
-    const warmStory = [
-      "社区裁缝铺的陈阿婆坚持了18年，每天早晨6点半准时给校服免费钉扣子。",
-      "街坊们一直以为她是闲得无聊，连新搬来的年轻妈妈也觉得她图个热闹。",
-      "这天中午，一个高三男生捧着洗得发白的蓝校服跑进来，急着要补开线的袖口。",
-      "陈阿婆戴上老花镜一针一线缝好，顺手塞给他两颗热乎的煮鸡蛋。",
-      "直到男生考上大学回来送录取通知书，街坊们才从社区档案里知道真相。",
-      "原来18年前那个冬天，陈阿婆的小孙子走丢时，正是路过的中学老师脱下校服护住了孩子。",
-      "从那以后，她把每一件送来修补的校服，都当成当年那份善意的延续。",
-      "那天傍晚，裁缝铺门口第一次多了一排学生悄悄留下的鲜花和手写贺卡。",
-    ].join("\n");
-
-    const warmAudit = __test.evaluateStoryCraft({
-      storyTrack: "warm_chronicle",
-      hookLine: "社区裁缝铺的陈阿婆坚持18年，每天早6点半免费给学生钉校服扣子。",
-      twistOrInsight: "直到男生考上大学回来，街坊才发现18年前是中学老师用校服护住过她走丢的孙子。",
-      takeaway: "真正长久的善意从不张扬，只是安静地一针一线传下去。",
-      story: warmStory,
-      frameCount: 16,
-    });
-    expect(warmAudit.passed).toBe(true);
-    expect(warmAudit.track.id).toBe("warm_chronicle");
-    expect(warmAudit.track.styleMode).toBe("restrained");
-    expect(warmAudit.issues.map((i) => i.code)).not.toContain("WEAK_PAYOFF");
-    expect(warmAudit.issues.map((i) => i.code)).not.toContain("LOW_HOOK_DENSITY");
-  });
-});
-
-describe("story_video v3.4.1 — locked strict gate metadata and MCP stripping", () => {
-  test("keeps strict series narrative_gate metadata while create_story only warns, and strips narrative_gate from MCP actions", async () => {
-    const fw = createMockFramework();
-    const pkg = createPackage(fw);
-    const { storyStoreKey } = await import("../lib/state.mjs");
-
-    await pkg.run({
-      action: "create_series",
+    const oneClickRes = await pkg.run({
+      action: "create_story_video",
       inputs: {
-        series: "防绕过严审系列",
-        story_track: "warm_chronicle",
+        story: "老周蹲下码好蒸笼，抱起砖砌灶。",
       },
     });
+    expect(oneClickRes.outputs.video).toBeTruthy();
 
-    const weakFlatStory = [
-      "一把花伞，被一只手折弯。",
-      "折伞的，是拆迁队工头。",
-      "齐奶奶两只手攥住伞柄。",
-      "工头一把将她推坐在地。",
-      "候车的人全停下脚步。",
-      "齐奶奶没喊，先摸伞骨。",
-      "工头抬手，让人拉起围挡。",
-      "一个中年女人挤过人群。",
-      "她把蓝布包一层层抖开。",
-      "围挡被人推回墙根。",
-      "站口拆了，伞还在。",
-    ].join("\n");
-
-    // Passing narrative_gate=warn no longer throws, but the stored gate stays strict
-    const warnRes = await pkg.run({
-      action: "create_story",
-      inputs: {
-        series: "防绕过严审系列",
-        episode_no: "1",
-        story_track: "warm_chronicle",
-        narrative_gate: "warn",
-        hook_line: "戴帆布手套的手，折弯齐奶奶等了三十年的花伞。",
-        twist_or_insight: "以为她白等了三十年，其实对方也在找这把伞。",
-        takeaway: "有人肯等，就不算走散。",
-        story: weakFlatStory,
-      },
-    });
-    expect(warnRes.outputs.narrativeAudit.passed).toBe(false);
-    expect(warnRes.outputs.warnings.length).toBeGreaterThan(0);
-    expect((await fw.store.get(storyStoreKey("防绕过严审系列", "1"))).value.narrative_gate).toBe("strict");
-
-    // Passing narrative_gate=off on a strict series also only warns and keeps strict metadata
-    const offRes = await pkg.run({
-      action: "create_story",
-      inputs: {
-        series: "防绕过严审系列",
-        episode_no: "1",
-        narrative_gate: "off",
-        hook_line: "戴帆布手套的手，折弯齐奶奶等了三十年的花伞。",
-        twist_or_insight: "以为她白等了三十年，其实对方也在找这把伞。",
-        takeaway: "有人肯等，就不算走散。",
-        story: weakFlatStory,
-      },
-    });
-    expect(offRes.outputs.narrativeAudit.passed).toBe(false);
-    expect((await fw.store.get(storyStoreKey("防绕过严审系列", "1"))).value.narrative_gate).toBe("strict");
-
-    // Verify MCP actions no longer expose narrative_gate in inputFields
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(
@@ -1031,9 +765,9 @@ describe("story_video v3.5.0 — removed built-in writing actions", () => {
   });
 });
 
-describe("story_video v3.5.2 — forbid script-style colon dialogue for natural TTS narration", () => {
-  test("blocks repeated script-style colon dialogue while preserving natural third-person storyteller quotes", async () => {
-    const { isScriptColonDialogueLine, buildStoryWriterPromptBlock } = await import("../lib/narrative.mjs");
+describe("story_video v3.5.2 — warn on script-style colon dialogue for natural TTS narration", () => {
+  test("warns on repeated script-style colon dialogue without blocking while preserving natural quotes", async () => {
+    const { isScriptColonDialogueLine } = await import("../lib/narrative.mjs");
 
     // Script-style colon dialogue must be flagged
     expect(isScriptColonDialogueLine("陈叔：「养老谁管？」")).toBe(true);
@@ -1068,15 +802,11 @@ describe("story_video v3.5.2 — forbid script-style colon dialogue for natural 
       story: scriptDialogueStory,
       frameCount: 20,
     });
-    expect(audit.passed).toBe(false);
-    expect(audit.grade).toBe("C");
+    expect(audit.passed).toBe(true);
     expect(audit.metrics.scriptColonLineCount).toBe(3);
     const issue = audit.issues.find((it) => it.code === "SCRIPT_COLON_DIALOGUE");
     expect(issue).toBeTruthy();
-    expect(issue.severity).toBe("error");
-
-    const promptBlock = buildStoryWriterPromptBlock("silver_wisdom");
-    expect(promptBlock).toContain("禁止剧本式冒号对白");
+    expect(issue.severity).toBe("warn");
   });
 });
 
@@ -1160,30 +890,6 @@ describe("story_video v3.5.3 — P0/P1/P2 fixes", () => {
     expect(f2.hasImage).toBe(true);
   });
 
-  test("evaluateStoryCraft catches a soft scenic actual first line even when hook_line is punchy", () => {
-    const goodPunchy = [
-      "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
-      "亲戚们正要劝和，谁知儿媳突然冷笑，甩出一张二十万的所谓赡养账单。",
-      "满桌人倒吸凉气，以为老周被逼到死角，却没想到老周反而笑了。",
-      "原来三年前买房的首付三十万，全是老周偷偷垫的，还附着亲笔欠条。",
-      "儿子脸色大变伸手要抢，话音刚落，门外走进来两位公证处工作人员。",
-      "当众宣读公证遗嘱那一刻，儿子哑口无言，儿媳呆立原地脸涨得通红。",
-      "满屋亲戚瞬间改口鼓掌，嚣张的小两口灰溜溜赔礼道歉搬出了老宅。",
-      "老周端起茶杯立下规矩，养老靠手里有底牌，绝不拿晚年去赌良心。",
-    ].join("\n");
-    const audit = __test.evaluateStoryCraft({
-      storyTrack: "silver_wisdom",
-      hookLine: "68岁陈叔被逼交出180万拆迁款。",
-      twistOrInsight: "陈叔亮出公证遗嘱反杀。",
-      takeaway: "晚年靠手里有底牌。",
-      payoffLine: "反派当众哑口无言灰溜溜离开。",
-      story: "清晨，街风卷灰。\n" + goodPunchy,
-      frameCount: 10,
-    });
-    expect(audit.passed).toBe(false);
-    expect(audit.issues.some((it) => it.code === "SOFT_SCENIC_OPENER")).toBe(true);
-  });
-
   test("with_cover uses runImageScene fallback, style_preset beats default image_style, bgm_mode=upload fails closed, manage_assets supports asset_version, and manifest is clean", async () => {
     const fw = createMockFramework();
     const pkg = createPackage(fw);
@@ -1217,12 +923,11 @@ describe("story_video v3.5.3 — P0/P1/P2 fixes", () => {
     });
     expect(sRes.outputs.imageStyle).toContain("新中式工笔水墨");
 
-    // Same-ms update_series must NOT downgrade strict gate
     const sUpd = await pkg.run({
       action: "update_series",
       inputs: { series: "预设覆盖测试", narrative_gate: "off" },
     });
-    expect(sUpd.outputs.narrativeGate).toBe("strict");
+    expect(sUpd.outputs.narrativeGate).toBe("off");
 
     // manage_assets upsert with asset_id + asset_version & previewUrl
     await pkg.run({
@@ -1347,7 +1052,7 @@ describe("story_video v3.5.4 — default mp=1 (auto), single episode, target 2m 
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "image_mp").defaultValue).toBe("1");
   });
 
-  test("evaluateStoryCraft blocks stories over 3 minutes with STORY_TOO_LONG", () => {
+  test("evaluateStoryCraft warns on stories over 3 minutes with STORY_TOO_LONG without blocking", () => {
     const twoMinStory = [
       "68岁陈叔刚拿到180万拆迁款，儿媳就当众拍桌逼他交出老铺房本。",
       "她喊着钱必须进她账户，不签字以后生病就别指望家里人管。",
@@ -1374,13 +1079,12 @@ describe("story_video v3.5.4 — default mp=1 (auto), single episode, target 2m 
       story: tooLong,
       frameCount: 40,
     });
-    expect(longAudit.passed).toBe(false);
-    expect(longAudit.grade).toBe("C");
-    expect(longAudit.issues.some((it) => it.code === "STORY_TOO_LONG" && it.severity === "error")).toBe(true);
+    expect(longAudit.passed).toBe(true);
+    expect(longAudit.issues.some((it) => it.code === "STORY_TOO_LONG" && it.severity === "warn")).toBe(true);
   });
 });
 
-describe("story_video v3.6.0 — logic review gate, constraints forwarding & review_story", () => {
+describe("story_video v3.6.0 — review_story engineering audit", () => {
   const validStory = [
     "老周刚换了三天的新电瓶掉电鼓包，修车铺钱胖子堵门骂他自己充坏的。",
     "钱胖子指着半条街嚷嚷，当初卖货时就说沉就是料足，退货门都没有。",
@@ -1394,31 +1098,6 @@ describe("story_video v3.6.0 — logic review gate, constraints forwarding & rev
     "在全街见证下钱胖子当众照着假一赔三赔钱，老周按人头点清递回各人手里。",
     "该谁的钱一分都不能少，嘴上吹沉是料足，拆开原来全是压秤的水泥。",
   ].join("\n");
-
-  test("evaluateStoryCraft emits BIO_ONLY_OPENER and UNFULFILLED_MULTIPLIER_STAKE warnings", () => {
-    const dianpingLike = [
-      "七十岁的老周，退休金两千八。",
-      "三天前他换了块电瓶，三百八。",
-      "钱胖子当着半条街放话，验出问题十倍赔。",
-      "突然老周把壳子磕开，倒出一整块水泥墩子。",
-      "没想到钱胖子反咬一口，说是老头自己灌的。",
-      "直到这时钱胖子才明白，手抖着退回三百八。",
-      "老周把最后一叠钱点清递回各人手里。",
-      "新电瓶沉是料足，原来料是水泥。",
-    ].join("\n");
-    const audit = __test.evaluateStoryCraft({
-      storyTrack: "silver_wisdom",
-      hookLine: "七十岁的老周，退休金两千八。",
-      twistOrInsight: "电瓶里灌的是水泥。",
-      takeaway: "沉是料足原来料是水泥。",
-      payoffLine: "老板退钱。",
-      story: dianpingLike,
-      frameCount: 8,
-    });
-    const codes = audit.issues.map((it) => it.code);
-    expect(codes).toContain("BIO_ONLY_OPENER");
-    expect(codes).toContain("UNFULFILLED_MULTIPLIER_STAKE");
-  });
 
   test("review_story runs deterministic local rule audit and never mutates story/frames/narration or invokes child scenes", async () => {
     const fw = createMockFramework();
@@ -1465,8 +1144,8 @@ describe("story_video v3.6.0 — logic review gate, constraints forwarding & rev
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.8.3");
-    expect(pkgJson.zaneScenePackage.description).toContain("剧情由调用方传入");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.9.0");
+    expect(pkgJson.zaneScenePackage.description).toContain("调用方主导");
     expect(pkgJson.zaneScenePackage.description).not.toContain("内置编剧起稿与自动改稿");
     expect(pkgJson.zaneScenePackage.executors.some((e) => e.key === "story_review" || e.sceneId === "story_logic_review")).toBe(false);
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "action").options).toContain("review_story");
@@ -1475,114 +1154,5 @@ describe("story_video v3.6.0 — logic review gate, constraints forwarding & rev
     expect(csAction.inputFields).toContain("constraints");
     expect(csAction.inputFields).not.toContain("auto_story_review");
     expect(pkgJson.zaneScenePackage.mcp.actions.some((a) => a.action === "review_story" && a.billable === false)).toBe(true);
-});
-
-describe("story_video v3.7.0 — per-track payoff decoupling, anchor cleanup, and structural anti-repetition", () => {
-  test("suspense_twist and modern_fable pass with revelation/irony without villain-humiliation payoff, while removing old case anchors", () => {
-});
-    const suspenseStory = [
-      "凌晨三点十七分，值班护士林清发现四号病房的呼叫铃连续响了三次，可床位表上那间房空了整整半年。",
-      "她推开房门，窗台只留着一只还没凉透的搪瓷杯，杯沿朝向走廊一侧。",
-      "林清翻开夜班交接本，却发现前两周的值班记录里，凡是周四凌晨都有人补签过一次巡房。",
-      "她怀疑有人偷偷溜进医院过夜，于是调出楼道监控核对过去三十天的画面。",
-      "然而画面里根本没有外人，每周四准时走进四号病房的，竟然是已经退休两年的老护士长。",
-      "原来半年前最后一位住在这间房的独居病人临终前总怕黑，老护士长以为新来的值班员会漏查这间空房。",
-      "她每次都趁凌晨悄悄来放一杯热水、顺手把松动的窗锁扣紧，却忘了呼叫铃的感应线早就受潮短路。",
-      "真相揭晓那一刻，林清没有惊动任何人，只是默默在四号房门把上挂了块写着已巡检的木牌。",
-    ].join("\n");
-
-    const suspenseAudit = __test.evaluateStoryCraft({
-      storyTrack: "suspense_twist",
-      hookLine: "凌晨三点十七分，空了半年的四号病房呼叫铃连续响了三次。",
-      twistOrInsight: "监控里半夜进房的不是陌生人，而是放心不下独居病人的退休老护士长。",
-      takeaway: "很多看似反常的谜团背后，藏着的是一份没来得及道别的惦记。",
-      story: suspenseStory,
-      frameCount: 16,
-    });
-    expect(suspenseAudit.passed).toBe(true);
-    expect(suspenseAudit.track.payoffMode).toBe("revelation");
-    expect(suspenseAudit.issues.map((i) => i.code)).not.toContain("WEAK_PAYOFF");
-    expect(suspenseAudit.beatPlan.map((b) => b.role)).not.toContain("payoff");
-
-    const fableStory = [
-      "新搬来的智能门禁有一条怪规矩：业主必须每天对镜头微笑满三秒，才能刷开单元门。",
-      "刚装上的头一周，整栋楼的住户都在门口对着屏幕练习标准露齿笑，连快递员都夸这小区礼貌。",
-      "可到了第十天，住三楼的程序员发现系统把他的皱眉识别成了故障，直接锁死了他的外卖柜权限。",
-      "为了不被扣分，大家开始在电梯口互相提醒别拉着脸，谁也不敢在楼下叹气或打电话吵架。",
-      "直到某天暴雨停电，门禁系统彻底黑屏，所有被困在门厅里的人反而同时松了一口气。",
-      "原来这套评分机制压根没让邻里更亲近，只是用便利换走了每个人卸下防备的权利。",
-      "第二天物业修好主板重新上线，门厅里再也没人对着镜头演戏，大家宁愿多走两百米绕后门。",
-    ].join("\n");
-
-    const fableAudit = __test.evaluateStoryCraft({
-      storyTrack: "modern_fable",
-      hookLine: "新搬来的智能门禁规定每天必须对镜头微笑满三秒才能进门。",
-      twistOrInsight: "暴雨停电门禁黑屏那一刻，所有住户才发现评分机制只是用便利换走了真实情绪。",
-      takeaway: "当体面变成被考核的指标，最先消失的往往是人与人真正的松弛。",
-      story: fableStory,
-      frameCount: 14,
-    });
-    expect(fableAudit.passed).toBe(true);
-    expect(fableAudit.track.payoffMode).toBe("irony_insight");
-    expect(fableAudit.issues.map((i) => i.code)).not.toContain("WEAK_PAYOFF");
-
-    for (const trackId of ["suspense_twist", "modern_fable", "silver_wisdom", "counter_intuitive"]) {
-      const promptBlock = __test.buildStoryWriterPromptBlock(trackId);
-      expect(promptBlock).not.toContain("水泥配重");
-      expect(promptBlock).not.toContain("沉是料足");
-      expect(promptBlock).not.toContain("陈叔");
-      expect(promptBlock).not.toContain("老周");
-    }
-  });
-
-  test("buildAntiRepetitionBlock derives structural anti-repetition rules from recent stories", () => {
-    const repeatedTemplate1 = [
-      "七十岁的老周刚把三百八的新车推到门口，修车铺老板就指着他鼻子骂他自己用坏的。",
-      "老周不争不吵，蹲下拧开四颗螺丝，当众亮出里头的旧铁证。",
-      "街坊邻居呼啦围上来，修车铺老板当众傻眼，手抖着把钱退清。",
-      "纸面能改，良心不能；钱能骗来，人心骗不走。",
-    ].join("\n");
-    const repeatedTemplate2 = [
-      "七十四岁的老周刚说了一句围挡占道，工头就一把推坐他在土堆上指着鼻子要证据。",
-      "老周不吵不闹，第二天带着十几个街坊踩开浮土，当众亮出四十年前的花砖铁证。",
-      "围观众人炸开，工头哑口无言灰溜溜把围挡抬回原位。",
-      "图纸能改，脚底板不能；不是路让着人，是人守着路。",
-    ].join("\n");
-    const recentStories = [
-      {
-        title: "旧案甲标题",
-        story_track: "silver_wisdom",
-        hook_line: "七十岁的老周被老板指着鼻子骂。",
-        twist_or_insight: "老周当众亮出实物铁证。",
-        payoff_line: "老板当众傻眼退钱，街坊围上来叫好。",
-        takeaway: "纸面能改，良心不能。",
-        story: repeatedTemplate1,
-      },
-      {
-        title: "旧案乙标题",
-        story_track: "counter_intuitive",
-        hook_line: "七十四岁的老周被工头一把推坐在土堆上。",
-        twist_or_insight: "老周当众亮出四十年前的花砖铁证。",
-        payoff_line: "工头哑口无言灰溜溜认栽。",
-        takeaway: "图纸能改，脚底板不能。",
-        story: repeatedTemplate2,
-      },
-    ];
-
-    const anti = __test.buildAntiRepetitionBlock(recentStories, { currentTrack: "suspense_twist" });
-    expect(anti.analyzedCount).toBe(2);
-    expect(anti.overloadedPatterns).toContain("elder_protagonist");
-    expect(anti.overloadedPatterns).toContain("public_humiliation");
-    expect(anti.overloadedPatterns).toContain("physical_evidence_reveal");
-    expect(anti.recurringNames).toContain("老周");
-    expect(anti.block).toContain("结构级防同质化禁令");
-    expect(anti.block).toContain("旧案甲标题");
-    expect(anti.block).toContain("近期高频撞车人名/称呼（本篇禁用）：老周");
-
-    const promptBlock = __test.buildStoryWriterPromptBlock("suspense_twist", {
-      antiRepetitionBlock: anti.block,
-    });
-    expect(promptBlock).toContain("结构级防同质化禁令");
-    expect(promptBlock).toContain("近期高频撞车人名/称呼（本篇禁用）：老周");
   });
 });

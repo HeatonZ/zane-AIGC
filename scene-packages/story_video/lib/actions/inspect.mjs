@@ -1,0 +1,251 @@
+/**
+ * 故事工坊 Agent-first 只读全景查询工具：inspect_story。
+ * - 只传 series：返回系列全局设定、定妆资产列表、以及该系列下所有分篇的进度摘要。
+ * - 同时传 series + episode_no：返回该篇的完整制作状态（静帧 takes、封面 takes、旁白/配乐缓存与 stale 状态、成片记录、工程体检）与下一步推荐动作。
+ */
+import {
+  SUMMARY_KEY,
+  createEmptySeries,
+  createEmptyStory,
+  createEmptySummary,
+  getSelectedCoverImage,
+  getSelectedFrameImage,
+  loadDoc,
+  resolveInheritedContext,
+  safeId,
+  seriesStoreKey,
+  storyKey,
+  storyLabel,
+  storyStoreKey,
+} from "../state.mjs";
+
+function compactAssetInfo(ref) {
+  if (!ref) return null;
+  if (typeof ref === "string") return { url: ref };
+  return {
+    ...(ref.assetId ? { assetId: ref.assetId } : {}),
+    ...(ref.assetVersion != null ? { assetVersion: ref.assetVersion } : {}),
+    ...(ref.assetName || ref.name ? { name: ref.assetName || ref.name } : {}),
+    ...(ref.url ? { url: ref.url } : {}),
+  };
+}
+
+function computeNextAction({ series, episodeNo, storyDoc, frames, coverImage, narrationReady, finalVideo }) {
+  if (!storyDoc.story && !frames.length) {
+    return {
+      tool: "create_story",
+      reason: "本篇尚未写入故事文案与分镜规划，请先调用 create_story 传入 story。",
+      suggestedArgs: { series, episode_no: episodeNo },
+    };
+  }
+  const missingFrames = frames.filter((f) => !f.hasImage);
+  if (missingFrames.length > 0) {
+    return {
+      tool: "produce_frame",
+      reason: `尚有 ${missingFrames.length}/${frames.length} 张静帧未出图（首张缺失：${missingFrames[0].frameId}），可调用 produce_frame 逐镜出图或传 frame_id="all" 批量补齐。`,
+      suggestedArgs: { series, episode_no: episodeNo, frame_id: missingFrames.length === 1 ? missingFrames[0].frameId : "all" },
+    };
+  }
+  if (!narrationReady) {
+    return {
+      tool: "synthesize_voice",
+      reason: storyDoc.narration?.stale
+        ? "故事正文已更新，原缓存旁白已过期，建议先调用 synthesize_voice 重新配音。"
+        : "尚未生成或绑定旁白音轨，建议先调用 synthesize_voice 缓存旁白。",
+      suggestedArgs: { series, episode_no: episodeNo },
+    };
+  }
+  if (!finalVideo?.url) {
+    return {
+      tool: "assemble_story",
+      reason: `全部 ${frames.length} 张静帧与旁白均已就绪${coverImage ? "（含封面）" : ""}，可立即调用 assemble_story 合成 MP4。`,
+      suggestedArgs: { series, episode_no: episodeNo },
+    };
+  }
+  return {
+    tool: "assemble_story",
+    reason: "成片已生成，可按需重抽单镜、切换 take、生成封面或重新合片。",
+    suggestedArgs: { series, episode_no: episodeNo },
+  };
+}
+
+export async function inspectStory({ framework, inputs = {} }) {
+  const series = safeId(inputs.series, "系列名");
+  const hasEpisodeNo = inputs.episode_no !== undefined && inputs.episode_no !== null && String(inputs.episode_no).trim() !== "";
+  const episodeNo = hasEpisodeNo ? safeId(inputs.episode_no, "篇号/集号") : "";
+
+  const { doc: seriesDocObj, value: seriesDoc } = await loadDoc(
+    framework,
+    seriesStoreKey(series),
+    () => createEmptySeries(series),
+  );
+  const seriesExists = Boolean(seriesDocObj && !seriesDoc.deleted);
+
+  if (!hasEpisodeNo) {
+    const { value: summary } = await loadDoc(framework, SUMMARY_KEY, createEmptySummary);
+    const stories = Object.values(summary.stories || {})
+      .filter((item) => item && item.series === series)
+      .sort((a, b) => String(a.episode_no || "").localeCompare(String(b.episode_no || ""), "zh-Hans-CN", { numeric: true }))
+      .map((item) => ({
+        episodeNo: String(item.episode_no ?? ""),
+        storyId: item.storyId || storyKey(series, item.episode_no),
+        title: item.title || storyLabel(series, item.episode_no),
+        completedFrames: Number(item.completedFrames || 0),
+        totalFrames: Array.isArray(item.frames) ? item.frames.length : 0,
+        hasNarration: Boolean(item.hasNarration),
+        hasBgm: Boolean(item.hasBgm),
+        hasCover: Boolean(item.hasCover),
+        hasFinalVideo: Boolean(item.hasFinalVideo),
+        finalVideoUrl: item.finalVideoUrl || null,
+        duration: item.duration ?? null,
+        updatedAt: item.updatedAt || null,
+      }));
+
+    return {
+      outputs: {
+        action: "inspect_story",
+        scope: "series",
+        series,
+        exists: seriesExists,
+        settings: seriesExists
+          ? {
+              seriesBible: seriesDoc.series_bible || "",
+              stylePreset: seriesDoc.style_preset || "",
+              imageStyle: seriesDoc.image_style || "",
+              styleLock: seriesDoc.style_lock || "",
+              styleNegative: seriesDoc.style_negative || "",
+              symbolicPropMode: Boolean(seriesDoc.symbolic_prop_mode),
+              ratio: seriesDoc.ratio || "",
+              imageMp: seriesDoc.image_mp || "1",
+              voice: seriesDoc.voice || "",
+              voiceInstruct: seriesDoc.voice_instruct || "",
+              bgmMode: seriesDoc.bgm_mode || "none",
+              motion: seriesDoc.motion || "ken_burns",
+              transition: seriesDoc.transition || "crossfade",
+            }
+          : null,
+        assets: {
+          characters: (seriesDoc.character_assets || []).map(compactAssetInfo).filter(Boolean),
+          scenes: (seriesDoc.scene_assets || []).map(compactAssetInfo).filter(Boolean),
+          voiceReferences: (seriesDoc.voice_reference || []).map(compactAssetInfo).filter(Boolean),
+        },
+        storyCount: stories.length,
+        stories,
+        message: seriesExists
+          ? `系列「${series}」当前共有 ${stories.length} 篇故事、${(seriesDoc.character_assets || []).length} 个主角参考资产与 ${(seriesDoc.scene_assets || []).length} 个场景参考资产。`
+          : `系列「${series}」尚未创建。`,
+      },
+    };
+  }
+
+  const { doc: storyDocObj, value: storyDoc } = await loadDoc(
+    framework,
+    storyStoreKey(series, episodeNo),
+    () => createEmptyStory(series, episodeNo),
+  );
+  const storyExists = Boolean(storyDocObj && !storyDoc.deleted);
+  const ctx = resolveInheritedContext(seriesDoc, storyDoc, {});
+  const frames = (Array.isArray(storyDoc.frames) ? storyDoc.frames : []).map((f) => {
+    const selectedImage = getSelectedFrameImage(f);
+    return {
+      frameId: f.frameId,
+      index: f.index,
+      text: f.text || "",
+      prompt: f.prompt || "",
+      selectedTakeId: f.selectedTakeId || null,
+      takeCount: Array.isArray(f.takes) ? f.takes.length : 0,
+      hasImage: Boolean(selectedImage),
+      selectedImage,
+      takes: (Array.isArray(f.takes) ? f.takes : []).map((t) => ({
+        takeId: t.takeId,
+        image: t.image || null,
+        runId: t.runId || null,
+        createdAt: t.createdAt || null,
+      })),
+    };
+  });
+  const completedFrames = frames.filter((f) => f.hasImage).length;
+  const coverImage = getSelectedCoverImage(storyDoc);
+  const narrationReady = Boolean(storyDoc.narration?.audio && !storyDoc.narration?.stale);
+  const nextAction = computeNextAction({
+    series,
+    episodeNo,
+    storyDoc,
+    frames,
+    coverImage,
+    narrationReady,
+    finalVideo: storyDoc.finalVideo,
+  });
+
+  return {
+    outputs: {
+      action: "inspect_story",
+      scope: "story",
+      series,
+      episodeNo,
+      storyId: storyKey(series, episodeNo),
+      exists: storyExists,
+      title: storyDoc.title || storyLabel(series, episodeNo),
+      lineCount: Array.isArray(storyDoc.storyLines) ? storyDoc.storyLines.length : 0,
+      effectiveSettings: {
+        stylePreset: ctx.style_preset,
+        imageStyle: ctx.image_style,
+        styleLock: ctx.style_lock,
+        styleNegative: ctx.style_negative,
+        symbolicPropMode: Boolean(ctx.symbolic_prop_mode),
+        ratio: ctx.ratio,
+        imageMp: ctx.image_mp,
+        voice: ctx.voice,
+        bgmMode: ctx.bgm_mode,
+        autoSubtitles: Boolean(ctx.auto_subtitles),
+        motion: ctx.motion,
+        transition: ctx.transition,
+      },
+      assets: {
+        characters: (ctx.character_assets || []).map(compactAssetInfo).filter(Boolean),
+        scenes: (ctx.scene_assets || []).map(compactAssetInfo).filter(Boolean),
+        voiceReferences: (ctx.voice_reference || []).map(compactAssetInfo).filter(Boolean),
+      },
+      progress: {
+        completedFrames,
+        totalFrames: frames.length,
+        hasNarration: Boolean(storyDoc.narration?.audio),
+        narrationStale: Boolean(storyDoc.narration?.stale),
+        hasBgm: Boolean(storyDoc.bgm?.audio),
+        hasCover: Boolean(coverImage),
+        hasFinalVideo: Boolean(storyDoc.finalVideo?.url),
+      },
+      frames,
+      cover: storyDoc.cover
+        ? {
+            selectedTakeId: storyDoc.cover.selectedTakeId || null,
+            selectedImage: coverImage,
+            takeCount: Array.isArray(storyDoc.cover.takes) ? storyDoc.cover.takes.length : 0,
+          }
+        : null,
+      narration: storyDoc.narration
+        ? {
+            audio: storyDoc.narration.audio || null,
+            source: storyDoc.narration.source || "",
+            voice: storyDoc.narration.voice || "",
+            stale: Boolean(storyDoc.narration.stale),
+            updatedAt: storyDoc.narration.updatedAt || null,
+          }
+        : null,
+      bgm: storyDoc.bgm
+        ? {
+            audio: storyDoc.bgm.audio || null,
+            mode: storyDoc.bgm.mode || "",
+            volume: storyDoc.bgm.volume ?? ctx.bgm_volume,
+            updatedAt: storyDoc.bgm.updatedAt || null,
+          }
+        : null,
+      finalVideo: storyDoc.finalVideo || null,
+      narrativeAudit: storyDoc.narrativeAudit || null,
+      nextAction,
+      message: storyExists
+        ? `「${storyLabel(series, episodeNo)}」：静帧 ${completedFrames}/${frames.length}，旁白${narrationReady ? "已就绪" : (storyDoc.narration?.stale ? "已过期" : "未生成")}，成片${storyDoc.finalVideo?.url ? "已合成" : "未合成"}；下一步建议 ${nextAction.tool}。`
+        : `「${storyLabel(series, episodeNo)}」尚未创建。`,
+    },
+  };
+}

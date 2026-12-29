@@ -72,15 +72,14 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # tool-only copy rewrites drama_studio summary/description; refresh projected_resources/combined.
     # story_video v3.8.3 (#406) retires auto_story_review/story_logic_review; refresh
     # projected_actions/projected_resources/combined only.
-    # drama_studio v3.8.4 exposes require_reviewed/raw_prompt/custom_prompt/prompt_mode,
-    # marks generate_storyboard billable, clarifies review_segment audio boundaries, and
-    # sets idempotentHint=not billable on projected actions.
-    # Phase 3 adds neutral format_preset and nested JSON schemas on drama_studio json inputs.
-    # Phase 4 (drama_studio v3.9.0) adds review_scope and review_gate for agent/human review split.
-    "combined": "00d6202c0032da5555f52b786aa484e2442680b93a997edaf6b3ef22b208887e",
+    # story_video v3.9.0 removes strict narrative gate, adds inspect_story, and updates tool-only copy;
+    # drama_studio v3.8.4–v3.9.0 exposes require_reviewed/raw_prompt/custom_prompt/prompt_mode,
+    # marks generate_storyboard billable, clarifies review_segment audio boundaries, adds neutral preset,
+    # nested JSON schemas, review_scope/review_gate, and sets idempotentHint=not billable.
+    "combined": "ba7864819d6404fbef77f674e009b9caa835339d1dad3dbafffffff5c45de6fc",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "210d73c425fbf8b59827a9482ad1a7ce333c781460183350b74238aaab91c213",
-    "projected_resources": "721941bcf67f72ee11e776c6b973ddc51c8b92f243739287cd422b17b06df327",
+    "projected_actions": "7b29b82cd079730dc7654cdee59007f76aab9a61cb95325cef1967e824d6ae0b",
+    "projected_resources": "97f5c1d56072309286a7ed5c26907529aa033c0394287463725dc5186b34817e",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
 BASELINE_HTTP_DIGESTS: dict[str, str] = {
