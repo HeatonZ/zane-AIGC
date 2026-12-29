@@ -45,7 +45,7 @@
 - [qwen-image-editing.md](guides/qwen-image-editing.md) — Qwen Image 2.1 图生图：Writer 整理 → AIXG 转提示词。
 - [long-text-video.md](guides/long-text-video.md) — 长文出视频（原生对白 / 参考音色）场景说明。
 - [long-text-context-video.md](guides/long-text-context-video.md) — 长文出视频的上下文续接配置。
-- [h3-external-audio-rollout.md](guides/h3-external-audio-rollout.md) — H3 none 与 audio.cpp 外轨发布代码 fixture、完整音轨契约、R5/R8 部署前置及待授权发布步骤（Draft，不发布）。
+- [h3-external-audio-rollout.md](guides/h3-external-audio-rollout.md) — H3 none/native 声音模式、audio.cpp 外轨发布代码 fixture、ffprobe 门禁、R5/R8 部署前置及待授权发布步骤（Draft，不发布）。
 - [video-prompt-text.md](guides/video-prompt-text.md) — 视频描述单次整理为完整 H3 提示词：迁移白名单、revision-CAS 发布步骤与风险清单。
 - [video-dual-sampling.md](guides/video-dual-sampling.md) — 视频场景双采迁移的操作记录与发布说明（2026-10-02）。
 - [video-postproc-runner.md](guides/video-postproc-runner.md) — 独立视频后处理：RIFE 补帧与 Tela RelayVSR 超分。

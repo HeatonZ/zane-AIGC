@@ -54,6 +54,21 @@ import {
 import { isExplicitEmptyDialogueInput, extractGenerationMode, resolveRefDisplayName, sameImageSource, pickRetakeAssets, parseBriefPanelLines, deriveBeatsFromSegment, computePanelDurations, extractPanelBriefLine, filterVoiceEntriesForPanel, normalizeBriefPanelRecords, summarizeBriefWithoutPanelLines, stripInlineDialogueFromBrief, distributeEntriesToPanels, detectCrossSceneCutReason } from "./produce_helpers.mjs";
 export { selectTake, upscaleSegment, trimTake } from "./produce_takes.mjs";
 
+function nativeAudioStreamCount(outputs) {
+  for (const item of outputs || []) {
+    const values = Array.isArray(item?.value) ? item.value : [item?.value];
+    for (const value of values) {
+      let parsed = value;
+      if (typeof value === "string" && value.trim().startsWith("{")) {
+        try { parsed = JSON.parse(value); } catch { parsed = null; }
+      }
+      const count = parsed?.audioStreamCount ?? parsed?.meta?.audioStreamCount;
+      if (Number.isInteger(count) && count > 0) return count;
+    }
+  }
+  return null;
+}
+
 export async function runSegment({ framework, inputs, log, runId, signal }) {
   rejectAutomaticSfx(inputs);
   if (signal?.aborted) throw new Error("RUN_CANCELLED: 本次分段已取消");
@@ -575,6 +590,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
   });
   const segmentAudioMode = audioMode(inputs, dialogueInfo.entries);
+  if (isPerPanelRoute && segmentAudioMode === "native") {
+    throw new Error("NATIVE_AUDIO_PANEL_UNSUPPORTED: per_panel 逐格出片暂不支持 H3 原生音轨拼接，请改用 first_panel/ref2va 单次生成或 audio_mode=external");
+  }
   const voiceBindings = dialogueVoiceBindings(dialogueInfo.entries, voiceRefEntries);
   const missingVoiceSpeakers = [...new Set(voiceBindings.filter(b => !b.reference && b.speaker).map(b => b.speaker))];
   const voiceAlignmentWarnings = segmentAudioMode === "external" && missingVoiceSpeakers.length
@@ -842,8 +860,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     sceneInputs.prompt = parts.join("\n\n");
   }
 
-  sceneInputs.audio = "none";
-  sceneInputs.prompt = silentH3Prompt(sceneInputs.prompt);
+  sceneInputs.audio = segmentAudioMode === "native" ? "native" : "none";
+  if (segmentAudioMode !== "native") sceneInputs.prompt = silentH3Prompt(sceneInputs.prompt);
   if (inputs.dry_run === true) {
     const segAssetCoverage = auditEpisodeAssetCoverage({
       segments: plannedSeg ? { [segment]: { ...plannedSeg, storyboard_image: segmentStoryboardImage || plannedSeg.storyboard_image || null } } : {},
@@ -885,7 +903,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       ...(panelPlans ? { panelPlans } : {}),
       audioMode: segmentAudioMode,
       sceneInputsPreview: {
-        audio: "none",
+        audio: sceneInputs.audio,
         time: sceneInputs.time,
         ratio: sceneInputs.ratio,
         mp: sceneInputs.mp,
@@ -1015,7 +1033,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     const plannedDurations = isPerPanelRoute
       ? computePanelDurations(sceneInputs.time, effectiveH3Beats.slice(0, 4).length)
       : [sceneInputs.time];
-    if (segmentAudioMode !== "script") {
+    if (segmentAudioMode !== "script" && segmentAudioMode !== "native") {
       prepared = await prepareDialogue({ framework, inputs, entries: dialogueInfo.entries, voiceEntries: voiceRefEntries,
         duration: plannedDurations.reduce((sum, sec) => sum + frameDuration(sec), 0), title: `${label} ${segment}`, signal });
     }
@@ -1194,7 +1212,14 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       files = extractFinalByType(outputs, "video_list");
       if (!files.length) throw new Error("这一段跑完了但没有已归档视频");
     }
-    if (segmentAudioMode === "script") {
+    if (segmentAudioMode === "native") {
+      const rawAudioStreamCount = nativeAudioStreamCount(outputs);
+      segmentAudioReceipt = {
+        mode: "native",
+        source: "h3_native",
+        ...(rawAudioStreamCount != null ? { rawAudioStreamCount } : {}),
+      };
+    } else if (segmentAudioMode === "script") {
       segmentAudioReceipt = { mode: "script", dialogueFingerprint: null, sources: [] };
     } else {
       const mixed = await mixDialogue({ framework, prepared,

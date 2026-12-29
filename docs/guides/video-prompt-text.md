@@ -4,7 +4,7 @@ AI 视频生成场景使用单个视频描述；`h3_rewrite` 单次返回完整 
 
 ## 当前步骤链（8 → 6 步）
 
-1. `tela_video_parameters`（`core.code`）：校验用户描述、3–30 秒时长、画幅和素材编号，输出 `request`（`mode/refs/total_seconds/items`）和 `size/frames/audio/seed`。只有一个 item；帧数使用 `5 + Math.ceil((Math.ceil(totalSeconds * 24) - 5) / 17) * 17`。
+1. `tela_video_parameters`（`core.code`）：校验用户描述、3–30 秒时长、画幅和素材编号，输出 `request`（`mode/refs/total_seconds/items`）和 `size/frames/audio/seed`。只有一个 item；帧数使用 `5 + Math.ceil((Math.ceil(totalSeconds * 24) - 5) / 17) * 17`。工作流输入 `audio` 为 `none|native`（默认 `none`）；参数步骤读取 `input.audio`，拒绝 `audio_references`，非法值抛 `INVALID_AUDIO_MODE`，历史 `generate` 归一为 `native` 后由 `audio` 输出透传。`postproc_video`（若该场景含后处理）绑定 `step.tela_video_parameters.outputs.audio`，仅 native 时 `keepAudio:true`。
 2. `h3_rewrite`（`core.llm`）：无 `for_each`，输入完整 `request`，输出唯一 `text` 端口 `prompt`。
 3. `tela_first_last_video`：`reference_count==0`，读取共享 prompt 与参数。未提供媒体可文生视频；带首尾帧目前被 provider 在启动/发送前拒绝。
 4. `tela_reference_video`：`reference_count>0 && audio_count<=1`，仅 `ref2va` 的 image 类型 `references` 按当前 tela serve `/v1/videos` JSON `refs[]` 契约绑定为 data URI 并提交；这只证明字段映射，不声称真实生成质量已实测。引导视频、音频、首尾帧及其他角色的参考媒体仍在启动/提交前返回 `TELA_MEDIA_UNVERIFIED`，不忽略媒体、不自动转其他能力。
@@ -25,6 +25,7 @@ Tela 仅使用受管 serve。关闭 serve、管理器缺失、启动失败、视
 - `examples/scenes/video-prompt-source.json`：脱敏迁移前 8 步基线。
 - `examples/scenes/video-prompt-text.json`：同源生成的 6 步样例，不含私有 provider 绑定；不可整体覆盖生产场景。
 - `scripts/video-prompt-rollout.mjs`：默认 dry-run；按确定性变换结果和步骤身份做严格白名单核对（允许场景描述和 prompt 标签/placeholder 独立编辑），不授予任意工作流修改权限。
+- `examples/scenes/h3-native-audio-publication.mjs` + `scripts/h3-native-audio-rollout.mjs`：H3 原生音画同出（native）场景迁移纯函数与 revision-CAS 发布工具；默认只读本地快照 dry-run，不调用管理端。
 - 本人作品兼容读取新 `h3_rewrite` 与旧 `normalized_prompt` 快照，仍使用固定白名单。
 
 迁移允许整步删除上述两步骤、隐藏拒绝专用 shots 输入、移除 Tela startCondition 的 `input.shots` 条件和 select 的 storyboard 绑定；其余 providerId、模型、ComfyUI 工程/节点/采样配置及相对顺序必须保留。

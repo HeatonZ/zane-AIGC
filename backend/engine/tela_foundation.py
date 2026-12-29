@@ -417,4 +417,7 @@ def merge_reproduce_from_meta(
     for key in ("seed", "size", "frames"):
         if merged_inputs.get(key) is None and base_meta.get(key) is not None:
             merged_inputs[key] = base_meta[key]
+    if (base_meta.get("kind") == "video" and merged_inputs.get("audio") is None
+            and base_meta.get("audio") in ("none", "native", "generate")):
+        merged_inputs["audio"] = base_meta["audio"]
     return merged_config, merged_inputs

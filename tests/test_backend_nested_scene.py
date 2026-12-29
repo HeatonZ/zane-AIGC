@@ -385,7 +385,7 @@ class NestedH3AudioTests(unittest.IsolatedAsyncioTestCase):
         provider, manager = await self.h3_provider(self.silent_video())
         audio = [{"key": "audio", "sourceRef": "input.audio"}]
         finished = await self._run(self._scene(audio),
-                                   self._parent("generate"), {"prompt": "hero"},
+                                   self._parent("forced"), {"prompt": "hero"},
                                    tag="nested-h3-deny", provider=provider)
         self.assertEqual(finished.status, "failed")
         self.assertEqual((finished.snapshot.get("error") or {}).get("code"), "H3_NATIVE_AUDIO_FORBIDDEN")
