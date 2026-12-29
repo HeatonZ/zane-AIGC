@@ -9,7 +9,6 @@ import {
   resolveStoryTrack,
 } from "../narrative.mjs";
 import { normalizeMediaList } from "../sdk.mjs";
-import { mergeLogicReviewIntoAudit, runStoryLogicReview } from "../storyReview.mjs";
 import packageJson from "../../package.json";
 import {
   createEmptySeries,
@@ -188,14 +187,8 @@ function applyStoryFields(doc, seriesDoc, inputs) {
   doc.updatedAt = now;
 }
 
-function resolveAutoStoryReviewWarning(inputs = {}) {
-  if (!normalizeBool(inputs.auto_story_review, false)) return "";
-  return "auto_story_review 已停用：语义审稿请显式调用 review_story。";
-}
-
-function buildStoryWarnings({ audit, autoReviewWarning }) {
+function buildStoryWarnings({ audit }) {
   const warnings = [];
-  if (autoReviewWarning) warnings.push(autoReviewWarning);
   if (audit && !audit.passed) {
     warnings.push(
       `叙事质检未通过：${audit.grade} 级（${audit.score}/100，${audit.issues.length} 条改进建议），仅提示不阻断落库。`,
@@ -229,7 +222,6 @@ export async function createStory({ framework, inputs = {}, log }) {
     await syncSeriesSummary(framework, seriesDoc, log);
   }
 
-  const autoReviewWarning = resolveAutoStoryReviewWarning(inputs);
   const { value: storyDoc } = await updateDoc(
     framework,
     storyStoreKey(series, episodeNo),
@@ -243,7 +235,7 @@ export async function createStory({ framework, inputs = {}, log }) {
 
   const label = storyLabel(series, episodeNo);
   const audit = storyDoc.narrativeAudit || null;
-  const warnings = buildStoryWarnings({ audit, autoReviewWarning });
+  const warnings = buildStoryWarnings({ audit });
   const auditSuffix = audit
     ? `；叙事质检 ${audit.grade}（${audit.score}/100${audit.issues.length ? `，${audit.issues.length} 条改进建议` : "，已通过"}）`
     : "";
@@ -283,7 +275,6 @@ export async function updateStory({ framework, inputs = {}, log }) {
     seriesStoreKey(series),
     () => createEmptySeries(series),
   );
-  const autoReviewWarning = resolveAutoStoryReviewWarning(inputs);
   const hasNewStory = inputs.story !== undefined && String(inputs.story ?? "").trim() !== "";
   const { value: storyDoc } = await updateDoc(
     framework,
@@ -300,7 +291,7 @@ export async function updateStory({ framework, inputs = {}, log }) {
   );
   await syncStorySummary(framework, storyDoc, log);
   const audit = storyDoc.narrativeAudit || null;
-  const warnings = buildStoryWarnings({ audit, autoReviewWarning });
+  const warnings = buildStoryWarnings({ audit });
   const auditSuffix = audit
     ? `；叙事质检 ${audit.grade}（${audit.score}/100${audit.issues.length ? `，${audit.issues.length} 条改进建议` : "，已通过"}）`
     : "";
@@ -323,9 +314,9 @@ export async function updateStory({ framework, inputs = {}, log }) {
 }
 
 /**
- * 独立剧情逻辑与常识复审动作（review_story）：
- * - 对已入库故事或直接传入的 story 文案运行规则质检 + story_logic_review 语义审稿；
- * - 对已入库故事仅更新 logicReview、narrativeAudit、updatedAt，不改动 story、frames 或 narration.stale。
+ * 本地规则叙事质检复审动作（review_story）：
+ * - 对已入库故事或直接传入的 story 文案运行确定性规则质检（evaluateStoryCraft，不调用大模型）；
+ * - 对已入库故事仅更新 narrativeAudit、updatedAt，不改动 story、frames 或 narration.stale。
  */
 export async function reviewStory({ framework, inputs = {}, log }) {
   const series = safeId(inputs.series, "系列名");
@@ -354,7 +345,6 @@ export async function reviewStory({ framework, inputs = {}, log }) {
   const twistOrInsight = String(inputs.twist_or_insight ?? storyDoc.twist_or_insight ?? "").trim();
   const takeaway = String(inputs.takeaway ?? storyDoc.takeaway ?? "").trim();
   const payoffLine = String(inputs.payoff_line ?? storyDoc.payoff_line ?? "").trim();
-  const constraints = String(inputs.constraints ?? "").trim();
   const frameCount = Array.isArray(storyDoc.frames) && storyDoc.frames.length ? storyDoc.frames.length : Math.max(1, effectiveLines.length);
 
   const baseAudit = evaluateStoryCraft({
@@ -368,36 +358,7 @@ export async function reviewStory({ framework, inputs = {}, log }) {
     frameCount,
   });
 
-  const reviewRes = await runStoryLogicReview({
-    framework,
-    series,
-    episodeNo,
-    title,
-    story: effectiveStory,
-    storyLines: effectiveLines,
-    hookLine,
-    twistOrInsight,
-    payoffLine,
-    takeaway,
-    storyTrack: ctx.story_track,
-    constraints,
-    seriesBible: ctx.series_bible || "",
-    symbolicPropMode: ctx.symbolic_prop_mode,
-    log,
-  });
-
-  const mergedAudit = mergeLogicReviewIntoAudit(baseAudit, reviewRes);
-  const logicReview = mergedAudit.logicReview || null;
-  const hasExistingValidLogicReview = Boolean(
-    storyDoc.logicReview && storyDoc.logicReview.skipped !== true,
-  );
-  // 瞬时故障/格式错误跳过时，若已有持久化审稿结论则保留旧记录，避免“洗白”既有未通过状态
-  const shouldPersist = Boolean(
-    existingStoryDoc
-    && !storyDoc.deleted
-    && !inlineStory
-    && (!reviewRes.skipped || !hasExistingValidLogicReview),
-  );
+  const shouldPersist = Boolean(existingStoryDoc && !storyDoc.deleted && !inlineStory);
 
   if (shouldPersist) {
     const now = new Date().toISOString();
@@ -406,11 +367,8 @@ export async function reviewStory({ framework, inputs = {}, log }) {
       storyStoreKey(series, episodeNo),
       () => createEmptyStory(series, episodeNo),
       (current) => {
-        if (reviewRes.skipped && current.logicReview && current.logicReview.skipped !== true) {
-          return;
-        }
-        current.narrativeAudit = mergedAudit;
-        current.logicReview = logicReview;
+        current.narrativeAudit = baseAudit;
+        current.logicReview = null;
         current.updatedAt = now;
       },
       log,
@@ -419,12 +377,6 @@ export async function reviewStory({ framework, inputs = {}, log }) {
   }
 
   const label = storyLabel(series, episodeNo);
-  const logicMsg = logicReview && !logicReview.skipped
-    ? `逻辑审稿${logicReview.passed ? "通过" : "未通过"}（${logicReview.score}/100，blocker ${logicReview.blockerCount ?? 0} / major ${logicReview.majorCount ?? 0}）`
-    : `逻辑审稿已跳过（${logicReview?.reason || "unavailable"}）`;
-  const preserveNote = (!shouldPersist && reviewRes.skipped && hasExistingValidLogicReview)
-    ? "（本次审稿跳过，已保留既有审稿记录）"
-    : "";
 
   return {
     outputs: {
@@ -434,11 +386,11 @@ export async function reviewStory({ framework, inputs = {}, log }) {
       storyId: storyKey(series, episodeNo),
       title: title || label,
       persisted: shouldPersist,
-      passed: mergedAudit.passed,
-      storyTrack: mergedAudit.track?.id || ctx.story_track || "freeform",
-      narrativeAudit: mergedAudit,
-      logicReview,
-      message: `已完成「${label}」剧情逻辑与常识审稿：综合评级 ${mergedAudit.grade}（${mergedAudit.score}/100），${logicMsg}${shouldPersist ? "（已写回审稿记录，未改动正文、静帧与旁白缓存）" : preserveNote}。`,
+      passed: baseAudit.passed,
+      storyTrack: baseAudit.track?.id || ctx.story_track || "freeform",
+      narrativeAudit: baseAudit,
+      logicReview: null,
+      message: `已完成「${label}」本地规则叙事质检：综合评级 ${baseAudit.grade}（${baseAudit.score}/100）${shouldPersist ? "（已写回审稿记录，未改动正文、静帧与旁白缓存）" : ""}。`,
     },
   };
 }

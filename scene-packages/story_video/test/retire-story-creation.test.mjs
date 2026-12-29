@@ -5,7 +5,6 @@ import createPackage from "../index.mjs";
 
 const RETIRED_ACTIONS = ["ideate_topics", "write_story", "adapt_source"];
 const STORY_REQUIRED_MESSAGE = "create_story 需要调用方传入 story（逐句旁白），工坊不再代写剧情。";
-const AUTO_REVIEW_WARNING = "auto_story_review 已停用：语义审稿请显式调用 review_story。";
 
 const STRONG_STORY = [
   "七十岁老周退休金六千八，寿宴刚开席，儿子竟当众逼他把老宅过户。",
@@ -154,7 +153,7 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     expect(res.outputs.warnings.some((w) => w.includes("叙事质检未通过") && /\d+ 条改进建议/.test(w))).toBe(true);
     const manifest = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     expect(res.outputs.packageVersion).toBe(manifest.zaneScenePackage.version);
-    expect(res.outputs.packageVersion).toBe("3.8.2");
+    expect(res.outputs.packageVersion).toBe("3.8.3");
     expect(fw.sceneCalls).toHaveLength(0);
   });
 
@@ -192,42 +191,13 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     expect(doc.frames[0].selectedTakeId).not.toBeNull();
   });
 
-  test("auto_story_review=true warns and never creates a story_review child run", async () => {
-    const fw = createMockFramework();
-    const pkg = createPackage(fw);
-    const created = await pkg.run({
-      action: "create_story",
-      inputs: {
-        series: "自动审稿停用",
-        episode_no: "1",
-        story: STRONG_STORY,
-        ...STRONG_BRIEF,
-        auto_story_review: true,
-      },
-    });
-    expect(fw.sceneCalls).toHaveLength(0);
-    expect(created.outputs.warnings).toContain(AUTO_REVIEW_WARNING);
-
-    const updated = await pkg.run({
-      action: "update_story",
-      inputs: {
-        series: "自动审稿停用",
-        episode_no: "1",
-        auto_story_review: true,
-        image_prompts: "画面一\n画面二",
-      },
-    });
-    expect(fw.sceneCalls).toHaveLength(0);
-    expect(updated.outputs.warnings).toContain(AUTO_REVIEW_WARNING);
-  });
-
-  test("review_story still invokes story_review exactly once", async () => {
+  test("review_story runs local rule audit without invoking any child scene", async () => {
     const fw = createMockFramework();
     const pkg = createPackage(fw);
     await pkg.run({
       action: "create_story",
       inputs: {
-        series: "显式复审",
+        series: "本地规则复审",
         episode_no: "1",
         story: STRONG_STORY,
         ...STRONG_BRIEF,
@@ -237,18 +207,19 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
 
     const res = await pkg.run({
       action: "review_story",
-      inputs: { series: "显式复审", episode_no: "1" },
+      inputs: { series: "本地规则复审", episode_no: "1" },
     });
     expect(res.outputs.action).toBe("review_story");
-    expect(fw.sceneCalls.filter((c) => c.scene === "story_review")).toHaveLength(1);
+    expect(res.outputs.logicReview).toBeNull();
+    expect(fw.sceneCalls).toHaveLength(0);
   });
 
-  test("v3.8.2 manifest completely removes retired text-planning actions, dead inputs, and retired executor bindings", () => {
+  test("v3.8.3 manifest completely removes retired text-planning and story_logic_review executor bindings", () => {
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     const spec = pkgJson.zaneScenePackage;
-    expect(spec.version).toBe("3.8.2");
+    expect(spec.version).toBe("3.8.3");
     for (const text of [spec.summary, spec.description, spec.mcp.description]) {
-      expect(text).not.toMatch(/内置编剧|topic_ideation|story_creation|long_text_adaptation|story_logic_review|STORY_CREATION_RETIRED/);
+      expect(text).not.toMatch(/内置编剧|topic_ideation|story_creation|long_text_adaptation|story_logic_review|STORY_CREATION_RETIRED|auto_story_review/);
     }
     expect(spec.mcp.description).toContain("调用方传入");
 
@@ -258,15 +229,15 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
       expect(actionOptions).not.toContain(action);
       expect(spec.mcp.actions.find((a) => a.action === action), action).toBeUndefined();
     }
-    for (const deadKey of ["idea", "source_text", "rewrite_instructions", "episode_count", "target_episodes", "audience", "count"]) {
+    for (const deadKey of ["idea", "source_text", "rewrite_instructions", "episode_count", "target_episodes", "audience", "count", "auto_story_review"]) {
       expect(inputKeys).not.toContain(deadKey);
     }
-    expect(spec.mcp.actions.find((a) => a.action === "review_story").billable).toBe(true);
+    expect(spec.mcp.actions.find((a) => a.action === "review_story").billable).toBe(false);
     const executorKeys = spec.executors.map((e) => e.key);
-    for (const key of ["story_review", "image", "music", "tts"]) {
+    for (const key of ["image", "music", "tts"]) {
       expect(executorKeys).toContain(key);
     }
-    for (const removed of ["topic", "story_writer", "adapt"]) {
+    for (const removed of ["topic", "story_writer", "adapt", "story_review"]) {
       expect(executorKeys).not.toContain(removed);
     }
   });

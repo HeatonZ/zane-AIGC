@@ -193,6 +193,25 @@ class AudioCppAsrTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured_prompt[captured_prompt.index("--request-option") + 1], "prompt=判断是否有BGM和情绪")
         self.assertEqual(res2.outputs["text"], "人声清晰，无明显背景音乐。")
         self.assertNotIn("detectedLanguage", res2.outputs)
+    async def test_optional_empty_sibling_media_and_empty_language_allowed(self):
+        async def spawn(argv, **_kw):
+            Path(argv[argv.index("--text-out") + 1]).write_text("zh\t纯转写文本\n", encoding="utf-8")
+            return 0, b"", b""
+
+        with (
+            patch.object(audiocpp_asr.DirectLlmProvider, "_extract_audio_track", return_value=wav()),
+            patch.object(audiocpp_asr, "run_process", side_effect=spawn),
+        ):
+            res_video = await self.provider().execute(
+                self.ctx(inputs={"video": self.video_input, "audio": [], "language": ""}, config={"family": "ming3_audio"})
+            )
+            res_audio = await self.provider().execute(
+                self.ctx(inputs={"audio": self.audio_input, "video": [], "language": ""}, config={"family": "ming3_audio"})
+            )
+        self.assertEqual(res_video.status, "completed", res_video.error_message)
+        self.assertEqual(res_video.outputs["text"], "纯转写文本")
+        self.assertEqual(res_audio.status, "completed", res_audio.error_message)
+        self.assertEqual(res_audio.outputs["text"], "纯转写文本")
 
     async def test_missing_family_and_bad_inputs_never_spawn(self):
         no_family_repo = Repo({**self.settings, "defaultFamily": ""})

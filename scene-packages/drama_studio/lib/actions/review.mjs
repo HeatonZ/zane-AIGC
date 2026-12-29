@@ -395,6 +395,24 @@ function extractAudioReviewPayload(res) {
       if ("passed" in obj || Array.isArray(obj.defects) || Array.isArray(obj.transcript) || "score" in obj) return obj;
     }
   }
+  // 纯 ASR 场景输出（core.audiocpp_asr）：直接取转写文本，由本地确定性逻辑做无声/覆盖率核对
+  const byText = res.get("text");
+  if (typeof byText === "string") {
+    const clean = byText.trim();
+    return { _pureAsr: true, transcript: clean ? [{ text: clean }] : [], defects: [], passed: true };
+  }
+  const byTranscribe = res.get("transcribe");
+  if (byTranscribe && typeof byTranscribe === "object" && typeof byTranscribe.text === "string") {
+    const clean = byTranscribe.text.trim();
+    return { _pureAsr: true, transcript: clean ? [{ text: clean }] : [], defects: [], passed: true };
+  }
+  for (const out of res.outputs || []) {
+    if (!out) continue;
+    if (out.type === "text" && typeof out.value === "string") {
+      const clean = out.value.trim();
+      return { _pureAsr: true, transcript: clean ? [{ text: clean }] : [], defects: [], passed: true };
+    }
+  }
   return null;
 }
 
@@ -563,17 +581,15 @@ export async function runAutoAudioReview({ framework, series, episodeNo, segment
       scene: "audio_review",
       inputValues: {
         video: [videoFile],
-        brief: briefInfo.text,
       },
-      title: `${episodeLabel(series, episodeNo)} ${segment} 自动声音审片`,
+      title: `${episodeLabel(series, episodeNo)} ${segment} 自动语音转写`,
       signal: abortSignal,
     });
     const raw = extractAudioReviewPayload(res);
     if (!raw) {
-      log?.("warn", "自动声音审片未返回可解析的 JSON 结果", { segment, sceneRunId: res.runId });
+      log?.("warn", "自动语音转写未返回可解析的文本或 JSON 结果", { segment, sceneRunId: res.runId });
       return { ok: false, skippedReason: "invalid_audio_review_output" };
     }
-
     const transcript = Array.isArray(raw.transcript)
       ? raw.transcript
         .filter((item) => item && typeof item === "object" && String(item.text || "").trim())
@@ -654,8 +670,17 @@ export async function runAutoAudioReview({ framework, series, episodeNo, segment
     const rawScore = raw.score;
     const validScore = rawScore !== null && rawScore !== undefined && rawScore !== "" && typeof rawScore !== "boolean"
       && Number.isFinite(Number(rawScore));
-    const score = validScore ? Math.max(0, Math.min(100, Math.round(Number(rawScore)))) : (passed ? 85 : 40);
-    const summary = String(raw.summary || "").trim();
+    const score = validScore
+      ? Math.max(0, Math.min(100, Math.round(Number(rawScore))))
+      : (raw._pureAsr
+        ? (blockerCount > 0 ? 0 : (dialogueCoverage !== null ? Math.max(40, Math.min(100, Math.round(dialogueCoverage * 100))) : 90))
+        : (passed ? 85 : 40));
+    const defaultPureAsrSummary = blockerCount > 0
+      ? "本段存在期望台词，但 ASR 未识别到人声对白"
+      : (dialogueCoverage !== null
+        ? `ASR 转写完成，对白覆盖率 ${Math.round(dialogueCoverage * 100)}%`
+        : (transcript.length > 0 ? "ASR 转写完成（本段无显式台词）" : "ASR 未检测到人声（本段无显式台词）"));
+    const summary = String(raw.summary || "").trim() || (raw._pureAsr ? defaultPureAsrSummary : "");
     const suggestedDirectorNotes = passed
       ? ""
       : (String(raw.suggested_director_notes || raw.suggestedDirectorNotes || "").trim()

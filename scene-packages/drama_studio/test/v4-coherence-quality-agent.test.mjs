@@ -1957,9 +1957,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     });
     expect(audioCalls).toHaveLength(1);
     expect(audioCalls[0].inputValues.video).toHaveLength(1);
-    expect(audioCalls[0].inputValues.brief).toContain("期望台词");
-    expect(audioCalls[0].inputValues.brief).not.toContain("BGM");
-    expect(audioCalls[0].inputValues.brief).not.toContain("音色设定");
+    expect(audioCalls[0].inputValues.brief).toBeUndefined();
     expect(rA.outputs.receipt.reviewStatus).toBe("retake");
     expect(rA.outputs.receipt.audioVerified).toBe(true);
     expect(rA.outputs.audioReview.voiceVerified).toBe(false);
@@ -2871,18 +2869,14 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
         };
       },
       audio_review: async ({ inputValues }) => {
-        audioReviewBrief = String(inputValues.brief || "");
+        audioReviewBrief = JSON.stringify(inputValues);
         return {
           runId: "aud-rev-dlg-1",
           status: "completed",
           outputs: [{
-            key: "result",
-            type: "json",
-            value: {
-              passed: true,
-              heard_text: "你以为我看不出来？小孩子懂什么。账本我早抄完了。",
-              defects: [],
-            },
+            key: "text",
+            type: "text",
+            value: "你以为我看不出来？小孩子懂什么。账本我早抄完了。",
           }],
         };
       },
@@ -2969,14 +2963,16 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(combinedPerPanel).not.toContain("叔父的手，压得挺稳");
     expect(combinedPerPanel).not.toContain("别乱说话");
 
-    // 音频审片 brief 使用 dialogue_entries 而非被清空的 panels
-    expect(audioReviewBrief).toContain("你以为我看不出来？");
-    expect(audioReviewBrief).toContain("小孩子懂什么。");
-    expect(audioReviewBrief).toContain("账本我早抄完了。");
-    expect(audioReviewBrief).not.toContain("叔父的手，压得挺稳");
+    // 纯 ASR 场景仅接收 video，且按 dialogue_entries 计算确定性对白覆盖率（100%）而非被清空的 panels
+    expect(audioReviewBrief).toContain("video");
+    expect(audioReviewBrief).not.toContain("brief");
 
     // 落账检查
     const afterProduce = (await mock.framework.store.get(eKey)).value;
+    const latestTake = afterProduce.segments.s03.takes.at(-1);
+    expect(latestTake.audioReview.passed).toBe(true);
+    expect(latestTake.audioReview.dialogueCoverage).toBe(1);
+    expect(latestTake.audioReview.transcript[0].text).toBe("你以为我看不出来？小孩子懂什么。账本我早抄完了。");
     expect(afterProduce.segments.s03.dialogue_lines).toEqual([
       "唐欣妍：你以为我看不出来？",
       "叔父：小孩子懂什么。",
