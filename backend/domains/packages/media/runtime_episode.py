@@ -441,7 +441,7 @@ class EpisodeComposeMixin:
                     plan_path.unlink(missing_ok=True)
 
     async def _compose_episode(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
-        backend = plan.get("exportBackend", "ffmpeg")
+        backend = plan.get("exportBackend", "concat")
         if not isinstance(backend, str) or backend not in ("ffmpeg", "concat"):
             raise ApiError(400, "INVALID_EXPORT_PLAN", "exportBackend 只接受 ffmpeg 或 concat")
         if backend == "concat":
@@ -452,7 +452,7 @@ class EpisodeComposeMixin:
     async def _compose_episode_active(
         self, plan: dict[str, Any], execution: PackageExecution, cancel: asyncio.Event | None,
     ) -> dict[str, Any]:
-        backend = plan.get("exportBackend", "ffmpeg")
+        backend = plan.get("exportBackend", "concat")
         if not isinstance(backend, str) or backend not in ("ffmpeg", "concat"):
             raise ApiError(400, "INVALID_EXPORT_PLAN", "exportBackend 只接受 ffmpeg 或 concat")
         fallback_reason: str | None = None
@@ -504,6 +504,8 @@ class EpisodeComposeMixin:
             edit_result = _rt().concat_backend.write_edit_result(
                 target, result["url"], backend="ffmpeg", plan_schema=editing_receipt.get("schema"),
                 plan_sha256=editing_receipt.get("sha256"), probe=(result.get("qc") or {}).get("probe") or {},
+                result_fields={key: result[key] for key in ("audioLimiter", "effectiveJCutSec", "effectiveLCutSec")
+                               if key in result} | ({"fallbackReason": fallback_reason} if fallback_reason else {}),
             )
         except (OSError, ValueError) as error:
             raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "无法写入成片编辑回执") from error

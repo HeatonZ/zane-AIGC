@@ -774,9 +774,9 @@
       {
         "key": "auto_j_cut_sec",
         "type": "number",
-        "label": "自动 J-cut 秒数（assemble_episode 默认 0.2；仅第二业务分段起的首个 subclip，0 关闭，范围 0–2）",
+        "label": "自动 J-cut 秒数（assemble_episode 默认 0；仅第二业务分段起的首个 subclip，0 关闭，范围 0–2）",
         "required": false,
-        "defaultValue": 0.2
+        "defaultValue": 0
       },
       {
         "key": "audio_limiter",
@@ -794,13 +794,13 @@
       {
         "key": "export_backend",
         "type": "select",
-        "label": "合片导出后端（默认 ffmpeg；Concat 仅支持 v1 可表达子集）",
+        "label": "合片导出后端（默认 concat；Concat 仅支持 v1 可表达子集）",
         "required": false,
         "options": [
           "ffmpeg",
           "concat"
         ],
-        "defaultValue": "ffmpeg"
+        "defaultValue": "concat"
       },
       {
         "key": "export_backend_fallback",

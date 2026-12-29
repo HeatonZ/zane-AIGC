@@ -2412,7 +2412,7 @@ describe("drama_studio full pipeline", () => {
     expect(vCall2.inputValues.prompt).not.toContain("文字道具符号化保底");
     expect(seg2.outputs.receipt.durationWarning).toBeUndefined();
 
-    // 3. assemble_episode 默认开启 auto_subtitles、auto_j_cut_sec=0.2 与 audio_limiter=true
+    // 3. assemble_episode 默认开启 auto_subtitles、auto_j_cut_sec=0 与 audio_limiter=true
     await pkg.run({
       action: "assemble_episode",
       inputs: {
@@ -2424,7 +2424,7 @@ describe("drama_studio full pipeline", () => {
     const defaultPlan = mock.exportPlans.find(p => p.kind === "episode-video");
     expect(defaultPlan.overlays.length).toBeGreaterThanOrEqual(2);
     expect(defaultPlan.segments[0].jCutSec).toBeUndefined();
-    expect(defaultPlan.segments[1].jCutSec).toBe(0.2);
+    expect(defaultPlan.segments[1].jCutSec).toBeUndefined();
     expect(defaultPlan.audioLimiter).toBe(true);
 
     // 4. 显式传入 auto_subtitles=false / auto_j_cut_sec=0 / audio_limiter=false 时严格尊重关闭

@@ -1,5 +1,7 @@
 # R3 Concat 导出收口 Implementation Plan
 
+> 2026-12-29 后继变更：默认 `export_backend` 改为 `concat`，默认 `auto_j_cut_sec` 改为 `0`；本文保留 2026-12-28 的设计与历史验收基线，当前契约见 `2026-12-29-r3-concat-defaults.md`。
+
 > **For agentic workers:** Use `executing-plans` inline with red/green gates, then one independent whole-branch/delta review. Continue the existing R3 branch; do not open a separate feature.
 
 **Goal:** 保持默认 J-cut=0.2 与 FFmpeg 不变，完成宿主 Concat 原生裁剪、可发现输入、有效音频参数、R3 文档与 Draft PR。
@@ -16,7 +18,7 @@
 - 当前 main：`9fd29f9cb845baa91417cc16272c84cf59760fd9`，产品 0.15.59；本 PR 下一 patch 为 0.15.60。
 - 本轮 rebase 后 R3 起始 head：`3aa368a`；旧候选 `ef817c9`、`29a67a7` 的 CI/评审/smoke/变异不代替本轮 Tested SHA。
 - 明确不做：改 J-cut 默认、改 FFmpeg 编码/filtergraph、真实业务生成、合并、部署、升级别的产品/场景包版本。
-- 最可能 BLOCK：裁剪 delta/ripple 方向错；默认 0.2 被 concat 偷偷消掉；结果回执只反映请求值而非实际音频时间线。分别用原生 MCP smoke、默认/0/显式覆盖 JS 测试、FFmpeg 边界有效秒数测试抓错。
+- 最可能 BLOCK：裁剪 delta/ripple 方向错；历史默认 J-cut 被 concat 偷偷消掉；结果回执只反映请求值而非实际音频时间线。分别用原生 MCP smoke、默认/0/显式覆盖 JS 测试、FFmpeg 边界有效秒数测试抓错。
 - 环境：独立 linked worktree，测试用临时 run/端口和合成音视频，Python 由 `ZANE_PYTHON` 显式指定。
 - 开工未知已验证：隔离 0.2.14 tools/list + 两素材尾/头裁剪 timeline 实测确认 delta/ripple；中间 clip 实测也确认前片不移动、后片闭合跟随。
 - 原失败/合法邻域/新增风险：保留旧 unsupported/fallback/cleanup 用例；裁剪由旧不支持改为经实测的支持，必须更新契约而非仅放宽断言；新增多 clip/ripple/持久 plan/原生工具失败测试。
@@ -38,7 +40,7 @@
 ### 输入态补充
 
 - backend absent/null/empty/ffmpeg 保持旧 plan，concat 只添加两键；非法 object/array/空白/大小写错拒绝。
-- auto_j absent/null 默认 0.2；number 0 关闭，0.2 保持，>2 按旧 action 夹取，显式 clips J/L 规则不变；不改变旧字符串转换行为。
+- 历史验收基线：auto_j absent/null 当时默认 0.2；number 0 关闭，0.2 保持，>2 按旧 action 夹取，显式 clips J/L 规则不变；2026-12-29 起默认值改为 0，见新计划。
 - trim absent/0/full duration 不调用 clip_trim；head-only/tail-only/both/repeated media/native error/near limit 分别测试；非法 plan走已有校验。
 - limiter absent/true/false 与 J/L=0/>0 各覆盖；多个不表达特性按稳定优先级给一个 fallbackReason，不静默清空请求。
 - effective 秒数覆盖首段、末段、源头/源尾不足、音轨缺省/静音和 concat 成功；limiter为实际编码分支值。
