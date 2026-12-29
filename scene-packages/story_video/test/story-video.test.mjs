@@ -751,6 +751,8 @@ describe("story_video v3.5.0 — removed built-in writing actions", () => {
       fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"),
     );
     const execKeys = pkgJson.zaneScenePackage.executors.map((e) => e.key);
+    const musicExecutor = pkgJson.zaneScenePackage.executors.find((e) => e.key === "music");
+    expect(musicExecutor).toEqual({ key: "music", sceneId: "music_audiocpp", versionId: "latest" });
     const ttsExecutor = pkgJson.zaneScenePackage.executors.find((e) => e.key === "tts");
     expect(ttsExecutor).toEqual({ key: "tts", sceneId: "voice_audiocpp_tts", versionId: "latest" });
     expect(execKeys).not.toContain("topic");
@@ -1145,7 +1147,7 @@ describe("story_video v3.6.0 — review_story engineering audit", () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.11.0");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.11.1");
     expect(pkgJson.zaneScenePackage.description).toContain("调用方主导");
     expect(pkgJson.zaneScenePackage.description).not.toContain("内置编剧起稿与自动改稿");
     expect(pkgJson.zaneScenePackage.executors.some((e) => e.key === "story_review" || e.sceneId === "story_logic_review")).toBe(false);
