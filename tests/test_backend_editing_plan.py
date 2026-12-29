@@ -183,7 +183,6 @@ class EditingPlanTests(unittest.TestCase):
     def test_rejects_unknown_enums(self) -> None:
         cases = [
             (("schema",), "zane.editing_plan/v2"),
-            (("origin", "package"), "other"),
             (("project", "canvas", "colorSpace"), "hdr"),
             (("media", 0, "kind"), "image"), (("clips", 0, "audio"), "copy"),
             (("audio", 0, "role"), "voice"), (("export", "codec"), "h265"),
@@ -197,6 +196,53 @@ class EditingPlanTests(unittest.TestCase):
                     target = target[part]
                 target[path[-1]] = value
                 self.assert_rejected(plan, str(path[-1]))
+
+    def test_accepts_constrained_origin_package_ids(self) -> None:
+        for package in (
+            "drama_studio", "story_video", "third_party_editor",
+            "third.party-editor_1", "a", "A" + "0" * 127,
+        ):
+            with self.subTest(package=package):
+                plan = deepcopy(self.plan)
+                plan["origin"]["package"] = package
+                self.assertIsNone(validate_editing_plan(plan))
+
+    def test_accepts_third_party_origin_package_round_trip(self) -> None:
+        self.plan["origin"]["package"] = "third_party_editor"
+        original = deepcopy(self.plan)
+        encoded = canonical_json_bytes(self.plan)
+        decoded = json.loads(encoded.decode("utf-8"))
+        self.assertEqual(decoded, original)
+        self.assertIsNone(validate_editing_plan(decoded))
+        self.assertEqual(canonical_json_bytes(decoded), encoded)
+        self.assertEqual(editing_plan_sha256(decoded), hashlib.sha256(encoded).hexdigest())
+        self.assertEqual(decoded["origin"]["package"], "third_party_editor")
+        self.assertEqual(decoded["project"]["dir"], original["project"]["dir"])
+        self.assertEqual(
+            [(media["path"], media["sha256"]) for media in decoded["media"]],
+            [(media["path"], media["sha256"]) for media in original["media"]],
+        )
+
+    def test_accepts_drama_episode_origin_package(self) -> None:
+        self.plan["origin"]["package"] = "drama_episode"
+        original = deepcopy(self.plan)
+        self.assertIsNone(validate_editing_plan(self.plan))
+        self.assertEqual(self.plan, original)
+        self.assertEqual(json.loads(canonical_json_bytes(self.plan)), original)
+
+    def test_rejects_invalid_origin_package_shapes(self) -> None:
+        for value in (
+            None, True, 1, ["drama_studio"], {"id": "drama_studio"},
+            "", " ", "\t\n", " drama_studio", "drama_studio ", "drama studio",
+            "a" * 129, "../drama_studio", "folders/drama_studio",
+            "folders\\drama_studio", "/drama_studio", "C:\\drama_studio",
+            ".hidden", "-leading", "_leading", "drama\n_studio",
+            "drama\x00_studio", "drama\t_studio", "短剧包",
+        ):
+            with self.subTest(value=value):
+                plan = deepcopy(self.plan)
+                plan["origin"]["package"] = value
+                self.assert_rejected(plan, "origin.package")
 
     def test_rejects_missing_required_keys(self) -> None:
         paths = [

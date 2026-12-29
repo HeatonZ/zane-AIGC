@@ -149,7 +149,9 @@ def validate_editing_plan(plan: object) -> None:
     if re.fullmatch(r"[A-Za-z0-9_-]+", plan_id) is None:
         raise ValueError("planId: expected [A-Za-z0-9_-]+")
     origin = _object(plan["origin"], "origin", {"package", "runId"}, {"packageVersion"})
-    _enum(origin["package"], "origin.package", ("drama_studio", "story_video"))
+    package_id = _text(origin["package"], "origin.package")
+    if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", package_id) is None:
+        raise ValueError("origin.package: expected [A-Za-z0-9][A-Za-z0-9._-]{0,127}")
     _text(origin["runId"], "origin.runId")
     if "packageVersion" in origin:
         _text(origin["packageVersion"], "origin.packageVersion")

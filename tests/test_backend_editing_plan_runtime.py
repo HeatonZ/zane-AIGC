@@ -190,6 +190,27 @@ class EditingPlanRuntimeTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("CONCAT_MCP_ROOTS" in warning or "复制" in warning for warning in receipt["warnings"]))
         self.assertFalse(any(path.name.endswith((".tmp", ".part")) for path in self.export_dir.rglob("*")))
 
+    async def test_drama_episode_emit_true_writes_plan_with_origin_package(self) -> None:
+        principal = Principal(
+            "editing-owner", "Owner", "user", True, package_ids=("drama_episode",),
+        )
+        self.execution = PackageExecution(
+            "drama_episode", self.execution.package_run_id, principal, self.principal.user_id,
+        )
+        parent = SimpleNamespace(
+            package_id="drama_episode", owner_user_id=principal.user_id, status="completed",
+        )
+        with mock.patch.object(self.repo, "get_package_run", mock.AsyncMock(return_value=parent)):
+            result = await self._compose(emit=True)
+        self.assertEqual(result["mode"], "concat_copy")
+        self.assertIn(
+            "/api/v1/self/packages/drama_episode/runs/editing-plan-run/export?",
+            result["editingPlan"]["url"],
+        )
+        plan = json.loads((self.export_dir / "editing_plan_v1.json").read_text(encoding="utf-8"))
+        self.assertEqual(plan["origin"], {"package": "drama_episode", "runId": "editing-plan-run"})
+        self.assertEqual(result["editingPlan"]["sha256"], editing_plan_sha256(plan))
+
     async def test_emit_true_nle_master_uses_trims_and_reports_unsupported_features(self) -> None:
         result = await self._compose(emit=True, nle=True)
         self.assertEqual(result["mode"], "nle_master")
