@@ -70,10 +70,10 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # editing_plan import adds assemble_episode.editing_plan; refresh projected_actions/combined.
     # render_episode adds one drama_studio action schema; refresh projected_actions/combined.
     # tool-only copy rewrites drama_studio summary/description; refresh projected_resources/combined.
-    "combined": "f9bb0e2d6cf40b5cb3d01fb88e2cf658646785560e7547495365f60ab28d8abe",
+    "combined": "b19fe53bcf74e95fe66ee10d140a1cd2d73c4186f86c9100c14617788239f4b4",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "283187ed464eed4707d60dd03a3bee9481407817c9a1d2843d80e4e17a681f79",
-    "projected_resources": "8471ef5fe5350ef828d7697117d0125722d7322137841524b9246a942ff62f6a",
+    "projected_actions": "40cc384d545e9ca1bfa2457320f8c9fda39ac48911aa2417c6bd721fdad05060",
+    "projected_resources": "9273720b36ce6fa91eb165d9266de20e22f80fbe86f896847e1e76d8bc0f70ff",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
 BASELINE_HTTP_DIGESTS: dict[str, str] = {

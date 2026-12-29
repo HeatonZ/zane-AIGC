@@ -497,9 +497,6 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         # story_video declares image_list/audio_list inputs, so upload_media is projected
         self.assertIn("upload_media", tools)
 
-        await self.call_tool(self.adm_client, path, "ideate_topics", {"idea": "一个误会引发的故事"})
-        self.assertEqual(self.worker.calls[-1]["params"]["inputs"]["action"], "ideate_topics")
-
         await self.call_tool(self.adm_client, path, "review_story", {"series": "回归系列"})
         self.assertEqual(self.worker.calls[-1]["params"]["inputs"]["action"], "review_story")
     async def test_acl_isolation_and_protocol_guards(self) -> None:

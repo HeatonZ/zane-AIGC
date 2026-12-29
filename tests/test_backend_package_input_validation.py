@@ -869,64 +869,32 @@ class HttpStartRouteContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(root_sent["ratio"], "16:9 (Widescreen)")
         self.assertEqual(root_sent["cover_ratio"], "9:16 (Portrait Widescreen)")
 
-    async def test_retired_story_actions_reach_real_package_handler_without_child_runs_or_charges(self) -> None:
-        from backend.js_worker.client import BunJsWorkerClient
-
+    async def test_removed_story_actions_are_rejected_before_execution_without_charges(self) -> None:
         self.principal = Principal("u-1", "Test", "user", True, package_ids=("story_video",))
-        self.service._worker = BunJsWorkerClient()
-        scene_calls: list[dict] = []
-
-        async def record_scene(entry: dict, payload: dict, execution: object) -> dict:
-            scene_calls.append({"entry": entry, "payload": payload})
-            return {"status": "completed", "runId": "unexpected-child"}
-
-        self.service._scene_runner = record_scene
         balance_before = await self.credit_service.balance("u-1")
         cases = (
-            ("ideate_topics", {"idea": "一个误会引发的故事"}),
+            ("ideate_topics", {"series": "入口回归"}),
             ("write_story", {"series": "入口回归"}),
             ("adapt_source", {"series": "入口回归"}),
         )
         for index, (action, inputs) in enumerate(cases):
             with self.subTest(action=action):
                 response = await self._start("story_video", {
-                    "packageRunId": f"story-retired-{index}",
+                    "packageRunId": f"story-removed-{index}",
                     "action": action,
                     "inputs": inputs,
                 })
-                self.assertEqual(response.status_code, 200, response.text)
-                payload = response.json()
-                self.assertEqual(payload["status"], "failed", payload)
-                self.assertEqual(payload["snapshot"]["error"]["code"], "STORY_CREATION_RETIRED")
-                self.assertEqual(payload["settledCreditsUnits"], 0)
-                stored = await self.pkg_repo.get_package_run(f"story-retired-{index}")
-                self.assertIsNotNone(stored)
-                self.assertEqual(stored.settled_credits, 0)
-                ledger = await self.credit_repo.list_ledger(
-                    "u-1", limit=100, after_created_at=None, after_entry_id=None
-                )
-                run_entries = {entry.kind: entry for entry in ledger if entry.ref_id == f"story-retired-{index}"}
-                self.assertEqual(run_entries["reserve"].delta_units, -20)
-                self.assertEqual(run_entries["settle"].delta_units, 20)
+                self.assertEqual(response.status_code, 400, response.text)
+                self.assertEqual(response.json()["code"], "PACKAGE_INPUT_INVALID")
 
-        self.assertEqual(scene_calls, [])
-        self.assertEqual(set(self.pkg_repo._runs), {f"story-retired-{index}" for index in range(3)})
+        self.assertEqual(self.pkg_repo._runs, {})
+        self.assertEqual(self.worker.calls, [])
         balance_after = await self.credit_service.balance("u-1")
         self.assertEqual(balance_after.balance, balance_before.balance)
         self.assertEqual(balance_after.reserved or 0, 0)
 
-    async def test_retired_story_actions_reach_mcp_handler_without_child_runs_or_charges(self) -> None:
-        from backend.js_worker.client import BunJsWorkerClient
-
+    async def test_removed_story_actions_are_absent_from_mcp_and_rejected(self) -> None:
         self.principal = Principal("u-1", "Test", "user", True, package_ids=("story_video",))
-        self.service._worker = BunJsWorkerClient()
-        scene_calls: list[dict] = []
-
-        async def record_scene(entry: dict, payload: dict, execution: object) -> dict:
-            scene_calls.append({"entry": entry, "payload": payload})
-            return {"status": "completed", "runId": "unexpected-child"}
-
-        self.service._scene_runner = record_scene
 
         tools_payload = await self.client.post(
             "/mcp/packages/story_video",
@@ -940,14 +908,8 @@ class HttpStartRouteContractTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(action, tools)
 
         balance_before = await self.credit_service.balance("u-1")
-        cases = (
-            ("ideate_topics", {"idea": "一个误会引发的故事"}),
-            ("write_story", {"series": "入口回归"}),
-            ("adapt_source", {"series": "入口回归"}),
-        )
-        for index, (action, inputs) in enumerate(cases):
+        for index, action in enumerate(("ideate_topics", "write_story", "adapt_source")):
             with self.subTest(action=action):
-                run_id = f"story-retired-mcp-{index}"
                 response = await self.client.post(
                     "/mcp/packages/story_video",
                     json={
@@ -956,29 +918,16 @@ class HttpStartRouteContractTests(unittest.IsolatedAsyncioTestCase):
                         "method": "tools/call",
                         "params": {
                             "name": action,
-                            "arguments": {**inputs, "clientRequestId": run_id},
+                            "arguments": {"series": "入口回归", "clientRequestId": f"story-removed-mcp-{index}"},
                         },
                     },
                 )
                 self.assertEqual(response.status_code, 200, response.text)
-                result = response.json()["result"]
-                self.assertTrue(result["isError"], result)
-                payload = result["structuredContent"]
-                self.assertEqual(payload["error"]["code"], "STORY_CREATION_RETIRED")
-                self.assertEqual(payload["data"]["status"], "failed")
-                self.assertEqual(payload["data"]["settledCreditsUnits"], 0)
-                stored = await self.pkg_repo.get_package_run(run_id)
-                self.assertIsNotNone(stored)
-                self.assertEqual(stored.settled_credits, 0)
-                ledger = await self.credit_repo.list_ledger(
-                    "u-1", limit=100, after_created_at=None, after_entry_id=None
-                )
-                run_entries = {entry.kind: entry for entry in ledger if entry.ref_id == run_id}
-                self.assertEqual(run_entries["reserve"].delta_units, -20)
-                self.assertEqual(run_entries["settle"].delta_units, 20)
+                body = response.json()
+                self.assertTrue("error" in body or body.get("result", {}).get("isError"), body)
 
-        self.assertEqual(scene_calls, [])
-        self.assertEqual(set(self.pkg_repo._runs), {f"story-retired-mcp-{index}" for index in range(3)})
+        self.assertEqual(self.pkg_repo._runs, {})
+        self.assertEqual(self.worker.calls, [])
         balance_after = await self.credit_service.balance("u-1")
         self.assertEqual(balance_after.balance, balance_before.balance)
         self.assertEqual(balance_after.reserved or 0, 0)
