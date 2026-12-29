@@ -756,11 +756,47 @@ class TestV2RealGenerationProviders(unittest.TestCase):
             )
             self.assertEqual(bad.status, "failed")
             self.assertEqual(bad.error_code, "MCP_IMAGE_INVALID")
+            self.assertNotIn("Tela", str(bad.error_message or ""))
             self.assertEqual(len(captured_args), 1)
 
-        asyncio.run(scenario())
-        asyncio.run(scenario())
+            # Accept inline data URL and loopback HTTP image URL directly without pre-archival
+            remote_png = b"\x89PNG\r\n\x1a\n" + b"\x05\x06\x07\x08" * 16
 
+            async def ref_handler(request):
+                if request.method == "GET" and str(request.url) == "http://127.0.0.1:8799/api/v1/runs/other/media/ext.png":
+                    return httpx.Response(200, content=remote_png, headers={"content-type": "image/png"})
+                return await handler(request)
+
+            flex_provider = McpToolProvider(
+                settings_repo=_FakeMcpSettingsRepo("http://127.0.0.1:3425/mcp/magpie/image"),
+                artifacts_root=self.root,
+                http_client=SafeHttpClient(transport=httpx.MockTransport(ref_handler), allow_loopback_hosts=True),
+            )
+            direct_ok = await flex_provider.execute(
+                self._ctx(
+                    step_id="step_flex_refs",
+                    inputs={
+                        "prompt": "keep character face",
+                        "images": [
+                            expected_uri,
+                            "http://127.0.0.1:8799/api/v1/runs/other/media/ext.png",
+                        ],
+                    },
+                    config={
+                        "connectionId": "magpie-image",
+                        "toolName": "generate_image",
+                        "arguments": {"prompt": "{{prompt}}"},
+                        "referenceImages": [{"inputKey": "images", "argument": "reference_images", "mode": "data_url"}],
+                        "connectionRevision": 3,
+                    },
+                )
+            )
+            self.assertEqual(direct_ok.status, "completed", direct_ok.error_message)
+            self.assertEqual(len(captured_args), 2)
+            expected_remote_uri = "data:image/png;base64," + base64.b64encode(remote_png).decode("ascii")
+            self.assertEqual(captured_args[1]["reference_images"], [expected_uri, expected_remote_uri])
+
+        asyncio.run(scenario())
 
 class _HttpClientStub:
     def __init__(self, transport):
