@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "短剧工坊（全链路）",
-    "version": "3.8.4",
+    "version": "3.9.0",
     "summary": "只做工具的短剧工坊：外部传入剧本/梗概，内部完成视觉定妆、分镜拆段、逐镜出片、整轨 TTS、审片与整集拼片。",
     "description": "工坊只做工具，不写剧情：剧本/梗概由外部传入。内部完成视觉定妆、分镜拆段、逐镜出片、整轨 TTS、审片与整集拼片；不再提供选题孵化、故事创作、长文改编或节奏策划入口。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：外部剧本可直接用 create_episode/update_episode 写入；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 与单格 storyboard_image 逐段出片。",
     "adminRuns": {
@@ -647,6 +647,18 @@
         ]
       },
       {
+        "key": "review_scope",
+        "type": "select",
+        "label": "审片签收范围（review_segment 可选：agent_auto=仅完成抽帧/ASR/信号QC自动核验；human_audio=人工实听确认音色与无BGM并升级为完整签收；full=默认完整签收）",
+        "required": false,
+        "options": [
+          "full",
+          "agent_auto",
+          "human_audio"
+        ],
+        "defaultValue": "full"
+      },
+      {
         "key": "beats",
         "type": "json",
         "label": "有序时序节拍列表（可选；每段建议 1–3 个，格式 [{action, duration_sec, camera, emotion, sound, transition}]）",
@@ -1249,9 +1261,21 @@
       {
         "key": "require_reviewed",
         "type": "boolean",
-        "label": "审片通过硬门禁（assemble_episode 可选；设为 true 时若存在未 review_segment(pass) 的分段则拦截合片）",
+        "label": "审片通过硬门禁（assemble_episode 可选；设为 true 等价于 review_gate=full，若存在未完整签收的分段则拦截合片）",
         "required": false,
         "defaultValue": false
+      },
+      {
+        "key": "review_gate",
+        "type": "select",
+        "label": "合片审片门禁级别（assemble_episode 可选：none=默认仅告警不拦；agent_auto=仅拦截未通过 Agent 自动核验的分段，放行待人工实听分段；full=要求全部完成人工实听完整签收）",
+        "required": false,
+        "options": [
+          "none",
+          "agent_auto",
+          "full"
+        ],
+        "defaultValue": "none"
       },
       {
         "key": "force",
@@ -1504,6 +1528,7 @@
                 "auto_subtitles",
                 "auto_j_cut_sec",
                 "allow_partial",
+                "review_gate",
                 "editing_plan",
                 "emit_editing_plan",
                 "export_backend",
@@ -1538,7 +1563,8 @@
               "inputFields": [
                 "take_id",
                 "director_notes",
-                "review_verdict"
+                "review_verdict",
+                "review_scope"
               ],
               "requiresCompletedSegment": true
             },
@@ -1983,7 +2009,8 @@
             "take_id",
             "auto_review",
             "director_notes",
-            "review_verdict"
+            "review_verdict",
+            "review_scope"
           ],
           "requiredFields": [
             "series",
@@ -2057,6 +2084,7 @@
             "episode_no",
             "allow_partial",
             "require_reviewed",
+            "review_gate",
             "clips",
             "editing_plan",
             "overlays",

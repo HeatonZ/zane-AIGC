@@ -343,6 +343,14 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertIn("allow_partial", tools["assemble_episode"]["properties"])
         self.assertEqual(tools["assemble_episode"]["properties"]["require_reviewed"]["type"], "boolean")
+        self.assertEqual(
+            tools["review_segment"]["properties"]["review_scope"]["enum"],
+            ["full", "agent_auto", "human_audio"],
+        )
+        self.assertEqual(
+            tools["assemble_episode"]["properties"]["review_gate"]["enum"],
+            ["none", "agent_auto", "full"],
+        )
         self.assertIn("neutral", tools["create_series"]["properties"]["format_preset"]["enum"])
         # Nested JSON Schema projection assertions (Phase 3B)
         dialogue_schema = tools["produce_segment"]["properties"]["dialogue"]

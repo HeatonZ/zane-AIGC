@@ -76,9 +76,10 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # marks generate_storyboard billable, clarifies review_segment audio boundaries, and
     # sets idempotentHint=not billable on projected actions.
     # Phase 3 adds neutral format_preset and nested JSON schemas on drama_studio json inputs.
-    "combined": "8989fdca1f5f213fc5d666d03abda181986e7b6b787eea19bd2803801d9a8ac4",
+    # Phase 4 (drama_studio v3.9.0) adds review_scope and review_gate for agent/human review split.
+    "combined": "00d6202c0032da5555f52b786aa484e2442680b93a997edaf6b3ef22b208887e",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "3e9b50c62010b3458627d8de498ea5b18a9305d6ddd7914f9ce04f77ed3de866",
+    "projected_actions": "210d73c425fbf8b59827a9482ad1a7ce333c781460183350b74238aaab91c213",
     "projected_resources": "721941bcf67f72ee11e776c6b973ddc51c8b92f243739287cd422b17b06df327",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

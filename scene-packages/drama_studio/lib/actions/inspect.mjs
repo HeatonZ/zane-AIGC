@@ -14,6 +14,7 @@ import {
   legacyTakes,
   loadDoc,
   resolveInheritedContext,
+  resolveSegmentReviewBreakdown,
   resolveSegmentReviewStatus,
   resolveStoryReviewStatus,
   safeId,
@@ -146,11 +147,13 @@ function computeNextAction({
       suggestedArgs: { series, episode_no: episodeNo, segment: pendingRetakeSeg.segment, dry_run: true },
     };
   }
-  const pendingVideoReview = segments.find((s) => s.status === "completed" && s.reviewStatus !== "passed");
+  const pendingVideoReview = segments.find(
+    (s) => s.status === "completed" && s.reviewStatus !== "passed" && s.reviewStatus !== "agent_passed",
+  );
   if (pendingVideoReview) {
     return {
       tool: "review_segment",
-      reason: `分段 ${pendingVideoReview.segment} 已出片但当前版本尚未审片通过，请调用 review_segment 查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet 并实听音轨验收。`,
+      reason: `分段 ${pendingVideoReview.segment} 已出片但当前版本尚未审片通过，请调用 review_segment 查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet 与 ASR/信号 QC 验收。`,
       suggestedArgs: { series, episode_no: episodeNo, segment: pendingVideoReview.segment },
     };
   }
@@ -166,10 +169,15 @@ function computeNextAction({
     };
   }
   if (segments.every((s) => s.status === "completed") && !mergedFile) {
+    const pendingHuman = segments.filter((s) => s.reviewStatus === "agent_passed").map((s) => s.segment);
     return {
       tool: "assemble_episode",
-      reason: `全部 ${segments.length} 段已出片并审片通过，可立即合成为整集 MP4。`,
-      suggestedArgs: { series, episode_no: episodeNo },
+      reason: pendingHuman.length > 0
+        ? `全部 ${segments.length} 段已通过 Agent 核验（其中 ${pendingHuman.join("、")} 待可选人工实听），可直接用 review_gate='agent_auto' 合片，或人工实听签收后用 full 合片。`
+        : `全部 ${segments.length} 段已出片并审片通过，可立即合成为整集 MP4。`,
+      suggestedArgs: pendingHuman.length > 0
+        ? { series, episode_no: episodeNo, review_gate: "agent_auto" }
+        : { series, episode_no: episodeNo },
     };
   }
   const stillRunning = segments.filter((s) => s.status === "running");
@@ -320,6 +328,7 @@ export async function inspectEpisode({ framework, inputs }) {
       contactSheet: seg.contactSheet ? compactRefInfo(seg.contactSheet, series) : null,
       openingSheet: seg.openingSheet ? compactRefInfo(seg.openingSheet, series) : null,
       reviewStatus: resolveSegmentReviewStatus(seg),
+      reviewBreakdown: resolveSegmentReviewBreakdown(seg),
       previewFrames: Array.isArray(seg.previewFrames)
         ? seg.previewFrames.slice(0, 4).map((f) => ({
             position: f.position || null,
@@ -356,6 +365,8 @@ export async function inspectEpisode({ framework, inputs }) {
 
   const storyReview = resolveStoryReviewStatus(epDoc);
   const reviewedCount = segments.filter((s) => s.reviewStatus === "passed").length;
+  const agentReviewedCount = segments.filter((s) => s.reviewStatus === "passed" || s.reviewStatus === "agent_passed").length;
+  const pendingHumanAudioSegments = segments.filter((s) => s.reviewStatus === "agent_passed").map((s) => s.segment);
   const stages = {
     story: Boolean(epDoc.story || epDoc.script || epDoc.idea),
     storyReviewed: storyReview.status === "passed",
@@ -365,6 +376,7 @@ export async function inspectEpisode({ framework, inputs }) {
     segmentsTotal: totalSegments,
     segmentsCompleted: completedCount,
     segmentsReviewed: reviewedCount,
+    segmentsAgentReviewed: agentReviewedCount,
     segmentsRunning: runningCount,
     segmentsFailed: failedCount,
     segmentsDraft: draftCount,
@@ -438,6 +450,7 @@ export async function inspectEpisode({ framework, inputs }) {
     contentAudit,
     storyReview,
     segments,
+    pendingHumanAudioSegments,
     staleRunningSegments,
     mergedEpisode: {
       mergedFile,

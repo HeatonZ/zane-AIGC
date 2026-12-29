@@ -3068,4 +3068,92 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(asm.outputs.file).toBe("/export/neutral.mp4");
     expect(capturedExport.bgmAudio).toBeTruthy();
   });
+
+  test("Phase 4: review_scope splits agent_auto from human_audio and assemble review_gate enforces each level", async () => {
+    const mock = createMockFramework({
+      video: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [{ key: "video", type: "video_list", value: [{ url: `/api/v1/self/runs/${runId}/media/out.mp4`, kind: "video" }] }],
+      }),
+    });
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "分轨审片门禁剧",
+        series_bible: "现代都市测试",
+        format_preset: "neutral",
+        character_assets: [{ assetId: "c-p4", assetVersion: 1, assetName: "分轨审片门禁剧-主角", voiceRef: "/v/hero.wav" }],
+      },
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "分轨审片门禁剧", episode_no: "1", script: "测试" },
+    });
+    await pkg.run({
+      action: "produce_segment",
+      inputs: {
+        series: "分轨审片门禁剧",
+        episode_no: "1",
+        segment: "s01",
+        brief: "镜头1",
+        audio_mode: "silent",
+        storyboard_image: [{ assetId: "sb-p4", assetVersion: 1 }],
+      },
+    });
+
+    // 1. Agent signs off only automated checks (agent_auto)
+    const agentRev = await pkg.run({
+      action: "review_segment",
+      inputs: { series: "分轨审片门禁剧", episode_no: "1", segment: "s01", review_verdict: "pass", review_scope: "agent_auto" },
+    });
+    expect(agentRev.outputs.reviewStatus).toBe("agent_passed");
+    expect(agentRev.outputs.reviewBreakdown.agentVerified).toBe(true);
+    expect(agentRev.outputs.reviewBreakdown.humanAudioVerified).toBe(false);
+    expect(agentRev.outputs.reviewBreakdown.pendingHumanAudio).toBe(true);
+    expect(agentRev.outputs.nextActionHint).toContain("agent_auto");
+
+    // 2. inspect_episode recommends assemble_episode(review_gate="agent_auto"), NOT looping back to review_segment
+    const insp1 = await pkg.run({
+      action: "inspect_episode",
+      inputs: { series: "分轨审片门禁剧", episode_no: "1" },
+    });
+    expect(insp1.outputs.segments[0].reviewStatus).toBe("agent_passed");
+    expect(insp1.outputs.segments[0].reviewBreakdown.pendingHumanAudio).toBe(true);
+    expect(insp1.outputs.stages.segmentsAgentReviewed).toBe(1);
+    expect(insp1.outputs.stages.segmentsReviewed).toBe(0);
+    expect(insp1.outputs.pendingHumanAudioSegments).toEqual(["s01"]);
+    expect(insp1.outputs.nextRecommendedAction.tool).toBe("assemble_episode");
+    expect(insp1.outputs.nextRecommendedAction.suggestedArgs.review_gate).toBe("agent_auto");
+
+    // 3. review_gate="full" blocks pending human audio; review_gate="agent_auto" passes and reports pendingHumanAudioSegments
+    await expect(
+      pkg.run({ action: "assemble_episode", inputs: { series: "分轨审片门禁剧", episode_no: "1", review_gate: "full" } }),
+    ).rejects.toThrow("human_audio");
+    const asmAuto = await pkg.run({
+      action: "assemble_episode",
+      inputs: { series: "分轨审片门禁剧", episode_no: "1", review_gate: "agent_auto" },
+    });
+    expect(asmAuto.outputs.reviewGate).toBe("agent_auto");
+    expect(asmAuto.outputs.pendingHumanAudioSegments).toEqual(["s01"]);
+    expect(asmAuto.outputs.unreviewedSegments).toEqual([]);
+
+    // 4. Human listening sign-off upgrades agent_passed -> passed, clearing review_gate="full"
+    const humanRev = await pkg.run({
+      action: "review_segment",
+      inputs: { series: "分轨审片门禁剧", episode_no: "1", segment: "s01", review_verdict: "pass", review_scope: "human_audio" },
+    });
+    expect(humanRev.outputs.reviewStatus).toBe("passed");
+    expect(humanRev.outputs.reviewBreakdown.humanAudioVerified).toBe(true);
+    expect(humanRev.outputs.directorReview.humanAudioSignedOffAt).toBeTruthy();
+
+    const asmFull = await pkg.run({
+      action: "assemble_episode",
+      inputs: { series: "分轨审片门禁剧", episode_no: "1", review_gate: "full" },
+    });
+    expect(asmFull.outputs.reviewGate).toBe("full");
+    expect(asmFull.outputs.pendingHumanAudioSegments).toEqual([]);
+  });
 });
