@@ -526,6 +526,7 @@ describe("story_video v3.2.0 — series inheritance & style presets", () => {
     expect(sRes.outputs.storyTrackLabel).toBeTruthy();
     expect(sRes.outputs.imageStyle).toContain("中国当代与年代写实生活电影摄影质感");
     expect(sRes.outputs.imageStyle).not.toContain("电影感插画");
+    expect(sRes.outputs.imageStyle).not.toContain("电影级叙事分镜质感");
 
     const { composeShotPrompt } = await import("../lib/style_presets.mjs");
     const shot = composeShotPrompt({
@@ -999,7 +1000,7 @@ describe("story_video v3.5.3 — P0/P1/P2 fixes", () => {
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "voice_instruct").defaultValue).toBeUndefined();
     const coverAct = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "generate_cover");
     expect(coverAct.toolName).toBe("generate_cover");
-    expect(pkgJson.zaneScenePackage.presentation.workspace.badge).toBe("STORY STUDIO");
+    expect(pkgJson.zaneScenePackage.presentation.workspace.badge).toBe("STORYBOARD STUDIO");
     expect(typeof __test.resolveStoryTrack).toBe("function");
   });
 });
@@ -1144,7 +1145,7 @@ describe("story_video v3.6.0 — review_story engineering audit", () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.10.0");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.11.0");
     expect(pkgJson.zaneScenePackage.description).toContain("调用方主导");
     expect(pkgJson.zaneScenePackage.description).not.toContain("内置编剧起稿与自动改稿");
     expect(pkgJson.zaneScenePackage.executors.some((e) => e.key === "story_review" || e.sceneId === "story_logic_review")).toBe(false);

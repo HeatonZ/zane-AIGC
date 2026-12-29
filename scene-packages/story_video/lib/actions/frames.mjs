@@ -1,5 +1,5 @@
 /**
- * 静帧逐镜出图与多版本选片动作：produce_frame / select_frame_take。
+ * 分镜逐镜出图与多版本选片动作：produce_frame / select_frame_take。
  * 支持单镜独立抽卡、重抽与多版本 takes 切换，避免因单张图不满意整条重跑。
  */
 import { VALID_FRAME_MOTIONS, buildAnchoredShotPrompt } from "../script.mjs";
@@ -205,7 +205,7 @@ export async function produceFrame({ framework, inputs = {}, log }) {
       });
       targetIndices = [workingFrames.length - 1];
     } else {
-      throw new Error(`未找到静帧「${targetFrameId}」，请先调用 create_story 或传 frame_prompt`);
+      throw new Error(`未找到分镜「${targetFrameId}」，请先调用 create_story 或传 frame_prompt`);
     }
   }
 
@@ -263,7 +263,7 @@ export async function produceFrame({ framework, inputs = {}, log }) {
         mp: ctx.image_mp,
         ...(refs.length ? { images: refs } : {}),
       },
-      title: `${series} #${episodeNo} 静帧 ${frame.frameId}`,
+      title: `${series} #${episodeNo} 分镜 ${frame.frameId}`,
       log,
     });
 
@@ -364,7 +364,7 @@ export async function produceFrame({ framework, inputs = {}, log }) {
       produced,
       images: produced.map((p) => p.image),
       receipt: {
-        mode: "still_frame",
+        mode: "storyboard_frame",
         frameCount: produced.length,
         refCount: last?.refCount ?? 0,
         propRefCount: last?.propRefCount ?? 0,
@@ -374,7 +374,7 @@ export async function produceFrame({ framework, inputs = {}, log }) {
         symbolicPropMode: Boolean(ctx.symbolic_prop_mode),
         visualVerified: false,
       },
-      message: `已完成 ${produced.length} 张静帧出图（${produced.map((p) => `${p.frameId}/${p.takeId}`).join(", ")}），请人工看图确认后再合片。`,
+      message: `已完成 ${produced.length} 张分镜出图（${produced.map((p) => `${p.frameId}/${p.takeId}`).join(", ")}），请人工看图确认后再合片或交给外部剪辑。`,
     },
   };
 }
@@ -382,7 +382,7 @@ export async function produceFrame({ framework, inputs = {}, log }) {
 export async function selectFrameTake({ framework, inputs = {}, log }) {
   const series = safeId(inputs.series, "系列名");
   const episodeNo = safeId(inputs.episode_no ?? "1", "篇号/集号");
-  const frameId = safeId(inputs.frame_id, "静帧编号");
+  const frameId = safeId(inputs.frame_id, "分镜编号");
   const takeId = safeId(inputs.take_id, "版本 take_id");
 
   let selected = null;
@@ -392,9 +392,9 @@ export async function selectFrameTake({ framework, inputs = {}, log }) {
     () => createEmptyStory(series, episodeNo),
     (doc) => {
       const frame = (doc.frames || []).find((f) => f.frameId === frameId);
-      if (!frame) throw new Error(`未找到静帧「${frameId}」`);
+      if (!frame) throw new Error(`未找到分镜「${frameId}」`);
       const hit = (frame.takes || []).find((t) => t.takeId === takeId);
-      if (!hit) throw new Error(`静帧「${frameId}」下不存在版本「${takeId}」`);
+      if (!hit) throw new Error(`分镜「${frameId}」下不存在版本「${takeId}」`);
       frame.selectedTakeId = takeId;
       frame.updatedAt = new Date().toISOString();
       selected = hit;
@@ -413,7 +413,7 @@ export async function selectFrameTake({ framework, inputs = {}, log }) {
       frameId,
       takeId,
       image: selected.image,
-      message: `已将静帧「${frameId}」切换为历史版本「${takeId}」。`,
+      message: `已将分镜「${frameId}」切换为历史版本「${takeId}」。`,
     },
   };
 }

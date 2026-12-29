@@ -81,9 +81,9 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const bgmMode = VALID_BGM_MODES.has(String(inputs.bgm_mode || "none"))
     ? String(inputs.bgm_mode || "none")
     : "none";
-  const motion = VALID_MOTIONS.has(String(inputs.motion || "ken_burns"))
-    ? String(inputs.motion || "ken_burns")
-    : "ken_burns";
+  const motion = VALID_MOTIONS.has(String(inputs.motion || "cinematic"))
+    ? String(inputs.motion || "cinematic")
+    : "cinematic";
   const transition = VALID_TRANSITIONS.has(String(inputs.transition || "crossfade"))
     ? String(inputs.transition || "crossfade")
     : "crossfade";
@@ -157,7 +157,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       ? structuredFrames.map((f, idx) => f.prompt || f.action || f.text || `第 ${idx + 1} 镜电影感分镜关键帧`)
       : parseImagePrompts(inputs.image_prompts, storyLines, imageStyle);
     if (!prompts.length) {
-      throw new Error("请上传至少 1 张配图，或填写「自动配图描述」/「故事文案」以自动生图");
+      throw new Error("请上传至少 1 张分镜图，或填写「分镜描述」/「故事文案」以自动分镜出图");
     }
     if (structuredFrames.length) {
       if (structuredFrames.some((f) => Boolean(f.motion))) {
@@ -243,7 +243,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
           mp: imageMp,
           ...(activeRefs.length ? { images: activeRefs } : {}),
         },
-        title: `故事配图 ${i + 1}/${prompts.length}`,
+        title: `故事分镜图 ${i + 1}/${prompts.length}`,
         log,
       });
       images.push(res.media[0]);
@@ -394,7 +394,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       ...(bgmRunId ? { bgmRunId } : {}),
       ...(bgmFallbackReason ? { bgmFallbackReason } : {}),
       receipt: {
-        mode: "one_click_story_video",
+        mode: "one_click_storyboard_video",
         imageCount: composed.imageCount,
         hasBgm: Boolean(composed.hasBgm),
         hasCover: Boolean(coverImage),

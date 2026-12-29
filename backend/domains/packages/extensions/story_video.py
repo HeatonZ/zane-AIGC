@@ -43,7 +43,12 @@ CONTRACTS: tuple[ExtensionContract, ...] = (
         export_strict_video=False,
         presentation_repair=None,
         export_handlers={"story-video": compose_story_video_export},
-        action_labels={**LEGACY_ACTION_LABELS, "create_story_video": "一键直出"},
+        action_labels={
+            **LEGACY_ACTION_LABELS,
+            "produce_frame": "分镜出图",
+            "select_frame_take": "分镜选片",
+            "create_story_video": "一键直出",
+        },
         input_compatibility=_STORY_VIDEO_INPUT_COMPATIBILITY,
     ),
 )

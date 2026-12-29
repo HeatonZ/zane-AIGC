@@ -357,3 +357,47 @@ describe("story_video v3.10.0 — structured storyboard, cinematography prompts,
     expect(fw.exportPlans[0].imageWeights).toEqual([2, 1]);
   });
 });
+
+describe("story_video v3.11.0 — full storyboard studio rebrand & defaults", () => {
+  test("manifest, defaults, and MCP copy align with 故事分镜工坊 and Remotion asset backend without legacy 静帧 copy", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const { DEFAULT_IMAGE_STYLE } = await import("../lib/style_presets.mjs");
+    const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
+    const spec = pkgJson.zaneScenePackage;
+
+    expect(spec.version).toBe("3.11.0");
+    expect(spec.title).toBe("故事分镜工坊");
+    expect(spec.adminRuns.label).toBe("故事分镜工坊");
+    expect(spec.mcp.description).toContain("Remotion");
+    expect(DEFAULT_IMAGE_STYLE).not.toContain("插画");
+
+    const stylePresetField = spec.inputs.find((f) => f.key === "style_preset");
+    const motionField = spec.inputs.find((f) => f.key === "motion");
+    expect(stylePresetField.defaultValue).toBe("电影级叙事分镜");
+    expect(stylePresetField.options).toContain("电影感叙事插画"); // backward compat
+    expect(motionField.defaultValue).toBe("cinematic");
+
+    const surfaceTexts = [
+      spec.summary,
+      spec.description,
+      spec.adminRuns.description,
+      spec.mcp.description,
+      ...spec.mcp.resources.flatMap((r) => [r.name, r.description]),
+      ...spec.mcp.actions.map((a) => a.description),
+      ...spec.inputs.flatMap((f) => [f.label || "", f.placeholder || ""]),
+      JSON.stringify(spec.presentation),
+    ];
+    for (const text of surfaceTexts) {
+      expect(text).not.toContain("静帧");
+    }
+
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+    const sRes = await pkg.run({ action: "create_series", inputs: { series: "默认口径校验" } });
+    expect(sRes.outputs.stylePreset).toBe("电影级叙事分镜");
+    expect(sRes.outputs.imageStyle).not.toContain("插画");
+    const inspected = await pkg.run({ action: "inspect_story", inputs: { series: "默认口径校验" } });
+    expect(inspected.outputs.settings.motion).toBe("cinematic");
+  });
+});

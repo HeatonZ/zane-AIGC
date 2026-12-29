@@ -1,13 +1,13 @@
 {
   "zaneScenePackage": {
-    "title": "故事视频",
-    "version": "3.10.0",
-    "summary": "只做工具的分镜级故事视频工坊：支持结构化镜头卡（景别/机位/光影/纵深/动作）、道具资产库（prop_assets）、跨镜连续性锚定与多种镜头运镜，不做剧情代写或叙事内容门禁。",
-    "description": "面向 Agent 与创作者的纯工具化静帧故事视频工坊（纯 Bun + ESM）：\n\n1. 剧情与创作完全由调用方主导：create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED），工坊不做剧情代写、不做赛道写作规范强制校验、也不再设置叙事硬门禁。\n2. 一键直出（create_story_video）：传入文案（或配音）、配图/提示词或结构化分镜镜头卡（storyboard_frames）与可选配乐，直接合成 MP4（可选 with_cover 同时出封面），仅返回非阻断的口播与节奏工程提示。\n3. 系列与故事账本（create_series / update_series / create_story / update_story / inspect_story / review_story）：系列级画风锁、音色、定妆/场景/道具参考图与跨镜连续性设置配置一次，全系列自动继承；inspect_story 提供单次只读全景进度查询与下一步建议；review_story 仅运行纯本地口播与节奏工程体检。\n4. 定妆/场景/道具资产与版本回滚（generate_assets / manage_assets）：沉淀主角（支持 turnaround 三视图设定页）、场景与关键道具（prop_assets）基准图，支持按镜精准绑定、防误绑与历史版本回滚。\n5. 逐镜分镜抽卡、运镜与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：每镜支持景别/机位/光影/纵深/微表情动作、上一镜连续性锁与独立运镜（cinematic / zoom_in / zoom_out / pan_left / pan_right / tilt_up / tilt_down / dramatic_push / static），单张静帧与封面均可独立重抽多版选片，旁白与配乐缓存复用。\n6. 默认参数与提示：默认 image_mp=1（走 auto 智能路由，2/4 走本地高清生图）；默认 audio.cpp voice_design 中文声音描述；招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
+    "title": "故事分镜工坊",
+    "version": "3.11.0",
+    "summary": "纯工具化电影级故事分镜工坊：支持结构化镜头卡（景别/机位/光影/纵深/动作）、角色/场景/道具资产库、跨镜连续性锚定与多样运镜；既可一键合成 MP4，也可作为外部 Remotion/剪辑 Agent 的分镜与配音素材底座。",
+    "description": "面向 Agent 与创作者的纯工具化故事分镜工坊（纯 Bun + ESM）：\n\n1. 剧情与创作完全由调用方主导：create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED），工坊不做剧情代写、不做赛道写作规范强制校验、也不再设置叙事硬门禁。\n2. 一键直出（create_story_video）：传入文案（或配音）、分镜图/提示词或结构化分镜镜头卡（storyboard_frames）与可选配乐，直接合成 MP4（可选 with_cover 同时出封面），仅返回非阻断的口播与节奏工程提示。\n3. 系列与故事账本（create_series / update_series / create_story / update_story / inspect_story / review_story）：系列级画风锁、音色、角色/场景/道具参考图与跨镜连续性设置配置一次，全系列自动继承；inspect_story 提供单次只读全景进度与素材清单查询，既支持下一步建议，也可直接导出已选分镜图、道具/角色参考图、旁白与配乐链接，作为外部 Remotion / 剪辑 Agent 的素材生产底座。\n4. 角色/场景/道具资产与版本回滚（generate_assets / manage_assets）：沉淀主角（支持 turnaround 三视图设定页）、场景与关键道具（prop_assets）基准图，支持按镜精准绑定、防误绑与历史版本回滚。\n5. 逐镜分镜抽卡、运镜与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：每镜支持景别/机位/光影/纵深/微表情动作、上一镜连续性锁与独立运镜（默认 cinematic 6 种轮换，亦支持 zoom_in / zoom_out / pan_left / pan_right / tilt_up / tilt_down / dramatic_push / ken_burns / static），单张分镜图与封面均可独立重抽多版选片，旁白与配乐缓存复用。\n6. 默认参数与提示：默认 image_mp=1（走 auto 智能路由，2/4 走本地高清生图）；默认 style_preset 为「电影级叙事分镜」；默认 motion 为 cinematic；默认 audio.cpp voice_design 中文声音描述；招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
     "adminRuns": {
       "enabled": true,
-      "label": "故事视频",
-      "description": "故事视频独立管理端制作与审片看板：按系列/故事查看五阶段管线进度（文案与设定 → 定妆资产 → 配音与静帧 → 封面制作 → 成片合成）、封面预览、静帧画廊、旁白/配乐音频与成片 MP4 预览。",
+      "label": "故事分镜工坊",
+      "description": "故事分镜工坊独立管理端制作与审片看板：按系列/故事查看五阶段管线进度（文案与设定 → 角色/场景/道具资产库 → 配音与分镜 → 封面制作 → 成片合成）、封面预览、资产与分镜画廊、旁白/配乐音频与成片 MP4 预览。",
       "uiEntry": "admin-ui/index.html"
     },
     "executors": [
@@ -156,6 +156,7 @@
         "label": "说书人与视觉风格预设（可选）",
         "required": false,
         "options": [
+          "电影级叙事分镜",
           "电影感叙事插画",
           "中式怪谈水墨",
           "温情绘本电影感",
@@ -165,7 +166,7 @@
           "年代写实电影",
           "自由发挥（自定义）"
         ],
-        "defaultValue": "电影感叙事插画"
+        "defaultValue": "电影级叙事分镜"
       },
       {
         "key": "style_lock",
@@ -191,7 +192,7 @@
       {
         "key": "images",
         "type": "image_list",
-        "label": "配图（多张，按顺序拼成视频，不设上限）",
+        "label": "分镜图（多张，按顺序拼成视频，不设上限）",
         "required": false
       },
       {
@@ -299,8 +300,8 @@
         "label": "画面动效（全局默认，单镜可覆盖）",
         "required": false,
         "options": [
-          "ken_burns",
           "cinematic",
+          "ken_burns",
           "static",
           "zoom_in",
           "zoom_out",
@@ -310,7 +311,7 @@
           "tilt_down",
           "dramatic_push"
         ],
-        "defaultValue": "ken_burns"
+        "defaultValue": "cinematic"
       },
       {
         "key": "transition",
@@ -358,7 +359,7 @@
       {
         "key": "image_mp",
         "type": "select",
-        "label": "自动配图分辨率（MP；默认 1 走 auto 智能路由，2/4 走本地高清生图）",
+        "label": "自动分镜出图分辨率（MP；默认 1 走 auto 智能路由，2/4 走本地高清生图）",
         "required": false,
         "options": [
           "1",
@@ -370,16 +371,16 @@
       {
         "key": "image_prompts",
         "type": "textarea",
-        "label": "自动配图描述（可选，每行一张；已传图可留空）",
+        "label": "分镜画面描述（可选，每行一镜；已传图或 storyboard_frames 可留空）",
         "required": false,
-        "placeholder": "如果不上传配图，可按行填写每张图画面描述；留空则按故事段落自动生图。"
+        "placeholder": "如果不上传分镜图，可按行填写每镜画面描述；留空则按故事段落自动生成分镜。"
       },
       {
         "key": "image_style",
         "type": "text",
-        "label": "自动配图画风（仅自动生图时生效；留空则自动跟随风格预设）",
+        "label": "分镜画风（仅自动出图时生效；留空则自动跟随风格预设）",
         "required": false,
-        "placeholder": "留空自动跟随风格预设；例如：电影感插画，光影冷暖与明暗随剧情场景自然变化，色彩通透有生活质感，细腻构图，画面无文字",
+        "placeholder": "留空自动跟随风格预设；例如：电影级叙事分镜质感，真实光影冷暖与明暗随剧情场景自然变化，丰富前中后景纵深层次与生活质感，构图张力克制细腻，画面无文字",
         "maximum": 160
       },
       {
@@ -546,14 +547,14 @@
       {
         "key": "frame_id",
         "type": "text",
-        "label": "静帧编号（produce_frame / select_frame_take 用，如 f01、f02 或 all）",
+        "label": "分镜编号（produce_frame / select_frame_take 用，如 f01、f02 或 all）",
         "required": false,
         "maximum": 24
       },
       {
         "key": "frame_prompt",
         "type": "textarea",
-        "label": "单镜静帧画面覆盖描述（produce_frame 可选）",
+        "label": "单镜分镜画面覆盖描述（produce_frame 可选）",
         "required": false
       },
       {
@@ -657,7 +658,7 @@
       {
         "key": "cover_ratio",
         "type": "select",
-        "label": "封面画幅（generate_cover 可选；留空默认继承故事视频画幅）",
+        "label": "封面画幅（generate_cover 可选；留空默认继承主画幅）",
         "required": false,
         "options": [
           "9:16 (Portrait Widescreen)",
@@ -703,15 +704,15 @@
         "dark": true
       },
       "hero": {
-        "eyebrow": "故事视频 · 静帧工坊",
-        "headline": "第三人称说书人 + 静帧多图 + 大字幕，支持一键直出与逐镜精修",
-        "subline": "既可单页一键成片，也可按系列沉淀定妆参考、逐镜抽卡选图、复用缓存旁白快速重合成 MP4。"
+        "eyebrow": "故事分镜工坊 · 电影分镜与资产底座",
+        "headline": "电影级分镜图 + 道具/角色资产库 + 多样运镜，一键出片或对接外部 Remotion",
+        "subline": "支持按系列沉淀角色/场景/道具基准图、结构化镜头卡逐镜抽卡选片、跨镜连续性锚定，并复用缓存旁白快速合片或交付外部剪辑。"
       },
       "workspace": {
-        "badge": "STORY STUDIO",
-        "title": "故事视频",
-        "subtitle": "默认第三人称说书人视角：支持一键直出或按系列/篇目分阶段精修静帧与音轨。",
-        "emptyHint": "填好左侧故事文案和配图后点「生成故事视频」，成片会直接出现在这里。",
+        "badge": "STORYBOARD STUDIO",
+        "title": "故事分镜工坊",
+        "subtitle": "纯工具化分镜工坊：支持一键直出或分阶段精修分镜图、道具资产与音轨，也可直接作为外部 Remotion/剪辑 Agent 的素材生产底座。",
+        "emptyHint": "填好左侧故事文案和分镜描述后点「生成故事分镜视频」，成片会直接出现在这里。",
         "history": true,
         "historyPlacement": "rail",
         "historyTitle": "成片记录",
@@ -720,24 +721,24 @@
       "resultLabels": {
         "sectionTitle": "成片预览",
         "emptyHint": "配音、配乐与视频合成通常需要几十秒",
-        "cta": "生成故事视频"
+        "cta": "生成故事分镜视频"
       }
     },
     "mcp": {
       "enabled": true,
-      "description": "纯工具化分镜级故事视频工作坊（v3.10.0）：剧情与结构化分镜镜头卡由调用方 Agent 自主传入，工坊负责系列账本、定妆/场景/道具资产库（prop_assets）、按镜防误绑与上一镜连续性锚定、逐镜出图/选片、配音/配乐缓存、封面制作、多样镜头运镜与合片。create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED）；异常口播体检只写 warnings 绝不阻断出片。inspect_story 提供单次只读全景查询（含 assets.props 与分镜元数据）。默认 image_mp=1（auto 智能路由）；文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
+      "description": "故事分镜工坊（v3.11.0）：纯工具化电影级分镜图与资产生产底座，剧情与结构化分镜镜头卡由调用方 Agent 自主传入，工坊负责系列账本、角色/场景/道具资产库（prop_assets）、按镜防误绑与上一镜连续性锚定、逐镜出图/选片、配音/配乐缓存、封面制作、多样镜头运镜（默认 cinematic）与合片。既可调用 assemble_story 一键合片，也适合通过 inspect_story 读取已选分镜图、角色/场景/道具图、旁白与配乐链接，作为外部 Remotion / 剪辑 Agent 的素材生产底座。create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED）；异常口播体检只写 warnings 绝不阻断出片。默认 image_mp=1（auto 智能路由）、style_preset=电影级叙事分镜；文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
       "resources": [
         {
           "key": "story-state",
-          "name": "故事视频系列与分篇进度状态",
-          "description": "读取当前账号在故事视频中的系列全局设定、定妆资产数量、各篇静帧 takes 进度、旁白/配乐缓存与成片记录。"
+          "name": "故事分镜工坊系列与分篇进度状态",
+          "description": "读取当前账号在故事分镜工坊中的系列全局设定、角色/场景/道具资产数量、各篇分镜 takes 进度、旁白/配乐缓存与成片记录。"
         }
       ],
       "actions": [
         {
           "action": "create_story_video",
           "toolName": "create_story_video",
-          "description": "一键生成静帧短故事视频 MP4（旁白配音 + 多张静帧 + 可选字幕与配乐 + 可选封面），不设叙事内容硬门禁，仅返回非阻断的口播与节奏体检提示。",
+          "description": "一键生成故事分镜视频 MP4（旁白配音 + 多张分镜图 + 可选字幕与配乐 + 可选封面，默认 cinematic 运镜），不设叙事内容硬门禁，仅返回非阻断的口播与节奏体检提示。",
           "inputFields": [
             "story",
             "story_track",
@@ -868,7 +869,7 @@
         {
           "action": "create_story",
           "toolName": "create_story",
-          "description": "在指定系列下创建一篇故事：story 必填（由调用方传入旁白文本，缺失或全空白返回 STORY_REQUIRED），自动切分字幕并初始化静帧队列（f01..fNN）；仅做非阻断口播与节奏工程体检。",
+          "description": "在指定系列下创建一篇故事：story 必填（由调用方传入旁白文本，缺失或全空白返回 STORY_REQUIRED），自动切分字幕并初始化分镜队列（f01..fNN）；仅做非阻断口播与节奏工程体检。",
           "inputFields": [
             "series",
             "episode_no",
@@ -914,7 +915,7 @@
         {
           "action": "update_story",
           "toolName": "update_story",
-          "description": "更新已有故事的文案、分镜提示词或参数并保留既有静帧历史版本与选片 take；仅做非阻断口播与节奏工程体检。",
+          "description": "更新已有故事的文案、分镜提示词/镜头卡或参数并保留既有分镜历史版本与选片 take；仅做非阻断口播与节奏工程体检。",
           "inputFields": [
             "series",
             "episode_no",
@@ -957,7 +958,7 @@
         {
           "action": "inspect_story",
           "toolName": "inspect_story",
-          "description": "只读查询系列或单篇故事的全景制作状态（系列设定、定妆资产、静帧 takes、封面、旁白/配乐缓存与 stale 状态、成片记录与下一步建议动作）。",
+          "description": "只读查询系列或单篇故事的全景制作状态与素材清单（系列设定、角色/场景/道具资产、分镜 takes、封面、旁白/配乐缓存与 stale 状态、成片记录与下一步建议动作），可直接供外部 Remotion/剪辑 Agent 消费。",
           "inputFields": [
             "series",
             "episode_no"
@@ -970,7 +971,7 @@
         {
           "action": "review_story",
           "toolName": "review_story",
-          "description": "对已入库故事或传入故事文本执行纯本地工程与口播体检（剧本冒号对白、字幕行长、静帧密度、预计时长，不评判剧情好坏、不调用大模型）；仅写回 narrativeAudit，不改动正文、静帧与旁白缓存。",
+          "description": "对已入库故事或传入故事文本执行纯本地工程与口播体检（剧本冒号对白、字幕行长、分镜密度、预计时长，不评判剧情好坏、不调用大模型）；仅写回 narrativeAudit，不改动正文、分镜与旁白缓存。",
           "inputFields": [
             "series",
             "episode_no",
@@ -1055,7 +1056,7 @@
         {
           "action": "produce_frame",
           "toolName": "produce_frame",
-          "description": "生成或重抽指定分镜关键帧（如 f01、f02，或传 all 补齐全部缺失静帧），支持景别/机位/光影/纵深/动作、按镜绑定角色/场景/道具、上一镜连续性锚定与单镜运镜权重，追加新版本 take 并设为当前选中。",
+          "description": "生成或重抽指定分镜关键帧（如 f01、f02，或传 all 补齐全部缺失分镜），支持景别/机位/光影/纵深/动作、按镜绑定角色/场景/道具、上一镜连续性锚定与单镜运镜权重，追加新版本 take 并设为当前选中。",
           "inputFields": [
             "series",
             "episode_no",
@@ -1090,7 +1091,7 @@
         {
           "action": "select_frame_take",
           "toolName": "select_frame_take",
-          "description": "将指定静帧切换为历史版本 take_id（零算力成本）。",
+          "description": "将指定分镜切换为历史版本 take_id（零算力成本）。",
           "inputFields": [
             "series",
             "episode_no",
@@ -1108,7 +1109,7 @@
         {
           "action": "generate_cover",
           "toolName": "generate_cover",
-          "description": "为指定故事独立生成电影海报级封面图（继承系列/篇目画风锁、定妆参考与已选静帧，支持独立封面画幅如 3:4 / 9:16 / 16:9），追加新版本 cover-NN 并设为当前选中。",
+          "description": "为指定故事独立生成电影海报级封面图（继承系列/篇目画风锁、角色/场景/道具参考与已选分镜图，支持独立封面画幅如 3:4 / 9:16 / 16:9），追加新版本 cover-NN 并设为当前选中。",
           "inputFields": [
             "series",
             "episode_no",
@@ -1184,7 +1185,7 @@
         {
           "action": "assemble_story",
           "toolName": "assemble_story",
-          "description": "复用已缓存旁白、已选静帧与配乐合成最终 MP4（缺旁白或静帧时自动补齐）。",
+          "description": "复用已缓存旁白、已选分镜图与配乐合成最终 MP4（缺旁白或分镜图时自动补齐）。",
           "inputFields": [
             "series",
             "episode_no",

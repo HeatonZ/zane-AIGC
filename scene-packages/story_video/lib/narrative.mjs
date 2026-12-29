@@ -1,17 +1,17 @@
 /**
- * 故事视频工程与口播体检模块（v3.9.0）：
- * 仅保留客观的工程与口播适配检查（空文案、剧本冒号对白、字幕行长、静帧密度、预计时长），
+ * 故事分镜工坊工程与口播体检模块（v3.11.0）：
+ * 仅保留客观的工程与口播适配检查（空文案、剧本冒号对白、字幕行长、分镜密度、预计时长），
  * 不做剧情内容评审、赛道套路约束或硬门禁拦截，创作自由度完全交给调用方 Agent。
  */
 
 export const STORY_TRACKS = {
   suspense_twist: { id: "suspense_twist", label: "悬疑反转", recommendedStylePreset: "冷峻悬疑纪实" },
-  modern_fable: { id: "modern_fable", label: "现代寓言", recommendedStylePreset: "电影感叙事插画" },
+  modern_fable: { id: "modern_fable", label: "现代寓言", recommendedStylePreset: "电影级叙事分镜" },
   hidden_history: { id: "hidden_history", label: "历史切片", recommendedStylePreset: "历史评书厚涂" },
   counter_intuitive: { id: "counter_intuitive", label: "认知拆解", recommendedStylePreset: "都市情感胶片" },
   silver_wisdom: { id: "silver_wisdom", label: "现实故事", recommendedStylePreset: "年代写实电影" },
   warm_chronicle: { id: "warm_chronicle", label: "温情纪实", recommendedStylePreset: "温情绘本电影感" },
-  freeform: { id: "freeform", label: "自由创作", recommendedStylePreset: "电影感叙事插画" },
+  freeform: { id: "freeform", label: "自由创作", recommendedStylePreset: "电影级叙事分镜" },
 };
 
 const TRACK_ALIAS_MAP = new Map([
@@ -155,8 +155,8 @@ export function evaluateStoryCraft({
     issues.push({
       code: "LOW_FRAME_DENSITY",
       severity: "warn",
-      message: `当前 ${effectiveFrames} 张静帧，平均每张预计停留 ${estSecondsPerFrame} 秒。`,
-      suggestion: `若希望画面节奏更紧凑，可增加静帧数量（约 ${Math.max(effectiveFrames + 1, Math.round(estSeconds / 6.5))} 张）。`,
+      message: `当前 ${effectiveFrames} 张分镜图，平均每镜预计停留 ${estSecondsPerFrame} 秒。`,
+      suggestion: `若希望画面节奏更紧凑，可增加分镜数量（约 ${Math.max(effectiveFrames + 1, Math.round(estSeconds / 6.5))} 张）。`,
     });
   }
 

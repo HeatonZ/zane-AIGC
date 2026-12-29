@@ -1,6 +1,6 @@
 /**
  * 故事/分篇管理动作：create_story / update_story / delete_story。
- * 自动继承所属系列的画风、音色、字幕、画幅与定妆资产，并自动拆句与初始化静帧队列（f01..fNN）。
+ * 自动继承所属系列的画风、音色、字幕、画幅与角色/场景/道具资产，并自动拆句与初始化分镜队列（f01..fNN）。
  */
 import { buildFramePlan, resolveImageStyle, splitStoryIntoLines } from "../script.mjs";
 import {
@@ -173,7 +173,7 @@ function applyStoryFields(doc, seriesDoc, inputs) {
         frameId,
         index: idx + 1,
         text: (doc.storyLines || [])[idx] || "",
-        prompt: "用户上传静帧",
+        prompt: "用户上传分镜图",
         selectedTakeId: takeId,
         takes: [{ takeId, image: img, runId: null, prompt: "upload", createdAt: now }],
       };
@@ -279,7 +279,7 @@ export async function createStory({ framework, inputs = {}, log }) {
         takeCount: f.takes.length,
       })),
       warnings,
-      message: `已创建「${label}」，共拆出 ${storyDoc.storyLines.length} 句字幕与 ${storyDoc.frames.length} 个待出静帧（${storyDoc.frames.map((f) => f.frameId).join(", ")}）${auditSuffix}。`,
+      message: `已创建「${label}」，共拆出 ${storyDoc.storyLines.length} 句字幕与 ${storyDoc.frames.length} 个待出分镜（${storyDoc.frames.map((f) => f.frameId).join(", ")}）${auditSuffix}。`,
     },
   };
 }

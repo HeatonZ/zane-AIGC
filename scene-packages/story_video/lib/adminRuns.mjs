@@ -14,12 +14,12 @@ const ACTION_META = {
   create_story: { label: "建故事", stage: "文案与设定" },
   update_story: { label: "更新故事", stage: "文案与设定" },
   delete_story: { label: "删除故事", stage: "文案与设定" },
-  generate_assets: { label: "定妆参考图", stage: "定妆资产" },
-  manage_assets: { label: "资产库管理", stage: "定妆资产" },
+  generate_assets: { label: "资产定妆", stage: "资产库" },
+  manage_assets: { label: "资产库管理", stage: "资产库" },
   synthesize_voice: { label: "旁白配音", stage: "配音与配乐" },
   generate_bgm: { label: "配套纯音乐", stage: "配音与配乐" },
-  produce_frame: { label: "静帧出图", stage: "静帧出图" },
-  select_frame_take: { label: "静帧选片", stage: "静帧出图" },
+  produce_frame: { label: "分镜出图", stage: "分镜出图" },
+  select_frame_take: { label: "分镜选片", stage: "分镜出图" },
   generate_cover: { label: "封面出图", stage: "封面制作" },
   select_cover_take: { label: "封面选片", stage: "封面制作" },
   assemble_story: { label: "成片合成", stage: "成片合成" },
@@ -44,13 +44,13 @@ export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
   const receipt = outputs.receipt && typeof outputs.receipt === "object" ? outputs.receipt : {};
 
   const rawAction = str(inputs.action || outputs.action || "create_story_video");
-  const meta = ACTION_META[rawAction] || { label: rawAction || "故事视频任务", stage: "故事视频" };
+  const meta = ACTION_META[rawAction] || { label: rawAction || "故事分镜工坊任务", stage: "故事分镜工坊" };
 
   const series = str(inputs.series || outputs.series);
   const episodeNo = str(inputs.episode_no || outputs.episodeNo || outputs.episode_no);
   const frameId = str(inputs.frame_id || outputs.frameId);
 
-  const head = series ? (episodeNo ? `${series} · 第${episodeNo}篇` : series) : "故事视频";
+  const head = series ? (episodeNo ? `${series} · 第${episodeNo}篇` : series) : "故事分镜工坊";
   const tail = [frameId, meta.label].filter(Boolean).join(" · ");
   const title = tail ? `${head} · ${tail}` : head;
 
@@ -132,7 +132,7 @@ export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
   const storyText = str(inputs.cover_prompt || inputs.story || inputs.frame_prompt);
   if (storyText) {
     sections.push({
-      title: inputs.cover_prompt ? "封面画面描述" : (inputs.frame_prompt ? "静帧画面描述" : "故事文案"),
+      title: inputs.cover_prompt ? "封面画面描述" : (inputs.frame_prompt ? "分镜画面描述" : "故事文案"),
       kind: "text",
       text: storyText.slice(0, 600),
     });
@@ -140,7 +140,7 @@ export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
 
   const receiptItems = [];
   pushField(receiptItems, "执行模式", receipt.mode);
-  if (receipt.imageCount !== undefined) pushField(receiptItems, "静帧数量", receipt.imageCount);
+  if (receipt.imageCount !== undefined) pushField(receiptItems, "分镜数量", receipt.imageCount);
   if (receipt.frameCount !== undefined) pushField(receiptItems, "本次出图数", receipt.frameCount);
   if (receipt.propRefCount !== undefined && receipt.propRefCount > 0) pushField(receiptItems, "绑定道具数", receipt.propRefCount);
   pushField(receiptItems, "景别", receipt.shotType);

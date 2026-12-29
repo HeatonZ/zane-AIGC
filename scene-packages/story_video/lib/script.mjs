@@ -137,8 +137,8 @@ export function buildCoverPrompt(options = {}) {
     if (!excerpt && bibleHint) cues.push(`世界观氛围：${bibleHint}`);
     if (charHint) cues.push(`主角特征：${charHint}`);
     core = cues.length
-      ? `电影海报级静帧故事视频封面主视觉，${cues.join("；")}`
-      : "电影海报级静帧故事视频封面主视觉，强情绪焦点与叙事张力";
+      ? `电影海报级故事分镜封面主视觉，${cues.join("；")}`
+      : "电影海报级故事分镜封面主视觉，强情绪焦点与叙事张力";
   }
 
   const basePrompt = `${core}，强视觉中心主体突出，电影海报级光影与景深层次，顶部与底部保留干净留白构图以便后续叠加标题，画面纯净无任何文字、无水印、无边框`;
@@ -207,7 +207,7 @@ export function parseImagePrompts(rawPrompts, storyLines, style) {
     const start = Math.floor(i * step);
     const end = Math.max(start + 1, Math.floor((i + 1) * step));
     const excerpt = storyLines.slice(start, end).join(" ");
-    const base = `第三人称叙事静帧画面，故事插画场景：${excerpt}`;
+    const base = `电影级分镜关键帧，叙事镜头画面：${excerpt}`;
     prompts.push(`${base}，${styleText}`);
   }
   return prompts;
@@ -271,7 +271,7 @@ export function buildFramePlan(rawPrompts, storyLines, style, rawStoryboardFrame
       const start = total > 0 ? Math.floor((idx * storyLines.length) / total) : 0;
       const end = total > 0 ? Math.max(start + 1, Math.floor(((idx + 1) * storyLines.length) / total)) : 0;
       const excerpt = item.text || storyLines.slice(start, end).join(" ");
-      const rawBody = item.prompt || item.action || (excerpt ? `第三人称叙事静帧画面：${excerpt}` : `第 ${idx + 1} 镜电影感分镜关键帧`);
+      const rawBody = item.prompt || item.action || (excerpt ? `电影级分镜关键帧，叙事镜头画面：${excerpt}` : `第 ${idx + 1} 镜电影级分镜关键帧`);
       const prompt = rawBody.includes(styleText)
         ? rawBody
         : `${styleText.includes("画面无文字") ? rawBody.replace(/[，,\s]*画面无文字[。.\s]*$/, "") : rawBody}，${styleText}`;

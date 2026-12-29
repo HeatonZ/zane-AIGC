@@ -1,6 +1,6 @@
 /**
- * 整篇静帧故事合片动作：assemble_story。
- * 优先复用故事账本里已缓存的旁白配音、已选中的逐镜静帧与已缓存配乐，零重复生成成本合成 MP4。
+ * 整篇故事分镜合片动作：assemble_story。
+ * 优先复用故事账本里已缓存的旁白配音、已选中的逐镜分镜图与已缓存配乐，零重复生成成本合成 MP4。
  */
 import { generateBgm, synthesizeVoice } from "./audio.mjs";
 import { generateCover } from "./cover.mjs";
@@ -46,7 +46,7 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
     ));
   }
 
-  // 2. 静帧列表：优先取每镜已选中的 take；若有缺图则自动补齐缺失静帧
+  // 2. 分镜图列表：优先取每镜已选中的 take；若有缺图则自动补齐缺失分镜图
   const missingFrames = (storyDoc.frames || []).filter((f) => !getSelectedFrameImage(f));
   if (missingFrames.length || !(storyDoc.frames || []).length) {
     await produceFrame({
@@ -64,7 +64,7 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
   const activeFrames = (storyDoc.frames || []).filter((f) => Boolean(getSelectedFrameImage(f)));
   const images = activeFrames.map((f) => getSelectedFrameImage(f)).filter(Boolean);
   if (!images.length) {
-    throw new Error("没有可用的静帧图片，请先通过 create_story 与 produce_frame 生成静帧");
+    throw new Error("没有可用的分镜图，请先通过 create_story 与 produce_frame 生成分镜图");
   }
   const hasPerFrameMotion = activeFrames.some((f) => Boolean(String(f.motion || "").trim()));
   const imageMotions = hasPerFrameMotion
@@ -182,7 +182,7 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
         duration: composed.duration,
         visualVerified: false,
       },
-      message: `已完成「${series} 第${episodeNo}篇」整片合成（${composed.duration}s，${images.length} 张静帧${reusedVoice ? "，已复用缓存旁白" : ""}）。`,
+      message: `已完成「${series} 第${episodeNo}篇」整片合成（${composed.duration}s，${images.length} 张分镜图${reusedVoice ? "，已复用缓存旁白" : ""}）。`,
     },
   };
 }

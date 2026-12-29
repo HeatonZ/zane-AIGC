@@ -1,13 +1,13 @@
 /**
- * 故事视频（story_video v3.9.0）入口与动作路由器。
+ * 故事分镜工坊（story_video v3.11.0）入口与动作路由器。
  *
- * 面向 Agent 的纯工具化静帧故事视频工坊（不做剧情代写、不做叙事内容门禁）：
- * 1. 一键直出模式（默认 action="create_story_video"）：传入文案（或配音）与配图/提示词即可直出 MP4。
+ * 面向 Agent 的纯工具化故事分镜与资产底座（既可一键合片，也可交付外部 Remotion / 剪辑 Agent）：
+ * 1. 一键直出模式（默认 action="create_story_video"）：传入文案（或配音）与分镜图/镜头卡即可直出 MP4。
  * 2. 分阶段工作坊模式：
  *    - 系列与故事：create_series / update_series / delete_series / create_story / update_story / inspect_story / review_story / delete_story
- *    - 视觉定妆与资产库：generate_assets / manage_assets
+ *    - 角色/场景/道具资产库：generate_assets / manage_assets
  *    - 旁白与配乐缓存：synthesize_voice / generate_bgm
- *    - 静帧逐镜抽卡与选片：produce_frame / select_frame_take
+ *    - 分镜逐镜抽卡与选片：produce_frame / select_frame_take
  *    - 故事封面出图与选片：generate_cover / select_cover_take
  *    - 复用缓存合片：assemble_story
  */

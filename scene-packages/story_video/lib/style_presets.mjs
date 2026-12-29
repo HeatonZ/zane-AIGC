@@ -3,7 +3,7 @@
  * 统一约束静帧画风、负向限制、说书人旁白语气、景别节奏与文字道具符号化保底。
  */
 
-export const DEFAULT_IMAGE_STYLE = "电影感插画，光影冷暖与明暗随剧情场景自然变化，色彩通透有生活质感，细腻构图，画面无文字";
+export const DEFAULT_IMAGE_STYLE = "电影级叙事分镜质感，真实光影冷暖与明暗随剧情场景自然变化，丰富前中后景纵深层次与生活质感，构图张力克制细腻，画面无文字";
 export const DEFAULT_VOICE_INSTRUCT =
   "第三人称说书人讲故事，节奏利落有张力，吐字干脆清晰，冲突和反转前微顿蓄力、亮底牌时加重语气，不拖沓不播音腔";
 
@@ -16,6 +16,16 @@ export const STORYBOARD_CINEMATOGRAPHY_GUARD =
 const ANTI_FLAT_NEGATIVE = "扁平正光、证件照式呆板构图、无景深贴图背景";
 
 export const STORY_STYLE_PRESETS = {
+  "电影级叙事分镜": {
+    label: "电影级叙事分镜",
+    imageStyle: DEFAULT_IMAGE_STYLE,
+    styleNegative: "阴森发灰、死黑暗角、青灰滤镜、惨白无血色、低清模糊、畸形手指、水印字幕、文字招牌、廉价贴图",
+    cinematography: "电影级主光与轮廓光分离，前中后景清晰纵深层次，主体与背景明暗反差自然",
+    voiceInstruct: DEFAULT_VOICE_INSTRUCT,
+    bgmCaption: "温暖克制的叙事电影纯音乐，轻钢琴与柔和弦乐铺底，不压人声",
+    cameraRhythm: ["建立环境全景", "人物中近景动作", "情绪特写细节", "转折对比中景", "余韵远景收束"],
+    subtitleColor: "white_outline",
+  },
   "电影感叙事插画": {
     label: "电影感叙事插画",
     imageStyle: "电影感插画，光影冷暖与明暗随剧情场景自然变化，色彩通透有生活质感，细腻构图，丰富景深层次，画面无文字",

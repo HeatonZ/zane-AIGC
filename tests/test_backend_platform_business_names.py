@@ -120,12 +120,24 @@ class ActionLabelOwnershipTests(unittest.TestCase):
 
         reg = get_default_extension_registry()
         expected_drama = {action: LEGACY_ACTION_LABELS[action] for action in DRAMA_ACTIONS}
-        expected_story = {**{action: LEGACY_ACTION_LABELS[action] for action in STORY_ACTIONS},
-                          "create_story_video": "一键直出"}
+        expected_story = {
+            **{action: LEGACY_ACTION_LABELS[action] for action in STORY_ACTIONS},
+            "produce_frame": "分镜出图",
+            "select_frame_take": "分镜选片",
+            "create_story_video": "一键直出",
+        }
         self.assertEqual(dict(reg.for_package("drama_studio").action_labels), expected_drama)
         self.assertEqual(dict(reg.for_package("drama_episode").action_labels), expected_drama)
         self.assertEqual(dict(reg.for_package("story_video").action_labels), expected_story)
-        self.assertEqual(reg.action_labels(), {**LEGACY_ACTION_LABELS, "create_story_video": "一键直出"})
+        self.assertEqual(
+            reg.action_labels(),
+            {
+                **LEGACY_ACTION_LABELS,
+                "produce_frame": "分镜出图",
+                "select_frame_take": "分镜选片",
+                "create_story_video": "一键直出",
+            },
+        )
 
     def test_shared_actions_keep_one_old_value_across_contracts(self) -> None:
         from backend.domains.packages.extensions import get_default_extension_registry
@@ -983,6 +995,11 @@ class ActionLabelServiceCompatibilityTests(unittest.IsolatedAsyncioTestCase):
     async def test_default_and_custom_registry_outputs_are_equivalent(self) -> None:
         from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
 
+        current_labels = {
+            **LEGACY_ACTION_LABELS,
+            "produce_frame": "分镜出图",
+            "select_frame_take": "分镜选片",
+        }
         custom = ExtensionRegistry((
             ExtensionContract(package_ids=("third_party",), action_labels=LEGACY_ACTION_LABELS),
         ))
@@ -993,16 +1010,22 @@ class ActionLabelServiceCompatibilityTests(unittest.IsolatedAsyncioTestCase):
         svc_custom._manifests["third_party"] = _make_manifest("third_party")
         for idx, action in enumerate(LEGACY_ACTION_LABELS):
             with self.subTest(action=action):
-                expected = f"Title third_party · {LEGACY_ACTION_LABELS[action]}"
-                for svc in (svc_default, svc_custom):
-                    res = await svc.start_run(
-                        "third_party",
-                        StartPackageRunRequest(
-                            packageRunId=f"prun_eq_{idx}", inputs={"action": action}, asyncMode=False
-                        ),
-                        principal=principal, enforce_package_acl=False,
-                    )
-                    self.assertEqual(res.packageRun["title"], expected)
+                res_default = await svc_default.start_run(
+                    "third_party",
+                    StartPackageRunRequest(
+                        packageRunId=f"prun_eq_{idx}", inputs={"action": action}, asyncMode=False
+                    ),
+                    principal=principal, enforce_package_acl=False,
+                )
+                self.assertEqual(res_default.packageRun["title"], f"Title third_party · {current_labels[action]}")
+                res_custom = await svc_custom.start_run(
+                    "third_party",
+                    StartPackageRunRequest(
+                        packageRunId=f"prun_eq_{idx}", inputs={"action": action}, asyncMode=False
+                    ),
+                    principal=principal, enforce_package_acl=False,
+                )
+                self.assertEqual(res_custom.packageRun["title"], f"Title third_party · {LEGACY_ACTION_LABELS[action]}")
 
     async def test_service_without_declared_action_labels_does_not_error(self) -> None:
         from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
