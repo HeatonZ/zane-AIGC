@@ -256,19 +256,6 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
             method=ctx.method,
         )
 
-    @registry.operation(
-        op_id="read_asset_version_preview_compat",
-        method="GET",
-        path="/api/v1/assets/{asset_id}/versions/{version}/preview",
-        access="authenticated",
-        allow_head=True,
-        summary="读取素材指定版本预览流",
-        response_model=MediaReadStubResponse,
-        tags=("assets",),
-    )
-    async def read_asset_version_preview_compat(ctx: RequestContext) -> OperationResult:
-        return await read_asset_version_media(ctx)
-
     # Self user-portal assets (must register static subpaths before {asset_id})
     @registry.operation(
         op_id="list_own_assets",

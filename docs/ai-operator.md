@@ -258,7 +258,7 @@ MCP 上传支持 name（160 字）、description（2000 字）、group 和 proje
 update_asset 必须带当前revision；project省略表示保持，空串显式清除、非空覆盖；409后重读，不能盲覆盖。
 
 媒体访问：GET/HEAD /api/v1/assets/{assetId}/versions/{version}/media 支持Range。
-缩放预览（显示用）：GET /api/v1/assets/{assetId}/versions/{version}/preview?w=512、GET /api/v1/runs/{runId}/media/{filename}/preview?w=512，或在 output-media 上加 w。仅图片返回 WebP 派生图，非图片或缩放失败回退原字节；鉴权、HEAD/Range 与原媒体一致，不修改原媒体，也不用于执行/导出。需要原始字节时省略 w。
+缩放预览（显示用）：GET /api/v1/runs/{runId}/media/{filename}/preview?w=512，或在 output-media 上加 w。仅图片返回 WebP 派生图，非图片或缩放失败回退原字节；鉴权、HEAD/Range 与原媒体一致，不修改原媒体，也不用于执行/导出。需要原始字节时省略 w。
 运行媒体用 GET /api/v1/runs/{runId}/output-media?stepId=...&itemIndex=...&outputKey=...&mediaIndex=0；最终输出不传stepId/itemIndex。本地归档（包括局部重做复用的祖先归档）支持HEAD/Range，不触发下载外部媒体或生成。
 也可使用归档结果中已有的 /api/v1/runs/{runId}/media/{filename} URL；不要自行构造本地绝对路径。
 相对 /api 地址应以工作台 ZANE_BASE_URL 为基址拼接；不要以MCP协议URI为基址。

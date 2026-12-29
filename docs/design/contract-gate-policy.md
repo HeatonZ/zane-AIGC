@@ -8,7 +8,7 @@
 
 - 后端操作注册表与导出：`backend/contracts/registry.py`、`backend/contracts/openapi.py`、`backend/contracts/package_mcp*.py`、`backend/domains/packages/extensions/`
 - 契约生成物：`docs/ai-{foundation,operator,operator-changelog,tools,operations}.md` 与 `docs/ai-openapi.json`
-- 代际契约门禁与预检：`backend/hotupdate/contracts.py`、`scripts/check.mjs`
+- 契约预检与生成物同步：`scripts/check.mjs`、`backend/contracts/ai_docs.py`、`backend/contracts/ai_doctor.py`（双代热更已在 #385 收敛为单宿主 + `scene-packages/` 热加载）
 
 ## 2. 变更分级与验证矩阵
 
@@ -36,6 +36,6 @@
 | 优先级 | 分层 | 范围 | 退场路径 |
 | :--- | :--- | :--- | :--- |
 | **P0** | Layer 1：story25 旧 MCP 兼容域 | `backend/domains/compat/`（8 个旧工具名） | 已物理删除（历史退场完成） |
-| **P1** | Layer 2：业务域重复 `*_compat` 路由别名 | `list_admin_packages_compat`、`preview_run_rerun_compat`、`read_asset_version_preview_compat` | 前端先切到正式路由（L1）并上线 → 删除后端 3 个重复路由别名与更新单测/文档（L2 冷切换）；其余 12 个仍作为前端唯一主入口的 `*_compat` 路由按主路由维护，切窗时再正名 |
+| **P1** | Layer 2：业务域重复 `*_compat` 路由别名 | `list_admin_packages_compat`、`preview_run_rerun_compat`、`read_asset_version_preview_compat` | 已完成前端切流（#380）并删除后端 3 个重复路由别名；其余 12 个仍作为前端唯一主入口的 `*_compat` 路由按主路由维护，切窗时再正名 |
 | **P2** | Layer 3：场景包输入兼容策略与退役标签 | `extensions/drama.py`、`extensions/story_video.py` | 补齐兼容命中观测后按包版本逐项移除零命中别名与退役动作标签 |
 | **P3** | Layer 4：`compatibilityOnly: true` 退役能力节点 | `src/lib/contracts/capabilities.ts` 及旧兼容样例 | 先查生产 PostgreSQL 确认活跃草稿与发布快照零引用，再移入归档或清理 |

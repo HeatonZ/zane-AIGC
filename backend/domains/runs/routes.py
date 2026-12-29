@@ -155,19 +155,6 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
         return await service.preview_rerun(ctx.path_params["run_id"], body)
 
     @registry.operation(
-        op_id="preview_run_rerun_compat",
-        method="POST",
-        path="/api/v1/runs/{run_id}/rerun/preview",
-        access="admin",
-        summary="前端局部重跑预览兼容入口",
-        request_model=RerunPlanRequest,
-        response_model=RerunPlanResponse,
-        tags=("runs",),
-    )
-    async def preview_run_rerun_compat(ctx: RequestContext, body: RerunPlanRequest) -> RerunPlanResponse:
-        return await service.preview_rerun(ctx.path_params["run_id"], body)
-
-    @registry.operation(
         op_id="execute_run_rerun",
         method="POST",
         path="/api/v1/runs/{run_id}/rerun",

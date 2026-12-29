@@ -67,7 +67,7 @@
 ## 修订 API
 
 - `GET /api/v1/capabilities`：返回 `{ schemaVersion: 1, capabilities }`，只含声明，不包含执行代码。
-- `POST /api/v1/runs/:runId/rerun/preview`：请求 `{ changes }`，返回执行计划。
+- `POST /api/v1/runs/:runId/rerun/plan`：请求 `{ changes }`，返回执行计划。
 - `POST /api/v1/runs/:runId/rerun`：请求 `{ changes, runId?, runTitle? }`，成功返回 `202` 和新运行 ID/计划。进度、取消、事件与归档继续使用普通运行接口。
 
 `changes` 允许下面四组修改，可以组合不同步骤的修改；逐项编号从 **0** 开始：

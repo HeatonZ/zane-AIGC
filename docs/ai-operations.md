@@ -1042,16 +1042,6 @@ GET /api/v1/assets/{asset_id}/versions/{version}/media
 
 读取素材指定版本二进制内容（支持 Range / ETag / HEAD 与本人鉴权隔离）
 
-## read_asset_version_preview_compat
-
-GET /api/v1/assets/{asset_id}/versions/{version}/preview
-
-- 权限：`authenticated`
-- MCP：`-`
-- 幂等：`none`
-
-读取素材指定版本预览流
-
 ## list_own_assets
 
 GET /api/v1/self/assets
@@ -1262,16 +1252,6 @@ POST /api/v1/runs/{run_id}/rerun/plan
 
 纯函数规划局部重跑（标注复用与计费步骤，不写库不调用能力）
 
-## preview_run_rerun_compat
-
-POST /api/v1/runs/{run_id}/rerun/preview
-
-- 权限：`admin`
-- MCP：`-`
-- 幂等：`none`
-
-前端局部重跑预览兼容入口
-
 ## execute_run_rerun
 
 POST /api/v1/runs/{run_id}/rerun
@@ -1481,16 +1461,6 @@ GET /api/v1/code-packages
 - 幂等：`none`
 
 列出已加载的磁盘代码场景包与配置覆盖
-
-## list_admin_packages_compat
-
-GET /api/v1/packages
-
-- 权限：`admin`
-- MCP：`-`
-- 幂等：`none`
-
-前端管理面读取已加载代码场景包列表（兼容 /api/v1/packages 读入口）
 
 ## update_code_package_config
 
