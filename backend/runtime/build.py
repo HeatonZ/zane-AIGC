@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+import os
 from pathlib import Path
 from typing import Any
-
 from backend.app import StaticProxyFn, create_app
 from backend.core.config import BackendSettings
 from backend.core.db import Database
@@ -39,6 +39,17 @@ class RuntimeBuildContext:
     snapshot_root: Path | None = None
 
 GenerationBuildContext = RuntimeBuildContext
+
+
+def _resolve_max_active_runs_per_user() -> int | None:
+    raw = os.environ.get("ZANE_MAX_ACTIVE_RUNS_PER_USER")
+    if raw is None or not raw.strip():
+        return None
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        return None
+    return value if value > 0 else None
 
 
 def _snapshot_packages_root(snapshot_root: Path | str) -> Path:
@@ -166,6 +177,7 @@ def build_services(context: RuntimeBuildContext) -> dict[str, Any]:
     run_svc = RunService(
         context.run_store,
         executor=executor,
+        max_active_runs_per_user=_resolve_max_active_runs_per_user(),
         settings_repo=settings_repo,
         cancel_registry=context.cancel_registry,
         data_dir=context.data_dir,
