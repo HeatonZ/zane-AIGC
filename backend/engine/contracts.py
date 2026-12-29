@@ -28,6 +28,7 @@ CORE_CAPABILITY_IDS: tuple[str, ...] = (
     "core.tela",
     "core.music",
     "core.audiocpp_tts",
+    "core.audiocpp_asr",
     "core.blender",
     "core.code",
     "core.scene",

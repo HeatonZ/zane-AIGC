@@ -11,10 +11,11 @@ const CORE_CAPABILITY_IDS = [
   "core.tela",
   "core.music",
   "core.audiocpp_tts",
+  "core.audiocpp_asr",
   "core.code",
   "core.scene",
 ] as const;
-const SCHEMA_IDS = ["core.llm", "core.tela", "core.music", "core.audiocpp_tts", "core.code", "core.scene"] as const;
+const SCHEMA_IDS = ["core.llm", "core.tela", "core.music", "core.audiocpp_tts", "core.audiocpp_asr", "core.code", "core.scene"] as const;
 
 function backendCatalog(): CapabilityDefinition[] {
   return builtinCapabilities

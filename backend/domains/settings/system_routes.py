@@ -41,7 +41,7 @@ from .system_service import (
     TaskConcurrencyUpdateRequest,
     TelaUpdateRequest,
 )
-from .models import AudioCppTtsUpdateRequest, BlenderUpdateRequest, MusicUpdateRequest, VideoPostprocUpdateRequest
+from .models import AudioCppAsrUpdateRequest, AudioCppTtsUpdateRequest, BlenderUpdateRequest, MusicUpdateRequest, VideoPostprocUpdateRequest
 
 
 def register_system_settings_routes(registry: OperationRegistry, service: SystemSettingsService) -> None:
@@ -105,11 +105,38 @@ def register_system_settings_routes(registry: OperationRegistry, service: System
     @registry.operation(
         op_id="check_audiocpp_tts_settings", method="POST", path="/api/v1/settings/audiocpp-tts/check",
         access="admin", mcp_tool="check_audiocpp_tts_settings",
-        summary="只读检查 audio.cpp CLI 版本与 IndexTTS2 / Ming3 模型文件（不加载模型）",
+        summary="只读检查 audio.cpp CLI 版本与 Ming3 模型文件（不加载模型）",
         response_model=_AnyDictResponse, tags=("settings",),
     )
     async def check_audiocpp_tts_settings(_ctx: RequestContext) -> dict[str, Any]:
         return await service.check_audiocpp_tts()
+
+    @registry.operation(
+        op_id="get_audiocpp_asr_settings", method="GET", path="/api/v1/settings/audiocpp-asr",
+        access="admin", mcp_tool="get_audiocpp_asr_settings",
+        summary="读取本机 audio.cpp ASR 设置并探测 CLI 版本（不加载模型）",
+        response_model=_AnyDictResponse, tags=("settings",),
+    )
+    async def get_audiocpp_asr_settings(_ctx: RequestContext) -> dict[str, Any]:
+        return await service.get_audiocpp_asr()
+
+    @registry.operation(
+        op_id="patch_audiocpp_asr_settings", method="PATCH", path="/api/v1/settings/audiocpp-asr",
+        access="admin", mcp_tool="update_audiocpp_asr_settings", idempotency="revision_cas",
+        summary="按 revision 乐观锁保存本机 audio.cpp ASR 配置",
+        request_model=AudioCppAsrUpdateRequest, response_model=_AnyDictResponse, tags=("settings",),
+    )
+    async def patch_audiocpp_asr_settings(_ctx: RequestContext, body: AudioCppAsrUpdateRequest) -> dict[str, Any]:
+        return await service.update_audiocpp_asr(body)
+
+    @registry.operation(
+        op_id="check_audiocpp_asr_settings", method="POST", path="/api/v1/settings/audiocpp-asr/check",
+        access="admin", mcp_tool="check_audiocpp_asr_settings",
+        summary="只读检查 audio.cpp CLI 版本与 ASR 模型文件（不加载模型）",
+        response_model=_AnyDictResponse, tags=("settings",),
+    )
+    async def check_audiocpp_asr_settings(_ctx: RequestContext) -> dict[str, Any]:
+        return await service.check_audiocpp_asr()
 
     @registry.operation(
         op_id="get_music_settings",

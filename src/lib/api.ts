@@ -2,6 +2,7 @@ import { applyRunWire } from "./contracts/runStreamDelta";
 import { sceneDiffPageSchema, sceneDiffValuePageSchema, type SceneDiffPage, type SceneDiffValuePage } from "./contracts/sceneDiff";
 import { telaInventorySchema, telaReadinessSchema, telaSettingsSchema, type TelaDirectory, type TelaSettings } from "./contracts/tela";
 import { musicReadinessSchema, musicSettingsSchema, type MusicSettings } from "./contracts/music";
+import { audioCppAsrReadinessSchema, audioCppAsrSettingsSchema, type AudioCppAsrSettings } from "./contracts/audiocppAsr";
 import { videoPostprocReadinessSchema, videoPostprocSettingsSchema, type VideoPostprocSettings } from "./contracts/videoPostproc";
 import { ApiError, requestJson } from "./httpClient";
 import type {
@@ -155,6 +156,21 @@ export async function saveMusicSettings(input: MusicSettingsUpdate) {
 
 export async function checkMusic() {
   return musicReadinessSchema.parse(await request<unknown>(`${musicSettingsRoute}/check`, { method: "POST", body: "{}" }, 15_000));
+}
+
+const audioCppAsrSettingsRoute = "/api/v1/settings/audiocpp-asr";
+export type AudioCppAsrSettingsUpdate = Omit<AudioCppAsrSettings, "id" | "format" | "configured" | "nextAction">;
+
+export async function loadAudioCppAsrSettings() {
+  return audioCppAsrSettingsSchema.parse(await request<unknown>(audioCppAsrSettingsRoute));
+}
+
+export async function saveAudioCppAsrSettings(input: AudioCppAsrSettingsUpdate) {
+  return audioCppAsrSettingsSchema.parse(await request<unknown>(audioCppAsrSettingsRoute, { method: "PATCH", body: JSON.stringify(input) }));
+}
+
+export async function checkAudioCppAsr() {
+  return audioCppAsrReadinessSchema.parse(await request<unknown>(`${audioCppAsrSettingsRoute}/check`, { method: "POST", body: "{}" }, 15_000));
 }
 
 const videoPostprocSettingsRoute = "/api/v1/settings/video-postproc";
