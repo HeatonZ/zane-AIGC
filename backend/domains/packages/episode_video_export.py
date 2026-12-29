@@ -10,9 +10,11 @@ import os
 from pathlib import Path, PureWindowsPath
 import re
 import shutil
+import struct
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlencode
 from uuid import uuid4
+import wave
 
 from backend.core.errors import ApiError
 from backend.engine.providers.video_postproc import run_process
@@ -49,6 +51,268 @@ _COMPOSE_FX_LIMIT = 150
 _COMPOSE_DUB_LIMIT = 100
 _EDITING_PLAN_SCHEMA = "zane.editing_plan/v1"
 _EDITING_PLAN_FILENAME = "editing_plan_v1.json"
+_EDITING_MEDIA_DIR = "editing_media"
+_AUDIO_TAIL_TOLERANCE_SECONDS = 0.002
+_AUDIO_TAIL_MAX_REPAIR_SECONDS = 0.5
+_AUDIO_TAIL_SILENCE_DBFS = -45.0
+
+
+def _finite_duration(value: Any) -> float | None:
+    try:
+        duration = float(value)
+    except (TypeError, ValueError):
+        return None
+    return duration if math.isfinite(duration) and duration > 0 else None
+
+
+def _probe_stream_duration(probe: dict[str, Any], codec_type: str) -> float | None:
+    streams = probe.get("streams") if isinstance(probe, dict) else None
+    stream = next((item for item in streams or [] if isinstance(item, dict) and item.get("codec_type") == codec_type), None)
+    if stream is None:
+        return None
+    duration = _finite_duration(stream.get("duration"))
+    if duration is not None:
+        return duration
+    return _finite_duration((probe.get("format") or {}).get("duration")) if isinstance(probe, dict) else None
+
+
+def _planned_video_span(plan: dict[str, Any]) -> float:
+    span = 0.0
+    for clip in plan.get("clips", []) if isinstance(plan.get("clips"), list) else []:
+        if not isinstance(clip, dict):
+            continue
+        try:
+            start = float(clip["start"])
+            source_in = float(clip.get("sourceIn", 0))
+            source_out = float(clip["sourceOut"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if all(math.isfinite(value) for value in (start, source_in, source_out)):
+            span = max(span, start + source_out - source_in)
+    return span
+
+
+def _wav_mono_samples(path: Path) -> list[float]:
+    with wave.open(str(path), "rb") as stream:
+        if stream.getsampwidth() != 2 or stream.getcomptype() != "NONE":
+            raise ValueError("audio tail must be 16-bit PCM")
+        channels = stream.getnchannels()
+        frames = stream.getnframes()
+        raw = stream.readframes(frames)
+    if frames <= 0 or channels <= 0:
+        return []
+    samples = struct.unpack("<" + "h" * (frames * channels), raw[:frames * channels * 2])
+    if channels == 1:
+        return [float(value) for value in samples]
+    return [sum(samples[index:index + channels]) / channels for index in range(0, len(samples), channels)]
+
+
+def _rms_dbfs(samples: list[float]) -> float:
+    if not samples:
+        return float("-inf")
+    rms = math.sqrt(sum(value * value for value in samples) / len(samples))
+    return 20 * math.log10(rms / 32768.0) if rms > 0 else float("-inf")
+
+
+def _best_audio_correlation(reference: list[float], candidate: list[float], max_lag: int = 4096) -> float:
+    if not reference or not candidate:
+        return 0.0
+    best = 0.0
+    for lag in range(-max_lag, max_lag + 1):
+        reference_start = max(0, lag)
+        candidate_start = max(0, -lag)
+        overlap = min(len(reference) - reference_start, len(candidate) - candidate_start)
+        if overlap < max(1, min(len(reference), len(candidate)) // 2):
+            continue
+        left = reference[reference_start:reference_start + overlap]
+        right = candidate[candidate_start:candidate_start + overlap]
+        left_mean = sum(left) / overlap
+        right_mean = sum(right) / overlap
+        numerator = sum((a - left_mean) * (b - right_mean) for a, b in zip(left, right))
+        denominator = math.sqrt(sum((a - left_mean) ** 2 for a in left) * sum((b - right_mean) ** 2 for b in right))
+        if denominator:
+            best = max(best, numerator / denominator)
+    return best
+
+
+async def _finalize_concat_audio_tail(
+    runtime,
+    output: Path,
+    plan: dict[str, Any],
+    work_dir: Path,
+    probe: dict[str, Any],
+) -> dict[str, Any]:
+    """Fill a short native Concat audio tail from the last clip's real source samples."""
+    planned = _planned_video_span(plan)
+    audio_span = _probe_stream_duration(probe, "audio")
+    if planned <= 0 or audio_span is None:
+        return {"probe": probe}
+    missing = planned - audio_span
+    if missing <= _AUDIO_TAIL_TOLERANCE_SECONDS:
+        return {"probe": probe}
+    pad_ms = max(1, round(missing * 1000))
+
+    def blocked(reason: str) -> dict[str, Any]:
+        return {
+            "probe": probe,
+            "audioTailTruncatedMs": pad_ms,
+            "releaseBlocked": True,
+            "releaseBlockingReason": "concat_failed:audio_tail_truncated",
+            "blockingWarning": (
+                f"音轨尾部比计划视频短 {pad_ms}ms；无法从最后片段源音频恢复真实尾样（{reason}），"
+                "已阻断发布"
+            ),
+        }
+
+    if missing > _AUDIO_TAIL_MAX_REPAIR_SECONDS:
+        return blocked("gap_too_large")
+    clips = [clip for clip in plan.get("clips", []) if isinstance(clip, dict)] if isinstance(plan.get("clips"), list) else []
+    media_by_id = {
+        media.get("id"): media
+        for media in plan.get("media", [])
+        if isinstance(media, dict) and isinstance(media.get("id"), str)
+    } if isinstance(plan.get("media"), list) else {}
+    if not clips:
+        return blocked("missing_timeline")
+    try:
+        last_clip_index, last_clip = max(
+            enumerate(clips), key=lambda item: float(item[1].get("start", 0)),
+        )
+        media = media_by_id.get(last_clip.get("media"))
+        if media is None:
+            return blocked("missing_last_media")
+        source = Path(str(media.get("path") or ""))
+        source_in = float(last_clip.get("sourceIn", 0))
+        source_out = float(last_clip["sourceOut"])
+    except (KeyError, TypeError, ValueError):
+        return blocked("invalid_timeline")
+    if not source.is_file():
+        return blocked("missing_source")
+    if source_out - missing < source_in - _AUDIO_TAIL_TOLERANCE_SECONDS:
+        return blocked("tail_outside_clip")
+
+    try:
+        source_probe = await runtime._probe_media_info(source)
+        source_audio_span = _probe_stream_duration(source_probe, "audio")
+        if source_audio_span is None or source_audio_span + _AUDIO_TAIL_TOLERANCE_SECONDS < source_out:
+            return blocked("source_audio_too_short")
+        if source_audio_span - (source_out - missing) + _AUDIO_TAIL_TOLERANCE_SECONDS < missing:
+            return blocked("source_tail_too_short")
+        output_streams = probe.get("streams") if isinstance(probe.get("streams"), list) else []
+        output_audio = next(
+            (stream for stream in output_streams if isinstance(stream, dict) and stream.get("codec_type") == "audio"),
+            None,
+        )
+        source_streams = source_probe.get("streams") if isinstance(source_probe.get("streams"), list) else []
+        source_audio = next(
+            (stream for stream in source_streams if isinstance(stream, dict) and stream.get("codec_type") == "audio"),
+            None,
+        )
+        if output_audio is None or source_audio is None:
+            return blocked("missing_source_audio")
+        sample_rate = int(output_audio.get("sample_rate") or source_audio.get("sample_rate") or 48000)
+        channels = int(output_audio.get("channels") or source_audio.get("channels") or 2)
+        ffmpeg = await runtime._ffmpeg_path()
+        if not ffmpeg:
+            return blocked("ffmpeg_unavailable")
+    except Exception:
+        return blocked("source_probe_failed")
+
+    token = uuid4().hex
+    tail_wav = work_dir / f".audio-tail-{token}.wav"
+    repaired = work_dir / f".audio-tail-{token}.mp4"
+    verify_wav = work_dir / f".audio-tail-{token}-verify.wav"
+    tail_start = source_out - missing
+    try:
+        code, _stdout, _stderr = await run_process(
+            [
+                ffmpeg, "-nostdin", "-v", "error", "-y",
+                "-i", str(source), "-vn", "-ar", str(sample_rate), "-ac", str(channels),
+                "-af", f"atrim=start={tail_start:.9f}:end={source_out:.9f},asetpts=PTS-STARTPTS",
+                "-c:a", "pcm_s16le", str(tail_wav),
+            ],
+            cwd=work_dir,
+            timeout_seconds=60,
+        )
+        if code != 0 or not tail_wav.is_file() or tail_wav.stat().st_size <= 44:
+            return blocked("source_tail_extract_failed")
+        source_samples = _wav_mono_samples(tail_wav)
+        source_rms = _rms_dbfs(source_samples)
+        if len(source_samples) < max(1, int(missing * sample_rate * 0.9)):
+            return blocked("source_tail_too_short")
+        if source_rms <= _AUDIO_TAIL_SILENCE_DBFS:
+            return blocked("source_tail_silent")
+
+        filter_graph = (
+            f"[0:a:0]aresample={sample_rate}:async=1:first_pts=0,asetpts=PTS-STARTPTS[a0];"
+            f"[1:a:0]aresample={sample_rate}:async=1:first_pts=0,"
+            f"atrim=start=0:end={missing:.9f},asetpts=PTS-STARTPTS[a1];"
+            "[a0][a1]concat=n=2:v=0:a=1[a]"
+        )
+        code, _stdout, _stderr = await run_process(
+            [
+                ffmpeg, "-nostdin", "-v", "error", "-y",
+                "-i", str(output), "-i", str(tail_wav),
+                "-filter_complex", filter_graph,
+                "-map", "0:v:0", "-map", "[a]",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                "-ar", str(sample_rate), "-ac", str(channels), "-movflags", "+faststart",
+                str(repaired),
+            ],
+            cwd=work_dir,
+            timeout_seconds=120,
+        )
+        if code != 0 or not repaired.is_file() or repaired.stat().st_size <= 0:
+            return blocked("audio_tail_mux_failed")
+        repaired_probe = await runtime._probe_media_info(repaired)
+        repaired_audio_span = _probe_stream_duration(repaired_probe, "audio")
+        if repaired_audio_span is None or repaired_audio_span + _AUDIO_TAIL_TOLERANCE_SECONDS < planned:
+            return blocked("audio_tail_still_short")
+
+        verify_start = planned - missing
+        code, _stdout, _stderr = await run_process(
+            [
+                ffmpeg, "-nostdin", "-v", "error", "-y",
+                "-i", str(repaired), "-vn", "-ar", str(sample_rate), "-ac", str(channels),
+                "-af", f"atrim=start={verify_start:.9f}:end={planned:.9f},asetpts=PTS-STARTPTS",
+                "-c:a", "pcm_s16le", str(verify_wav),
+            ],
+            cwd=work_dir,
+            timeout_seconds=60,
+        )
+        if code != 0 or not verify_wav.is_file() or verify_wav.stat().st_size <= 44:
+            return blocked("audio_tail_verify_failed")
+        output_samples = _wav_mono_samples(verify_wav)
+        output_rms = _rms_dbfs(output_samples)
+        correlation = _best_audio_correlation(source_samples, output_samples)
+        if output_rms <= _AUDIO_TAIL_SILENCE_DBFS:
+            return blocked("output_tail_silent")
+        if correlation < 0.5:
+            return blocked("output_tail_mismatch")
+        os.replace(repaired, output)
+        return {
+            "probe": repaired_probe,
+            "audioTailPadMs": pad_ms,
+            "audioTailPadSource": {
+                "method": "last-clip-source-audio",
+                "clipIndex": last_clip_index,
+                "mediaId": media.get("id"),
+                "mediaSha256": media.get("sha256"),
+                "sourceStartSec": round(tail_start, 6),
+                "sourceEndSec": round(source_out, 6),
+                "sourceRmsDbfs": round(source_rms, 2),
+                "outputRmsDbfs": round(output_rms, 2),
+                "correlation": round(correlation, 4),
+                "sampleRate": sample_rate,
+                "channels": channels,
+            },
+            "releaseBlocked": False,
+        }
+    except Exception:
+        return blocked("audio_tail_finalize_failed")
+    finally:
+        for path in (tail_wav, repaired, verify_wav):
+            path.unlink(missing_ok=True)
 _EDITING_MEDIA_DIR = "editing_media"
 
 def _editing_plan_roots_warning(runtime, export_dir: Path, allowed_root: Path | None = None) -> str | None:
@@ -636,9 +900,15 @@ async def _concat_export(
         except OSError as error:
             raise concat_backend.ConcatBackendError("concat_failed:editing_plan_io") from error
 
+    async def finalize_output(
+        output: Path, editing_plan: dict[str, Any], work_dir: Path, probe: dict[str, Any],
+    ) -> dict[str, Any]:
+        return await _finalize_concat_audio_tail(runtime, output, editing_plan, work_dir, probe)
+
     return await concat_backend.export_episode(
         target, url, build_plan, runtime._probe_media_info, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS,
         is_cancel_requested=execution.is_cancel_requested, qc_output=runtime._run_video_qc,
+        finalize_output=finalize_output,
         prepare_publication=prepare_publication, commit=commit,
     )
 

@@ -7,10 +7,13 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 import os
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
+import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -137,13 +140,35 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                 "audioLimiter": False, "segments": [{"runId": "source-run", "files": list(self.urls)}], **changes}
 
     def probe(self, path: Path) -> dict:
-        return self.probe_overrides.get(path.name) or (self.output_probe if path.parent.name == "concat" else None) or {
+        if path.parent.name == "concat":
+            if self.output_probe is not None:
+                return self.output_probe
+            document = path.parent / "document.json"
+            if document.is_file():
+                timeline = json.loads(document.read_bytes())
+                duration = sum(
+                    float(clip.get("duration", 0)) for clip in timeline.get("clips", [])
+                    if isinstance(clip, dict) and clip.get("kind", "video") == "video"
+                )
+                if duration > 0:
+                    return {
+                        "format": {"duration": str(duration)},
+                        "streams": [{"index": 0, "codec_type": "video", "width": 720, "height": 1280,
+                                     "avg_frame_rate": "24/1", "r_frame_rate": "24/1"},
+                                    {"index": 1, "codec_type": "audio", "codec_name": "aac"}],
+                    }
+            return {
+                "format": {"duration": "8.0"},
+                "streams": [{"index": 0, "codec_type": "video", "width": 720, "height": 1280,
+                             "avg_frame_rate": "24/1", "r_frame_rate": "24/1"},
+                            {"index": 1, "codec_type": "audio", "codec_name": "aac"}],
+            }
+        return self.probe_overrides.get(path.name) or {
             "format": {"duration": "4.0"},
             "streams": [{"index": 0, "codec_type": "video", "width": 720, "height": 1280,
                          "avg_frame_rate": "24/1", "r_frame_rate": "24/1"},
                         {"index": 1, "codec_type": "audio", "codec_name": "aac"}],
         }
-
     async def fake_process(self, command, **_kwargs):
         if "ffprob" in Path(command[0]).name:
             path = Path(command[-1])
@@ -466,19 +491,25 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                 {"index": 1, "codec_type": "audio", "codec_name": "aac", "duration": "3.969000"},
             ],
         }
-        result = await self.compose(self.plan(exportBackendFallback=False))
-        self.assertEqual(result.get("exportBackend"), "concat")
-        self.assertEqual(result.get("audioTailTruncatedMs"), 31)
-        self.assertIs(result["qc"]["passed"], False)
-        self.assertEqual(result["qc"]["warningCount"], 1)
-        self.assertIn("31ms", result["qc"]["warnings"][0])
+        with self.assertRaises(ApiError) as caught:
+            await self.compose(self.plan(
+                exportBackendFallback=False,
+                segments=[{"runId": "source-run", "files": [self.urls[0]]}],
+            ))
+        self.assertEqual(caught.exception.status_code, 502)
+        self.assertIn("concat_failed:audio_tail_truncated", caught.exception.message)
         receipt = json.loads((self.target.parent / "edit_result.json").read_bytes())
         self.assertEqual(receipt["audioTailTruncatedMs"], 31)
-        self.assertEqual(receipt["qc"], result["qc"])
+        self.assertIs(receipt["releaseBlocked"], True)
+        self.assertIs(receipt["qc"]["passed"], False)
+        self.assertIs(receipt["qc"]["releaseBlocked"], True)
+        self.assertEqual(receipt["qc"]["warningCount"], 1)
+        self.assertIn("31ms", receipt["qc"]["warnings"][0])
         self.assertEqual(receipt["exportBackend"], "concat")
-        self.assertEqual(receipt["effectiveJCutSec"], [0, 0])
-        self.assertEqual(receipt["effectiveLCutSec"], [0, 0])
+        self.assertEqual(receipt["effectiveJCutSec"], [0])
+        self.assertEqual(receipt["effectiveLCutSec"], [0])
         self.assertIs(receipt["audioLimiter"], False)
+        await self.assert_clean()
         await self.assert_clean()
 
     async def test_ffmpeg_nle_qc_result_and_receipt_remain_unchanged(self) -> None:
@@ -2255,6 +2286,175 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["exportBackend"], "ffmpeg")
                 self.assertEqual(result["fallbackReason"], "unsupported_feature:editing_plan_invalid")
                 await self.assert_clean()
+
+
+class ConcatAudioTailTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.ffmpeg = shutil.which("ffmpeg")
+        self.ffprobe = shutil.which("ffprobe")
+        if not self.ffmpeg or not self.ffprobe:
+            self.skipTest("ffmpeg and ffprobe are required for audio-tail fixtures")
+        self.owner = Principal("tail-owner", "Owner", "user", True, package_ids=("drama_studio",))
+        self.execution = PackageExecution("drama_studio", "tail-run", self.owner, self.owner.user_id)
+        self.sources = self.root / "runs" / "source-run" / "outputs" / "media"
+        self.sources.mkdir(parents=True)
+        self.source = self.sources / "tail-source.mp4"
+        repo = MemoryPackageRepo()
+        parent = SimpleNamespace(package_id="drama_studio", owner_user_id=self.owner.user_id)
+        lookup = mock.patch.object(repo, "get_package_run", mock.AsyncMock(return_value=parent))
+        lookup.start()
+        self.addCleanup(lookup.stop)
+        child = SimpleNamespace(
+            runId="source-run", status="completed", ownerUserId=self.owner.user_id, packageRunId="source-parent",
+            outputs=[{"key": "result", "value": {"result": {"__zaneRuntime": "media", "mediaKind": "video", "items": [
+                {"kind": "video", "locator": {"type": "url", "value": f"/api/v1/runs/source-run/media/{self.source.name}"}}
+            ]}}}], workflow={"steps": [{"id": "result", "outputs": []}]}, steps=[],
+        )
+        self.runtime = PackageRuntime(
+            None, SimpleNamespace(get_run=mock.AsyncMock(return_value=child)), None, repo, data_dir=self.root,
+        )
+        self.target = self.runtime._export_path(self.execution.package_run_id, "episode.mp4")
+
+    def make_source(self, *, silent_tail: bool = False) -> None:
+        command = [
+            self.ffmpeg, "-v", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=blue:s=64x64:r=24:d=8",
+        ]
+        if silent_tail:
+            command += ["-f", "lavfi", "-i", "sine=frequency=443:sample_rate=48000:duration=7.969"]
+            command += ["-af", "apad=whole_dur=8"]
+        else:
+            command += ["-f", "lavfi", "-i", "sine=frequency=443:sample_rate=48000:duration=8"]
+        command += [
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2", str(self.source),
+        ]
+        subprocess.run(command, check=True, capture_output=True)
+
+    def make_truncated_output(self, path: Path, *, audio_seconds: float = 7.969) -> None:
+        video_only = self.root / "video-only.mp4"
+        audio_only = self.root / "audio-only.m4a"
+        subprocess.run([
+            self.ffmpeg, "-v", "error", "-y", "-i", str(self.source), "-an", "-c:v", "copy", str(video_only),
+        ], check=True, capture_output=True)
+        subprocess.run([
+            self.ffmpeg, "-v", "error", "-y", "-i", str(self.source), "-vn", "-t", str(audio_seconds),
+            "-c:a", "aac", "-ar", "48000", "-ac", "2", str(audio_only),
+        ], check=True, capture_output=True)
+        subprocess.run([
+            self.ffmpeg, "-v", "error", "-y", "-i", str(video_only), "-i", str(audio_only),
+            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-movflags", "+faststart", str(path),
+        ], check=True, capture_output=True)
+
+    def command(self, output_template: Path) -> str:
+        return json.dumps([
+            sys.executable, str(Path(__file__).parent / "fixtures" / "fake_concat_mcp.py"),
+            "--trace", str(self.root / "peer.jsonl"), "--mode", "done", "--delay", "0",
+            "--media-duration", "8.0", "--output-template", str(output_template),
+        ])
+
+    def probe_streams(self, path: Path) -> dict:
+        raw = subprocess.check_output([
+            self.ffprobe, "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path),
+        ])
+        return json.loads(raw.decode("utf-8"))
+
+    def audio_duration(self, path: Path) -> float:
+        probe = self.probe_streams(path)
+        audio = next(stream for stream in probe["streams"] if stream.get("codec_type") == "audio")
+        return float(audio.get("duration") or probe["format"]["duration"])
+
+    def decode_audio(self, path: Path, start: float, seconds: float) -> bytes:
+        return subprocess.check_output([
+            self.ffmpeg, "-v", "error", "-ss", f"{start:.6f}", "-t", f"{seconds:.6f}",
+            "-i", str(path), "-vn", "-f", "s16le", "-ar", "48000", "-ac", "1", "-",
+        ])
+
+    @staticmethod
+    def rms_dbfs(pcm: bytes) -> float:
+        count = len(pcm) // 2
+        if count == 0:
+            return float("-inf")
+        samples = struct.unpack("<" + "h" * count, pcm[:count * 2])
+        rms = math.sqrt(sum(float(sample) * float(sample) for sample in samples) / count)
+        return 20 * math.log10(rms / 32768.0) if rms > 0 else float("-inf")
+
+    @staticmethod
+    def best_correlation(left: bytes, right: bytes, max_lag: int = 4096) -> float:
+        left_samples = struct.unpack("<" + "h" * (len(left) // 2), left[:len(left) // 2 * 2])
+        right_samples = struct.unpack("<" + "h" * (len(right) // 2), right[:len(right) // 2 * 2])
+        if not left_samples or not right_samples:
+            return 0.0
+        best = 0.0
+        for lag in range(-max_lag, max_lag + 1):
+            left_start = max(0, lag)
+            right_start = max(0, -lag)
+            overlap = min(len(left_samples) - left_start, len(right_samples) - right_start)
+            if overlap < max(1, min(len(left_samples), len(right_samples)) // 2):
+                continue
+            x = left_samples[left_start:left_start + overlap]
+            y = right_samples[right_start:right_start + overlap]
+            mean_x = sum(x) / overlap
+            mean_y = sum(y) / overlap
+            numerator = sum((a - mean_x) * (b - mean_y) for a, b in zip(x, y))
+            denominator = math.sqrt(sum((a - mean_x) ** 2 for a in x) * sum((b - mean_y) ** 2 for b in y))
+            if denominator:
+                best = max(best, numerator / denominator)
+        return best
+
+    async def compose_direct(self, plan: dict, output_template: Path) -> dict:
+        with mock.patch.dict(os.environ, {"CONCAT_MCP_COMMAND": self.command(output_template)}):
+            return await self.runtime._concat_export(plan, self.execution, plan["segments"])
+
+    async def test_real_source_tail_fills_truncated_concat_master_and_receipt(self) -> None:
+        self.make_source()
+        output_template = self.root / "truncated.mp4"
+        self.make_truncated_output(output_template)
+        before_audio = self.audio_duration(output_template)
+        self.assertLess(before_audio, 8.0 - 0.02)
+        result = await self.compose_direct(
+            {"kind": "episode-video", "title": "tail", "exportBackend": "concat", "audioLimiter": False,
+             "segments": [{"runId": "source-run", "files": [f"/api/v1/runs/source-run/media/{self.source.name}"]}]},
+            output_template,
+        )
+        self.assertEqual(result["exportBackend"], "concat")
+        after_audio = self.audio_duration(self.target)
+        self.assertGreaterEqual(after_audio, 8.0 - 0.002)
+        receipt = json.loads((self.target.parent / "edit_result.json").read_bytes())
+        pad_ms = receipt["audioTailPadMs"]
+        self.assertGreaterEqual(pad_ms, 20)
+        self.assertLessEqual(pad_ms, 40)
+        self.assertEqual(result["audioTailPadMs"], pad_ms)
+        source = receipt["audioTailPadSource"]
+        self.assertEqual(source["method"], "last-clip-source-audio")
+        self.assertGreater(source["sourceRmsDbfs"], -40)
+        source_tail = self.decode_audio(self.source, source["sourceStartSec"], source["sourceEndSec"] - source["sourceStartSec"])
+        output_tail = self.decode_audio(self.target, source["sourceStartSec"], source["sourceEndSec"] - source["sourceStartSec"])
+        self.assertGreater(self.rms_dbfs(output_tail), -40)
+        self.assertGreater(self.best_correlation(source_tail, output_tail), 0.65)
+        self.assertIn("qc", receipt)
+        self.assertFalse(receipt["qc"]["releaseBlocked"])
+
+    async def test_silent_or_missing_tail_fails_closed_with_blocking_receipt(self) -> None:
+        self.make_source(silent_tail=True)
+        output_template = self.root / "truncated-silent.mp4"
+        self.make_truncated_output(output_template)
+        from backend.domains.packages.concat_backend import ConcatBackendError
+        with self.assertRaises(ConcatBackendError) as caught:
+            await self.compose_direct(
+                {"kind": "episode-video", "title": "tail", "exportBackend": "concat", "audioLimiter": False,
+                 "segments": [{"runId": "source-run", "files": [f"/api/v1/runs/source-run/media/{self.source.name}"]}]},
+                output_template,
+            )
+        self.assertEqual(caught.exception.reason, "concat_failed:audio_tail_truncated")
+        receipt = json.loads((self.target.parent / "edit_result.json").read_bytes())
+        self.assertGreaterEqual(receipt["audioTailTruncatedMs"], 20)
+        self.assertLessEqual(receipt["audioTailTruncatedMs"], 40)
+        self.assertTrue(receipt["releaseBlocked"])
+        self.assertFalse(receipt["qc"]["passed"])
+        self.assertTrue(receipt["qc"]["releaseBlocked"])
 
 
 if __name__ == "__main__":
