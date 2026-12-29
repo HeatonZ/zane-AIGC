@@ -32,7 +32,7 @@ class AdminPackageRunsTest(unittest.TestCase):
         self.assertIsNotNone(story)
         assert story is not None
         self.assertTrue(story.adminRuns.get("enabled"))
-        self.assertEqual(story.adminRuns.get("label"), "故事视频")
+        self.assertEqual(story.adminRuns.get("label"), "故事分镜工坊")
         self.assertEqual(story.adminRuns.get("uiEntry"), "admin-ui/index.html")
 
     def test_admin_runs_projects_via_package_hook_and_links_child_runs(self) -> None:

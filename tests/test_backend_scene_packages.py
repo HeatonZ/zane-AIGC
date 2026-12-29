@@ -813,8 +813,8 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         img_run = await self.store.get_run(UUID(data["imageRunIds"][0]))
         img_inputs = (img_run.submission or {}).get("inputValues") or {}
         self.assertEqual(img_inputs.get("mp"), "1")
-        self.assertIn("第三人称叙事静帧画面", img_inputs.get("prompt") or "")
-        self.assertIn("电影感插画", img_inputs.get("prompt") or "")
+        self.assertIn("电影级分镜关键帧", img_inputs.get("prompt") or "")
+        self.assertIn("电影级叙事分镜质感", img_inputs.get("prompt") or "")
         self.assertFalse(img_inputs.get("images"))
 
         img_run_2 = await self.store.get_run(UUID(data["imageRunIds"][1]))
@@ -822,7 +822,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(img_inputs_2.get("images") or []), 1)
         self.assertIn("以参考图为绘画媒介与笔触基准", img_inputs_2.get("prompt") or "")
         self.assertIn("光影冷暖与明暗随当前剧情场景自然变化", img_inputs_2.get("prompt") or "")
-        self.assertIn("电影感插画", img_inputs_2.get("prompt") or "")
+        self.assertIn("电影级叙事分镜质感", img_inputs_2.get("prompt") or "")
 
         # Speech rate & cues diagnostics returned
         self.assertEqual(len(data.get("cues") or []), 2)

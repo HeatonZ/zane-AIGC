@@ -1,7 +1,7 @@
 /**
- * 故事工坊 Agent-first 只读全景查询工具：inspect_story。
- * - 只传 series：返回系列全局设定、定妆资产列表、以及该系列下所有分篇的进度摘要。
- * - 同时传 series + episode_no：返回该篇的完整制作状态（静帧 takes、封面 takes、旁白/配乐缓存与 stale 状态、成片记录、工程体检）与下一步推荐动作。
+ * 故事分镜工坊 Agent-first 只读全景查询工具：inspect_story。
+ * - 只传 series：返回系列全局设定、角色/场景/道具资产列表、以及该系列下所有分篇的进度摘要。
+ * - 同时传 series + episode_no：返回该篇的完整制作状态（分镜 takes、封面 takes、旁白/配乐缓存与 stale 状态、成片记录、工程体检）与下一步推荐动作。
  */
 import {
   SUMMARY_KEY,
@@ -42,7 +42,7 @@ function computeNextAction({ series, episodeNo, storyDoc, frames, coverImage, na
   if (missingFrames.length > 0) {
     return {
       tool: "produce_frame",
-      reason: `尚有 ${missingFrames.length}/${frames.length} 张静帧未出图（首张缺失：${missingFrames[0].frameId}），可调用 produce_frame 逐镜出图或传 frame_id="all" 批量补齐。`,
+      reason: `尚有 ${missingFrames.length}/${frames.length} 张分镜图未出图（首张缺失：${missingFrames[0].frameId}），可调用 produce_frame 逐镜出图或传 frame_id="all" 批量补齐。`,
       suggestedArgs: { series, episode_no: episodeNo, frame_id: missingFrames.length === 1 ? missingFrames[0].frameId : "all" },
     };
   }
@@ -58,7 +58,7 @@ function computeNextAction({ series, episodeNo, storyDoc, frames, coverImage, na
   if (!finalVideo?.url) {
     return {
       tool: "assemble_story",
-      reason: `全部 ${frames.length} 张静帧与旁白均已就绪${coverImage ? "（含封面）" : ""}，可立即调用 assemble_story 合成 MP4。`,
+      reason: `全部 ${frames.length} 张分镜图与旁白均已就绪${coverImage ? "（含封面）" : ""}，可立即调用 assemble_story 合成 MP4，或直接读取本清单交付外部剪辑/Remotion。`,
       suggestedArgs: { series, episode_no: episodeNo },
     };
   }
@@ -259,7 +259,7 @@ export async function inspectStory({ framework, inputs = {} }) {
       narrativeAudit: storyDoc.narrativeAudit || null,
       nextAction,
       message: storyExists
-        ? `「${storyLabel(series, episodeNo)}」：静帧 ${completedFrames}/${frames.length}，旁白${narrationReady ? "已就绪" : (storyDoc.narration?.stale ? "已过期" : "未生成")}，成片${storyDoc.finalVideo?.url ? "已合成" : "未合成"}；下一步建议 ${nextAction.tool}。`
+        ? `「${storyLabel(series, episodeNo)}」：分镜 ${completedFrames}/${frames.length}，旁白${narrationReady ? "已就绪" : (storyDoc.narration?.stale ? "已过期" : "未生成")}，成片${storyDoc.finalVideo?.url ? "已合成" : "未合成"}；下一步建议 ${nextAction.tool}。`
         : `「${storyLabel(series, episodeNo)}」尚未创建。`,
     },
   };

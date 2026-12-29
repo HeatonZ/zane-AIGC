@@ -61,7 +61,8 @@ PNG_BYTES = b"\x89PNG\r\n\x1a\nfixed-png-payload"
 # render_voice_tracks adds one drama_studio action schema, so refresh
 # projected_actions/combined only.
 BASELINE_PURE_DIGESTS: dict[str, str] = {
-    "aux_tools": "5d0107f35a8cadb5625f0b79f804e8a00991a1ef1fedbce7cd853f1d50d81937",
+    # story_video v3.11.0 renames pkg.title to 故事分镜工坊 (embedded in aux_tools descriptions).
+    "aux_tools": "6b3cc8377c56cf0c7e0afed9949cd567d323adf5582c5128e2b8af64f1981afb",
     "base_tools": "550cccab459b0bd7cef1879ef011f230c9dbb159aba7e3a584dd7e7f73c815e9",
     # R1/R2/R3: preserve main's story and drama surface while exposing the
     # Concat export contract; regenerate on the combined schema, never pick a side.
@@ -80,11 +81,13 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # clarifies the light-assembly boundary in assemble_episode description;
     # story_video v3.10.0 adds structured storyboard_frames, prop_assets,
     # asset_layout, inherit_prev_frame, per-shot framing/binding inputs, and
-    # expanded motion options; refresh projected_actions/projected_resources/combined only.
-    "combined": "670850bcb3f035b79b2a8e244a8d5c992e40cee61d4c22e4f87c1db7ceef66e2",
+    # expanded motion options;
+    # story_video v3.11.0 rebrands to 故事分镜工坊, updates defaults (电影级叙事分镜 / cinematic),
+    # and refreshes aux_tools/projected_actions/projected_resources/combined.
+    "combined": "40f564b25cd081dae0aa3926f482808ca015cfb6df753330474993d3e2d9c98f",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "bb39c30b777bf313de92b3ba5d04eb6e0d571a52d049992b6b4667a5d059fb99",
-    "projected_resources": "5b0a69dfebfaef0558923f2a23b5128aa475411e2096ec11a76c1adc3db07d78",
+    "projected_actions": "1fa616ece8cd13050fbded3c66807804c3c4b484e2eb0b3b359881adccbf425e",
+    "projected_resources": "f05287ecb6cd327f35c67a5d6f183feb7ec03fd88f5308623f3c09f3bedd2fb8",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
 BASELINE_HTTP_DIGESTS: dict[str, str] = {

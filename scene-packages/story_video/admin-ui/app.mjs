@@ -1,13 +1,13 @@
 /**
- * 故事视频独立管理端 UI（P2，100% 由 story_video 场景包自行维护，与管理端宿主解耦）。
+ * 故事分镜工坊独立管理端 UI（P2，100% 由 story_video 场景包自行维护，与管理端宿主解耦）。
  */
 
 const PACKAGE_ID = new URLSearchParams(window.location.search).get("packageId") || "story_video";
 
 const STAGES = [
   { key: "story", num: "01", label: "文案与设定", actions: new Set(["ideate_topics", "write_story", "adapt_source", "create_series", "update_series", "delete_series", "create_story", "update_story", "delete_story"]) },
-  { key: "assets", num: "02", label: "定妆资产", actions: new Set(["generate_assets", "manage_assets"]) },
-  { key: "media", num: "03", label: "配音与静帧", actions: new Set(["synthesize_voice", "generate_bgm", "produce_frame", "select_frame_take"]) },
+  { key: "assets", num: "02", label: "资产库", actions: new Set(["generate_assets", "manage_assets"]) },
+  { key: "media", num: "03", label: "配音与分镜", actions: new Set(["synthesize_voice", "generate_bgm", "produce_frame", "select_frame_take"]) },
   { key: "cover", num: "04", label: "封面制作", actions: new Set(["generate_cover", "select_cover_take"]) },
   { key: "assemble", num: "05", label: "成片合成", actions: new Set(["assemble_story", "create_story_video"]) },
 ];
@@ -23,12 +23,12 @@ const ACTION_LABELS = {
   create_story: "建故事",
   update_story: "更新故事",
   delete_story: "删除故事",
-  generate_assets: "定妆参考",
+  generate_assets: "资产定妆",
   manage_assets: "资产管理",
   synthesize_voice: "旁白配音",
   generate_bgm: "配套音乐",
-  produce_frame: "静帧出图",
-  select_frame_take: "静帧选片",
+  produce_frame: "分镜出图",
+  select_frame_take: "分镜选片",
   generate_cover: "封面出图",
   select_cover_take: "封面选片",
   assemble_story: "成片合成",
@@ -139,11 +139,11 @@ function extractMeta(run) {
     pushUnique(images, outputs.characterReferenceImage, "主角定妆参考图");
   }
   if (typeof outputs.image === "string" && outputs.image !== outputs.cover) {
-    pushUnique(images, outputs.image, `${outputs.frameId || "静帧"} ${outputs.takeId || ""}`.trim());
+    pushUnique(images, outputs.image, `${outputs.frameId || "分镜"} ${outputs.takeId || ""}`.trim());
   }
   if (Array.isArray(outputs.images)) {
     outputs.images.forEach((u, i) => {
-      if (typeof u === "string") pushUnique(images, u, `静帧 #${i + 1}`);
+      if (typeof u === "string") pushUnique(images, u, `分镜 #${i + 1}`);
     });
   }
   if (Array.isArray(outputs.assets)) {
@@ -240,7 +240,7 @@ function renderHeader(filtered) {
 
 function renderBoard(filtered) {
   if (!filtered.length) {
-    return `<div class="panel empty-state">暂无匹配的故事视频任务记录。</div>`;
+    return `<div class="panel empty-state">暂无匹配的故事分镜工坊任务记录。</div>`;
   }
   const groups = new Map();
   for (const run of filtered) {
@@ -351,7 +351,7 @@ function renderBoard(filtered) {
 
         ${active.images.length ? `
           <div class="media-section">
-            <h4>定妆参考与静帧画廊 (${active.images.length})</h4>
+            <h4>资产与分镜画廊 (${active.images.length})</h4>
             <div class="gallery-grid">
               ${active.images.map((img) => `
                 <div class="thumb-card" data-lightbox-src="${esc(img.url)}" data-lightbox-cap="${esc(img.label)}">
@@ -387,11 +387,11 @@ function renderBoard(filtered) {
 
 function renderTimeline(filtered) {
   if (!filtered.length) {
-    return `<div class="panel empty-state">暂无匹配的故事视频任务记录。</div>`;
+    return `<div class="panel empty-state">暂无匹配的故事分镜工坊任务记录。</div>`;
   }
   return `
     <div class="panel">
-      <div class="panel-header"><h3 class="panel-title">全部故事视频任务流水 (${filtered.length})</h3></div>
+      <div class="panel-header"><h3 class="panel-title">全部故事分镜工坊任务流水 (${filtered.length})</h3></div>
       <table class="run-table">
         <thead>
           <tr><th>系列 / 篇号</th><th>动作</th><th>状态</th><th>创建时间</th><th>Run ID</th></tr>
@@ -498,7 +498,7 @@ async function fetchRuns(cursor) {
     state.hasMore = hasMore;
     renderMain();
   } catch (err) {
-    errEl.textContent = `加载故事视频记录失败：${err instanceof Error ? err.message : String(err)}`;
+    errEl.textContent = `加载故事分镜工坊记录失败：${err instanceof Error ? err.message : String(err)}`;
     errEl.classList.remove("hidden");
   }
 }
@@ -544,7 +544,7 @@ async function cancelActiveRun() {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ reason: "管理员在故事视频审片台取消" }),
+        body: JSON.stringify({ reason: "管理员在故事分镜工坊审片台取消" }),
       },
     );
     if (!res.ok) {
