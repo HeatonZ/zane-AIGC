@@ -12,26 +12,6 @@
     },
     "executors": [
       {
-        "key": "topic",
-        "sceneId": "topic_ideation",
-        "versionId": "latest"
-      },
-      {
-        "key": "story",
-        "sceneId": "story_creation",
-        "versionId": "latest"
-      },
-      {
-        "key": "adapt",
-        "sceneId": "long_text_adaptation",
-        "versionId": "latest"
-      },
-      {
-        "key": "plan",
-        "sceneId": "short_video_design",
-        "versionId": "latest"
-      },
-      {
         "key": "visual_assets",
         "sceneId": "visual_asset_design",
         "versionId": "latest"
@@ -566,7 +546,11 @@
         "label": "对白音轨模式：external=audio.cpp 外轨；silent=仅空对白、无 TTS；script=保留台词/口型但不自动 TTS，后期自行配音",
         "required": false,
         "defaultValue": "external",
-        "options": ["external", "silent", "script"]
+        "options": [
+          "external",
+          "silent",
+          "script"
+        ]
       },
       {
         "key": "long_audio_policy",
@@ -574,7 +558,10 @@
         "label": "长对白处理：reject（H3前拒绝）或显式 atempo（记录压缩因子）",
         "required": false,
         "defaultValue": "reject",
-        "options": ["reject", "atempo"]
+        "options": [
+          "reject",
+          "atempo"
+        ]
       },
       {
         "key": "generate_sfx",

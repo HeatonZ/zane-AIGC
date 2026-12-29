@@ -997,7 +997,7 @@ describe("story_video v3.4.1 — locked strict gate metadata and MCP stripping",
 });
 
 describe("story_video v3.5.0 — retired built-in writing actions", () => {
-  test("ideate_topics, write_story and adapt_source are retired at dispatch while executor bindings remain", async () => {
+  test("ideate_topics, write_story and adapt_source are retired at dispatch and retired executor bindings are removed", async () => {
     for (const action of ["ideate_topics", "write_story", "adapt_source"]) {
       const fw = createMockFramework();
       const pkg = createPackage(fw);
@@ -1018,9 +1018,9 @@ describe("story_video v3.5.0 — retired built-in writing actions", () => {
     const execKeys = pkgJson.zaneScenePackage.executors.map((e) => e.key);
     const ttsExecutor = pkgJson.zaneScenePackage.executors.find((e) => e.key === "tts");
     expect(ttsExecutor).toEqual({ key: "tts", sceneId: "voice_audiocpp_tts", versionId: "latest" });
-    expect(execKeys).toContain("topic");
-    expect(execKeys).toContain("story_writer");
-    expect(execKeys).toContain("adapt");
+    expect(execKeys).not.toContain("topic");
+    expect(execKeys).not.toContain("story_writer");
+    expect(execKeys).not.toContain("adapt");
     const mcpNames = pkgJson.zaneScenePackage.mcp.actions.map((a) => a.action);
     expect(mcpNames).toContain("ideate_topics");
     expect(mcpNames).toContain("write_story");

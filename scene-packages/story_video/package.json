@@ -12,21 +12,6 @@
     },
     "executors": [
       {
-        "key": "topic",
-        "sceneId": "topic_ideation",
-        "versionId": "latest"
-      },
-      {
-        "key": "story_writer",
-        "sceneId": "story_creation",
-        "versionId": "latest"
-      },
-      {
-        "key": "adapt",
-        "sceneId": "long_text_adaptation",
-        "versionId": "latest"
-      },
-      {
         "key": "story_review",
         "sceneId": "story_logic_review",
         "versionId": "latest"

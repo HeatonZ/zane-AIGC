@@ -268,8 +268,11 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     }
     expect(spec.mcp.actions.find((a) => a.action === "review_story").billable).toBe(true);
     const executorKeys = spec.executors.map((e) => e.key);
-    for (const key of ["topic", "story_writer", "adapt", "story_review", "image", "music", "tts"]) {
+    for (const key of ["story_review", "image", "music", "tts"]) {
       expect(executorKeys).toContain(key);
+    }
+    for (const removed of ["topic", "story_writer", "adapt"]) {
+      expect(executorKeys).not.toContain(removed);
     }
   });
 });
