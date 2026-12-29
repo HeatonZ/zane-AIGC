@@ -42,6 +42,7 @@ class _ProjectedAction:
     allowed_fields: tuple[str, ...]
     required_fields: tuple[str, ...]
     read_only: bool = False
+    billable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +114,7 @@ def _project_package_actions(
                 allowed_fields=allowed,
                 required_fields=required,
                 read_only=read_only,
+                billable=billable,
             )
         )
 

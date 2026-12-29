@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "短剧工坊（全链路）",
-    "version": "3.8.3",
+    "version": "3.8.4",
     "summary": "只做工具的短剧工坊：外部传入剧本/梗概，内部完成视觉定妆、分镜拆段、逐镜出片、整轨 TTS、审片与整集拼片。",
     "description": "工坊只做工具，不写剧情：剧本/梗概由外部传入。内部完成视觉定妆、分镜拆段、逐镜出片、整轨 TTS、审片与整集拼片；不再提供选题孵化、故事创作、长文改编或节奏策划入口。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：外部剧本可直接用 create_episode/update_episode 写入；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 与单格 storyboard_image 逐段出片。",
     "adminRuns": {
@@ -898,6 +898,13 @@
         "defaultValue": false
       },
       {
+        "key": "require_reviewed",
+        "type": "boolean",
+        "label": "审片通过硬门禁（assemble_episode 可选；设为 true 时若存在未 review_segment(pass) 的分段则拦截合片）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
         "key": "force",
         "type": "boolean",
         "label": "强制重跑（reset_stale_segments 忽略卡死时间阈值；render_voice_tracks 忽略已缓存整轨）",
@@ -1243,6 +1250,8 @@
             "style_negative",
             "director_style",
             "director_treatment",
+            "custom_prompt",
+            "prompt_mode",
             "ratio",
             "mp",
             "episode_seconds",
@@ -1274,6 +1283,8 @@
             "style_negative",
             "director_style",
             "director_treatment",
+            "custom_prompt",
+            "prompt_mode",
             "ratio",
             "mp",
             "episode_seconds",
@@ -1307,6 +1318,8 @@
             "style_negative",
             "director_style",
             "director_treatment",
+            "custom_prompt",
+            "prompt_mode",
             "ratio",
             "mp",
             "episode_seconds",
@@ -1486,6 +1499,8 @@
             "style",
             "director_style",
             "director_treatment",
+            "custom_prompt",
+            "prompt_mode",
             "ratio",
             "storyboard_mode",
             "storyboard_shots",
@@ -1498,7 +1513,7 @@
             "series",
             "episode_no"
           ],
-          "billable": false
+          "billable": true
         },
         {
           "action": "run_segment",
@@ -1531,6 +1546,9 @@
             "continuity_note",
             "director_style",
             "director_treatment",
+            "custom_prompt",
+            "prompt_mode",
+            "raw_prompt",
             "target_seconds",
             "ratio",
             "mp",
@@ -1561,7 +1579,9 @@
             "shots",
             "batch_size",
             "cursor",
-            "prepare_assets"
+            "prepare_assets",
+            "custom_prompt",
+            "prompt_mode"
           ],
           "requiredFields": [
             "series",
@@ -1606,7 +1626,7 @@
         {
           "action": "review_segment",
           "toolName": "review_segment",
-          "description": "导演视频审查与返工讲戏：返回开场 3 秒 4fps 密集帧 openingSheet、1fps contactSheet、首/中/尾抽帧、分镜图对照、本段角色音色摘要、自动视觉审片与自动声音审片（音轨信号预检与对白逐句转写核对；音色与 BGM 仍需人工实听）结果及审片核验清单；传 auto_review=true 可对指定版本主动触发视听复审并自动标记 blocker 返工；务必实听真实音轨确认音色与无配乐后再给 review_verdict='pass' 或 'retake'+director_notes。",
+          "description": "导演视频审查与返工讲戏：返回开场 3 秒 4fps 密集帧 openingSheet、1fps contactSheet、首/中/尾抽帧、分镜图对照、本段角色音色摘要、自动视觉审片与自动声音审片（音轨信号预检与 ASR 对白文本覆盖率核对）结果及审片核验清单；传 auto_review=true 可对指定版本主动触发视听复审并自动标记 blocker 返工。感知边界：Agent 可直接核验抽帧画面、ASR 对白覆盖率与音频信号 QC（静音/削波/时长），而音色一致性、情绪与是否存在 BGM 当前标记为 voiceVerified=false / bgmVerified=false，需人工实听确认；无音频播放能力的 MCP 客户端应如实向用户透出待人工核验项，切勿宣称已实听。核验后传 review_verdict='pass' 或 'retake'+director_notes。",
           "inputFields": [
             "series",
             "episode_no",

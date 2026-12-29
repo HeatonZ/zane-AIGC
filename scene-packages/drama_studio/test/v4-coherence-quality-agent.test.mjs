@@ -819,6 +819,17 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(pkgJson.zaneScenePackage.mcp.actions.some((a) => a.action === "review_story" && a.toolName === "review_story")).toBe(true);
     const assembleAction = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "assemble_episode");
     expect(assembleAction.inputFields).toContain("require_reviewed");
+    const declaredInputs = new Map(pkgJson.zaneScenePackage.inputs.map((f) => [f.key, f]));
+    expect(declaredInputs.get("require_reviewed")?.type).toBe("boolean");
+    for (const act of pkgJson.zaneScenePackage.mcp.actions) {
+      for (const key of [...(act.inputFields || []), ...(act.requiredFields || [])]) {
+        expect(declaredInputs.has(key)).toBe(true);
+      }
+    }
+    const produceAction = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.toolName === "produce_segment");
+    expect(produceAction.inputFields).toContain("raw_prompt");
+    expect(produceAction.inputFields).toContain("custom_prompt");
+    expect(produceAction.inputFields).toContain("prompt_mode");
   });
 
   test("v3.4.0 评审回归：剧名含正则元字符不崩溃、无 notes retake 生效、历史 take 审片不污染活跃 take、storyChecklist 读取 detail", async () => {

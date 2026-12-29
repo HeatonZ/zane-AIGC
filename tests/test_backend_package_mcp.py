@@ -314,9 +314,44 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         by_name = {tool["name"]: tool for tool in listed}
         self.assertTrue(by_name["inspect_episode"]["annotations"]["readOnlyHint"])
         self.assertFalse(by_name["reset_stale_segments"]["annotations"]["readOnlyHint"])
+        for idem_tool in ("inspect_episode", "create_series", "assemble_episode"):
+            self.assertTrue(by_name[idem_tool]["annotations"]["idempotentHint"], idem_tool)
+        for non_idem_tool in (
+            "produce_segment",
+            "design_visual_assets",
+            "generate_storyboard",
+            "render_episode",
+            "render_voice_tracks",
+            "upscale_segment",
+        ):
+            self.assertFalse(by_name[non_idem_tool]["annotations"]["idempotentHint"], non_idem_tool)
+        self.assertIn("0.5", by_name["generate_storyboard"]["description"])
         self.assertIn("dry_run", tools["produce_segment"]["properties"])
+        self.assertTrue(
+            {"raw_prompt", "custom_prompt", "prompt_mode"} <= tools["produce_segment"]["properties"].keys()
+        )
+        for override_tool in (
+            "create_series",
+            "update_series",
+            "create_episode",
+            "generate_storyboard",
+            "render_episode",
+        ):
+            self.assertTrue(
+                {"custom_prompt", "prompt_mode"} <= tools[override_tool]["properties"].keys(),
+                override_tool,
+            )
         self.assertIn("allow_partial", tools["assemble_episode"]["properties"])
+        self.assertEqual(tools["assemble_episode"]["properties"]["require_reviewed"]["type"], "boolean")
         self.assertIn("segment", tools["generate_storyboard"]["properties"])
+        # No real package manifest may reference undeclared inputs in mcp.actions.
+        packages_root = Path(__file__).resolve().parents[1] / "scene-packages"
+        for pkg_id in ("ai_image", "story_video", "drama_studio"):
+            spec = json.loads((packages_root / pkg_id / "package.json").read_text(encoding="utf-8"))["zaneScenePackage"]
+            declared_keys = {f["key"] for f in spec.get("inputs") or [] if isinstance(f, dict) and isinstance(f.get("key"), str)}
+            for act in (spec.get("mcp") or {}).get("actions") or []:
+                for key in [*(act.get("inputFields") or []), *(act.get("requiredFields") or [])]:
+                    self.assertIn(key, declared_keys, f"{pkg_id}.{act.get('toolName')}.{key}")
         self.assertEqual(
             [tool["name"] for tool in listed if tool["name"].startswith("generate_storyboard")],
             ["generate_storyboard"],
@@ -342,6 +377,8 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
             ("design_visual_assets", "generate_assets", {"asset_mode": "hero_master", "max_assets": 2, "save_scope": "episode"}),
             ("manage_assets", "manage_assets", {"asset_op": "list", "asset_type": "character"}),
             ("generate_storyboard", "generate_storyboard", {"max_sheets": 2, "sheet_offset": 0, "start_segment": "s01"}),
+            ("produce_segment", "run_segment", {"segment": "s01", "raw_prompt": "RAW ONLY", "prompt_mode": "replace"}),
+            ("assemble_episode", "assemble_episode", {"require_reviewed": True}),
         ):
             with self.subTest(tool=tool):
                 await self.call_tool(self.adm_client, path, tool, {**base, **options})

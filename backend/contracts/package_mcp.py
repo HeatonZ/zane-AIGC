@@ -94,7 +94,7 @@ def create_package_mcp_router(
                 "name": act.tool_name,
                 "description": act.description,
                 "inputSchema": act.input_schema,
-                "annotations": {"readOnlyHint": act.read_only, "idempotentHint": True},
+                "annotations": {"readOnlyHint": act.read_only, "idempotentHint": not act.billable},
             }
             for act in (actions if actions is not None else _project_package_actions(pkg))
         ]
