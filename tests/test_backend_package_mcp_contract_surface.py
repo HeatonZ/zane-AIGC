@@ -73,18 +73,22 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # story_video v3.8.3 (#406) retires auto_story_review/story_logic_review; refresh
     # projected_actions/projected_resources/combined only.
     # story_video v3.9.0 removes strict narrative gate, adds inspect_story, and updates tool-only copy;
-    # refresh projected_actions/projected_resources/combined only.
-    "combined": "6d1111608c638e92c019bb263151fe053ea957c83b90315ddee3c284afe19866",
+    # drama_studio v3.8.4–v3.9.0 exposes require_reviewed/raw_prompt/custom_prompt/prompt_mode,
+    # marks generate_storyboard billable, clarifies review_segment audio boundaries, adds neutral preset,
+    # nested JSON schemas, review_scope/review_gate, and sets idempotentHint=not billable.
+    "combined": "ba7864819d6404fbef77f674e009b9caa835339d1dad3dbafffffff5c45de6fc",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "eec23c0698c56262c58528445d67be88e9642a0ecba6471a8e4b6ecd279d55ab",
+    "projected_actions": "7b29b82cd079730dc7654cdee59007f76aab9a61cb95325cef1967e824d6ae0b",
     "projected_resources": "97f5c1d56072309286a7ed5c26907529aa033c0394287463725dc5186b34817e",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
 BASELINE_HTTP_DIGESTS: dict[str, str] = {
-    "combined": "b55e8cd08f72db6e5e2d7a435b4232e7839e3889aee103111884bb0399c3a601",
-    "package_rpc": "4ce8cfd026b07a27e924d319a702c917a94bfefe880ff9e3a1397e99b3924567",
+    # idempotentHint now reflects `not billable` for package action tools;
+    # root_and_base_rpc stays unchanged.
+    "combined": "ca02c2112aa5795969569116a21016ff4222da709559dde06079c59bfe26a119",
+    "package_rpc": "78da80a710f1810e19133811aa868e68712e2c958a6a50b8dd8e47a35b9de6a8",
     "root_and_base_rpc": "bbd28a6e4ab223149312ecf38382247594edaf95ec2553a3db0d106a5678a535",
-    "service_combos": "72cff7d5fa66e95e32228be82dc315f14c7ea3d4b71e78b11192389aa4fda250",
+    "service_combos": "ce420f6b6ec8dbe2d803978fb75e45a5b6e73a2e0b6d4070404db89f8415bd13",
 }
 
 BOOL_FLAGS = tuple(product((False, True), repeat=3))

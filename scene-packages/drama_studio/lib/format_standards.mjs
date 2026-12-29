@@ -67,6 +67,32 @@ export function deriveTargetBeatsForDuration(targetSeconds, formatPreset = null,
 }
 
 export const FORMAT_PRESETS = {
+  neutral: {
+    key: "neutral",
+    label: "中性生产工具模式（不注入内置爽剧套路/禁BGM/禁旁白约束）",
+    neutral: true,
+    defaultDirectorStyle: "自由发挥（由剧情决定）",
+    defaultStyle: "",
+    characterModelingStandard: "",
+    defaultRatio: "9:16 (Portrait Widescreen)",
+    styleLockNegative: "",
+    recommendedSegmentSeconds: 10,
+    maxRecommendedSegmentSeconds: 15,
+    recommendedEpisodeSeconds: 60,
+    recommendedBeatsCount: 6,
+    payoffIntervalSeconds: 0,
+    minDialogueRatio: 0,
+    minDialogueLinesPer10s: 0,
+    minStoryDialogueRatio: 0,
+    allowNarration: true,
+    allowInnerMonologue: true,
+    allowBackgroundMusic: true,
+    auditWeights: { openingHook: 0, pacing: 100, dialogueDensity: 0, cliffhanger: 0 },
+    subtitleStyle: { position: "bottom", fontSize: 40, color: "#FFFFFF", speakerPrefix: false },
+    storyRules: [],
+    storyboardRules: [],
+    segmentRules: [],
+  },
   "3d_manju": {
     key: "3d_manju",
     label: "3D 漫剧（国漫竖屏爽燃标准）",
@@ -355,6 +381,8 @@ export function resolveFormatPreset(raw, rawOverrides = null) {
   let base = FORMAT_PRESETS[DEFAULT_FORMAT_PRESET];
   if (text && FORMAT_PRESETS[text]) {
     base = FORMAT_PRESETS[text];
+  } else if (/^(?:neutral|tool|tool_only)$|中性|纯工具/.test(text)) {
+    base = FORMAT_PRESETS.neutral;
   } else if (/动态漫|有声漫|沙雕漫|条漫|dynamic_manga|manga/.test(text)) {
     base = FORMAT_PRESETS.dynamic_manga;
   } else if (/2d|赛璐璐|二次元|日漫/.test(text)) {
@@ -481,6 +509,11 @@ export function formatStandardPromptBlock(
       : "";
   }
   const preset = resolveFormatPreset(formatPresetKey, formatOverrides);
+  if (preset.neutral === true) {
+    return trimmedCustom
+      ? `【外部自定义提示词】\n${trimmedCustom}`
+      : "";
+  }
   const baseRules = stage === "story"
     ? preset.storyRules
     : stage === "storyboard"
@@ -1037,6 +1070,20 @@ export function auditEpisodeContent({
 } = {}) {
   const preset = resolveFormatPreset(formatPreset, formatOverrides);
   const weights = preset.auditWeights || { openingHook: 25, pacing: 25, dialogueDensity: 25, cliffhanger: 25 };
+  if (preset.neutral === true) {
+    return {
+      format: preset.key,
+      formatLabel: preset.label,
+      score: 100,
+      level: "neutral_skipped",
+      weights,
+      ...(preset.appliedOverrides ? { appliedOverrides: preset.appliedOverrides } : {}),
+      checks: [],
+      warnings: [],
+      recommendations: [],
+      neutralSkipped: true,
+    };
+  }
   const checks = [];
   const warnings = [];
   const recommendations = [];

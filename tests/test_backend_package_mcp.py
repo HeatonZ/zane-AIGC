@@ -314,9 +314,69 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         by_name = {tool["name"]: tool for tool in listed}
         self.assertTrue(by_name["inspect_episode"]["annotations"]["readOnlyHint"])
         self.assertFalse(by_name["reset_stale_segments"]["annotations"]["readOnlyHint"])
+        for idem_tool in ("inspect_episode", "create_series", "assemble_episode"):
+            self.assertTrue(by_name[idem_tool]["annotations"]["idempotentHint"], idem_tool)
+        for non_idem_tool in (
+            "produce_segment",
+            "design_visual_assets",
+            "generate_storyboard",
+            "render_episode",
+            "render_voice_tracks",
+            "upscale_segment",
+        ):
+            self.assertFalse(by_name[non_idem_tool]["annotations"]["idempotentHint"], non_idem_tool)
+        self.assertIn("0.5", by_name["generate_storyboard"]["description"])
         self.assertIn("dry_run", tools["produce_segment"]["properties"])
+        self.assertTrue(
+            {"raw_prompt", "custom_prompt", "prompt_mode"} <= tools["produce_segment"]["properties"].keys()
+        )
+        for override_tool in (
+            "create_series",
+            "update_series",
+            "create_episode",
+            "generate_storyboard",
+            "render_episode",
+        ):
+            self.assertTrue(
+                {"custom_prompt", "prompt_mode"} <= tools[override_tool]["properties"].keys(),
+                override_tool,
+            )
         self.assertIn("allow_partial", tools["assemble_episode"]["properties"])
+        self.assertEqual(tools["assemble_episode"]["properties"]["require_reviewed"]["type"], "boolean")
+        self.assertEqual(
+            tools["review_segment"]["properties"]["review_scope"]["enum"],
+            ["full", "agent_auto", "human_audio"],
+        )
+        self.assertEqual(
+            tools["assemble_episode"]["properties"]["review_gate"]["enum"],
+            ["none", "agent_auto", "full"],
+        )
+        self.assertIn("neutral", tools["create_series"]["properties"]["format_preset"]["enum"])
+        # Nested JSON Schema projection assertions (Phase 3B)
+        dialogue_schema = tools["produce_segment"]["properties"]["dialogue"]
+        self.assertEqual(dialogue_schema["type"], "array")
+        self.assertIn("anyOf", dialogue_schema["items"])
+        beats_schema = tools["produce_segment"]["properties"]["beats"]
+        self.assertEqual(beats_schema["type"], "array")
+        self.assertIn("duration_sec", beats_schema["items"]["properties"])
+        shots_schema = tools["render_episode"]["properties"]["shots"]
+        self.assertEqual(shots_schema["type"], "array")
+        self.assertEqual(shots_schema["items"]["required"], ["segment"])
+        clips_schema = tools["assemble_episode"]["properties"]["clips"]
+        self.assertEqual(clips_schema["type"], "array")
+        self.assertEqual(clips_schema["items"]["required"], ["segment"])
+        sub_schema = tools["assemble_episode"]["properties"]["subtitle_style"]
+        self.assertEqual(sub_schema["type"], "object")
+        self.assertIn("fontSize", sub_schema["properties"])
         self.assertIn("segment", tools["generate_storyboard"]["properties"])
+        # No real package manifest may reference undeclared inputs in mcp.actions.
+        packages_root = Path(__file__).resolve().parents[1] / "scene-packages"
+        for pkg_id in ("ai_image", "story_video", "drama_studio"):
+            spec = json.loads((packages_root / pkg_id / "package.json").read_text(encoding="utf-8"))["zaneScenePackage"]
+            declared_keys = {f["key"] for f in spec.get("inputs") or [] if isinstance(f, dict) and isinstance(f.get("key"), str)}
+            for act in (spec.get("mcp") or {}).get("actions") or []:
+                for key in [*(act.get("inputFields") or []), *(act.get("requiredFields") or [])]:
+                    self.assertIn(key, declared_keys, f"{pkg_id}.{act.get('toolName')}.{key}")
         self.assertEqual(
             [tool["name"] for tool in listed if tool["name"].startswith("generate_storyboard")],
             ["generate_storyboard"],
@@ -342,12 +402,34 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
             ("design_visual_assets", "generate_assets", {"asset_mode": "hero_master", "max_assets": 2, "save_scope": "episode"}),
             ("manage_assets", "manage_assets", {"asset_op": "list", "asset_type": "character"}),
             ("generate_storyboard", "generate_storyboard", {"max_sheets": 2, "sheet_offset": 0, "start_segment": "s01"}),
+            ("produce_segment", "run_segment", {"segment": "s01", "raw_prompt": "RAW ONLY", "prompt_mode": "replace"}),
+            ("produce_segment", "run_segment", {
+                "segment": "s01",
+                "dialogue": [{"speaker": "林晚", "line": "开始", "mode": "dialogue"}, "林晚（内心）：冷静"],
+                "beats": [{"action": "推门", "duration_sec": 3}],
+            }),
+            ("assemble_episode", "assemble_episode", {"require_reviewed": True}),
+            ("assemble_episode", "assemble_episode", {
+                "clips": [{"segment": "s01", "trim_start": 0, "duration_sec": 4}],
+                "subtitle_style": {"position": "bottom", "fontSize": 40, "speakerPrefix": False},
+            }),
         ):
             with self.subTest(tool=tool):
                 await self.call_tool(self.adm_client, path, tool, {**base, **options})
                 self.assertEqual(self.worker.calls[-1]["params"]["inputs"], {**base, **options, "action": action})
 
         count = len(self.worker.calls)
+        # Invalid nested field type / missing nested required key -> PACKAGE_INPUT_INVALID.
+        await self.call_tool(
+            self.adm_client, path, "assemble_episode",
+            {**base, "clips": [{"trim_start": 0}]},
+            expect_error="PACKAGE_INPUT_INVALID",
+        )
+        await self.call_tool(
+            self.adm_client, path, "assemble_episode",
+            {**base, "subtitle_style": {"fontSize": "large"}},
+            expect_error="PACKAGE_INPUT_INVALID",
+        )
         # Missing declared input -> shared PACKAGE_INPUT_INVALID; undeclared key -> INVALID_REQUEST.
         await self.call_tool(self.adm_client, path, "delete_episode", {"series": base["series"]},
                              expect_error="PACKAGE_INPUT_INVALID")

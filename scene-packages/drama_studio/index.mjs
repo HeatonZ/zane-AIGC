@@ -13,9 +13,7 @@ import { rebuildEpisode } from "./lib/actions/assemble.mjs";
 import { createEpisode, deleteEpisode, updateEpisode } from "./lib/actions/episode.mjs";
 import { manageAssets } from "./lib/actions/manage_assets.mjs";
 import { presentDramaAdminRun } from "./lib/adminRuns.mjs";
-import { adaptSource, createStory, ideateTopics } from "./lib/actions/ideate.mjs";
 import { inspectEpisode, resetStaleSegments } from "./lib/actions/inspect.mjs";
-import { designPlan } from "./lib/actions/plan.mjs";
 import { runSegment, selectTake, trimTake, upscaleSegment } from "./lib/actions/produce.mjs";
 import { renderEpisodeBatch } from "./lib/actions/render_batch.mjs";
 import { reviewSegment, reviewStory } from "./lib/actions/review.mjs";
@@ -28,18 +26,12 @@ export default function createPackage(framework) {
     create_series: (ctx) => createSeries(ctx),
     update_series: (ctx) => updateSeries(ctx),
     delete_series: (ctx) => deleteSeries(ctx),
-    ideate_topics: (ctx) => ideateTopics(ctx),
-    create_story: (ctx) => createStory(ctx),
-    adapt_source: (ctx) => adaptSource(ctx),
-    adapt_long_text: (ctx) => adaptSource(ctx),
     create_episode: (ctx) => createEpisode(ctx),
     update_episode: (ctx) => updateEpisode(ctx),
     delete_episode: (ctx) => deleteEpisode(ctx),
     inspect_episode: (ctx) => inspectEpisode(ctx),
     reset_stale_segments: (ctx) => resetStaleSegments(ctx),
     manage_assets: (ctx) => manageAssets(ctx),
-    design_plan: (ctx) => designPlan(ctx),
-    design_short_video: (ctx) => designPlan(ctx),
     generate_assets: (ctx) => generateAssets(ctx),
     design_visual_assets: (ctx) => generateAssets(ctx),
     generate_storyboard: (ctx) => generateStoryboard(ctx),

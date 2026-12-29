@@ -167,10 +167,12 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const explicitContinuity = typeof inputs.continuity_note === "string" ? inputs.continuity_note.trim() : "";
   const dirCtx = buildSegmentDirectorContext(epBefore, segment, sortSegmentIds);
   const continuity = explicitContinuity || dirCtx.autoContinuity;
-  const directorBlock = formatDirectorTreatmentBlock({
-    directorStyle: inherited.director_style || formatPreset.defaultDirectorStyle,
-    directorTreatment: inherited.director_treatment,
-  });
+  const directorBlock = (formatPreset.neutral === true && !inherited.director_style && !inherited.director_treatment)
+    ? ""
+    : formatDirectorTreatmentBlock({
+        directorStyle: inherited.director_style || (formatPreset.neutral === true ? "" : formatPreset.defaultDirectorStyle),
+        directorTreatment: inherited.director_treatment,
+      });
   const explicitDirectorNotes = typeof inputs.director_notes === "string" ? inputs.director_notes.trim() : "";
   const pendingReviewNotes = plannedSeg?.director_review?.pendingRetake
     ? String(plannedSeg.director_review.director_notes || "").trim()

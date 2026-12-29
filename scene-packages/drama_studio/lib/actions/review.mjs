@@ -21,6 +21,7 @@ import {
   loadDoc,
   resolveInheritedContext,
   resolvePreviousSegmentLastFrame,
+  resolveSegmentReviewBreakdown,
   resolveSegmentReviewStatus,
   resolveStoryReviewStatus,
   takeEndEvidence,
@@ -774,6 +775,10 @@ export async function reviewSegment({ framework, inputs, log }) {
   const verdict = rawVerdict === "pass" || rawVerdict === "approved"
     ? "pass"
     : (rawVerdict === "retake" || rawVerdict === "revise" || notes ? "retake" : "");
+  const rawScope = typeof inputs.review_scope === "string" ? inputs.review_scope.trim().toLowerCase() : "";
+  const requestedScope = (rawScope === "agent_auto" || rawScope === "human_audio" || rawScope === "full")
+    ? rawScope
+    : "full";
 
   let savedReview = segRec.director_review || null;
   const reviewingTakeId = targetTake?.takeId || segRec.activeTakeId || null;
@@ -861,13 +866,21 @@ export async function reviewSegment({ framework, inputs, log }) {
 
   if (notes || verdict) {
     const effectiveVerdict = verdict || "retake";
+    const nowIso = new Date().toISOString();
+    const effectiveScope = effectiveVerdict === "pass"
+      ? (requestedScope === "agent_auto" ? "agent_auto" : "full")
+      : requestedScope;
     const reviewEntry = {
       takeId: reviewingTakeId,
       verdict: effectiveVerdict,
+      reviewScope: effectiveScope,
+      agentVerified: effectiveVerdict === "pass",
+      humanAudioVerified: effectiveVerdict === "pass" && effectiveScope === "full",
+      ...(effectiveVerdict === "pass" && requestedScope === "human_audio" ? { humanAudioSignedOffAt: nowIso } : {}),
       director_notes: notes,
       pendingRetake: effectiveVerdict === "retake" && Boolean(notes),
       consumedByTakeId: null,
-      at: new Date().toISOString(),
+      at: nowIso,
     };
     const { value: updatedEp } = await updateDoc(
       framework,
@@ -926,12 +939,16 @@ export async function reviewSegment({ framework, inputs, log }) {
       };
     });
   const effectiveTakeId = targetTake?.takeId || segRec.activeTakeId || null;
-  const reviewStatus = resolveSegmentReviewStatus({
+  const reviewCandidate = {
     ...segRec,
     activeTakeId: effectiveTakeId,
     status: targetTake?.status || segRec.status || "draft",
     director_review: savedReview,
-  });
+    ...(storedVisualReview ? { visualReview: storedVisualReview } : {}),
+    ...(storedAudioReview ? { audioReview: storedAudioReview } : {}),
+  };
+  const reviewStatus = resolveSegmentReviewStatus(reviewCandidate);
+  const reviewBreakdown = resolveSegmentReviewBreakdown(reviewCandidate);
   const styleLockInfo = buildStyleLockBlock({
     style: inherited.style,
     styleLock: inherited.style_lock,
@@ -948,6 +965,7 @@ export async function reviewSegment({ framework, inputs, log }) {
       takeId: effectiveTakeId,
       status: targetTake?.status || segRec.status || "draft",
       reviewStatus,
+      reviewBreakdown,
       position: dirCtx.position,
       directorStyle: inherited.director_style || "",
       directorTreatment: treatmentBlock,
@@ -973,12 +991,14 @@ export async function reviewSegment({ framework, inputs, log }) {
       ...(storedAudioReview ? { audioReview: storedAudioReview, audioReviewSummary: compactAudioReview(storedAudioReview) } : {}),
       ...(audioReviewSkippedReason ? { audioReviewSkippedReason } : {}),
       nextActionHint: reviewStatus === "passed"
-        ? `分段 ${segment} 当前版本已审片通过；可调用 inspect_episode 查看下一步分段或整集合片。`
-        : savedReview?.pendingRetake
-          ? `已保存返工讲戏指令；直接调用 produce_segment（segment="${segment}"）即可自动带入该指令重拍。`
-          : reviewStatus === "retake"
-            ? `分段 ${segment} 已标记为待重拍；请调整参数或补充 director_notes 后调用 produce_segment（segment="${segment}"）重拍。`
-            : "请查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet、对照 storyboardImage，结合自动视觉与声音审片结果（声音审片仅核对音轨信号与对白文字），并实听真实视频音轨确认音色一致性、情绪与是否混入 BGM；通过后调用 review_segment(review_verdict='pass')，若发现穿模、漏句或变声请传 review_verdict='retake' 与 director_notes。",
+        ? `分段 ${segment} 当前版本已完成全部审片签收；可调用 inspect_episode 查看下一步分段或整集合片。`
+        : reviewStatus === "agent_passed"
+          ? `分段 ${segment} 已通过 Agent 自动核验（agent_auto），音色/情绪/BGM 仍待可选人工实听（voiceVerified=false / bgmVerified=false）；可直接调用 assemble_episode(review_gate='agent_auto') 合片，或人工实听后调用 review_segment(review_verdict='pass', review_scope='human_audio') 升级为完整签收。`
+          : savedReview?.pendingRetake
+            ? `已保存返工讲戏指令；直接调用 produce_segment（segment="${segment}"）即可自动带入该指令重拍。`
+            : reviewStatus === "retake"
+              ? `分段 ${segment} 已标记为待重拍；请调整参数或补充 director_notes 后调用 produce_segment（segment="${segment}"）重拍。`
+              : "请查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet、对照 storyboardImage，结合自动视觉与声音审片结果（声音审片仅核对音轨信号与对白文字）。纯 MCP Agent 完成画面/ASR/信号 QC 核验后可传 review_verdict='pass' + review_scope='agent_auto'；人工实听确认音色一致性、情绪与无配乐后传 review_verdict='pass'（或 review_scope='human_audio'）；发现缺陷传 review_verdict='retake' + director_notes。",
     },
   };
 }

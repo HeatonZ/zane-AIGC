@@ -467,10 +467,42 @@ export function resolveSegmentReviewStatus(segRecord) {
   const takeMatches = !segRecord.activeTakeId || !rev?.takeId || rev.takeId === segRecord.activeTakeId;
   if (rev && takeMatches && (rev.pendingRetake || rev.verdict === "retake")) return "retake";
   if (status === "completed") {
-    if (rev?.verdict === "pass" && takeMatches) return "passed";
+    if (rev?.verdict === "pass" && takeMatches) {
+      if (rev.reviewScope === "agent_auto" || rev.humanAudioVerified === false) {
+        return "agent_passed";
+      }
+      return "passed";
+    }
     return "pending";
   }
   return status === "running" ? "running" : (status === "failed" ? "failed" : "draft");
+}
+
+export function resolveSegmentReviewBreakdown(segRecord) {
+  const overall = resolveSegmentReviewStatus(segRecord);
+  const rev = segRecord?.director_review;
+  const takeMatches = !segRecord?.activeTakeId || !rev?.takeId || rev.takeId === segRecord.activeTakeId;
+  const activeTake = Array.isArray(segRecord?.takes) && segRecord?.activeTakeId
+    ? segRecord.takes.find((t) => t?.takeId === segRecord.activeTakeId)
+    : null;
+  const vr = activeTake?.visualReview || segRecord?.visualReview || segRecord?.visual_review || null;
+  const ar = activeTake?.audioReview || segRecord?.audioReview || null;
+  const autoStatus = (r) => {
+    if (!r || typeof r !== "object") return "pending";
+    if (r.ok === false) return "skipped";
+    if (r.passed === true) return "passed";
+    if (r.passed === false) return "failed";
+    return "pending";
+  };
+  return {
+    overall,
+    autoVisual: autoStatus(vr),
+    autoAudioAsr: autoStatus(ar),
+    agentVerified: overall === "passed" || overall === "agent_passed",
+    humanAudioVerified: overall === "passed",
+    pendingHumanAudio: overall === "agent_passed",
+    reviewScope: rev && takeMatches ? (rev.reviewScope || (rev.verdict === "pass" ? "full" : null)) : null,
+  };
 }
 
 function compactStoryReview(review) {

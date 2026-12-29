@@ -570,7 +570,19 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     ? inputs.audio_limiter
     : ((hasClippingRisk || bgmAudio || normalizedSfx.length > 0 || normalizedDub.length > 0 || normalizedOverlays.length > 0 || normalizedFx.length > 0 || autoJCutSec > 0) ? true : undefined);
 
-  const unreviewedSegments = segments.filter((segId) => resolveSegmentReviewStatus(target.segments?.[segId]) !== "passed");
+  const rawReviewGate = typeof inputs.review_gate === "string" ? inputs.review_gate.trim().toLowerCase() : "";
+  if (rawReviewGate && rawReviewGate !== "none" && rawReviewGate !== "agent_auto" && rawReviewGate !== "full") {
+    throw new Error("review_gate 只接受 none、agent_auto 或 full");
+  }
+  const reviewGate = rawReviewGate || (inputs.require_reviewed === true ? "full" : "none");
+  const unreviewedSegments = segments.filter((segId) => {
+    const status = resolveSegmentReviewStatus(target.segments?.[segId]);
+    return status !== "passed" && status !== "agent_passed";
+  });
+  const pendingHumanAudioSegments = segments.filter(
+    (segId) => resolveSegmentReviewStatus(target.segments?.[segId]) === "agent_passed",
+  );
+  const notFullyReviewedSegments = [...unreviewedSegments, ...pendingHumanAudioSegments];
   const blockerSegments = segments.filter((segId) => {
     const seg = target.segments?.[segId];
     const activeTake = Array.isArray(seg?.takes) && seg?.activeTakeId
@@ -585,13 +597,33 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       `合片拦截：分段 ${blockerSegments.join("、")} 的当前选片未通过自动视听审片（画面或声音存在 blocker）；请先重拍或切回通过的 take，若确需强行合片做粗剪预览，请显式传入 allow_blocker_segments: true。`,
     );
   }
-  if (inputs.require_reviewed === true && unreviewedSegments.length > 0) {
+  if (reviewGate === "full" && notFullyReviewedSegments.length > 0) {
+    const gateLabel = inputs.require_reviewed === true ? "require_reviewed=true" : "review_gate=full";
+    const details = [];
+    if (unreviewedSegments.length > 0) {
+      details.push(`未审片分段 ${unreviewedSegments.join("、")}`);
+    }
+    if (pendingHumanAudioSegments.length > 0) {
+      details.push(`仅通过 Agent 自动核验、待人工实听签收分段 ${pendingHumanAudioSegments.join("、")}`);
+    }
     throw new Error(
-      `合片拦截（require_reviewed=true）：分段 ${unreviewedSegments.join("、")} 尚未通过 review_segment 视频审查；请先查看 openingSheet/contactSheet 并实听音轨后调用 review_segment(review_verdict="pass")。`,
+      `合片拦截（${gateLabel}）：${details.join("；")}；请完成 review_segment（人工实听签收传 review_scope="human_audio"），或若无需人工实听可改为 review_gate="agent_auto"。`,
     );
   }
-  const reviewWarning = unreviewedSegments.length > 0
-    ? `提示：本次合片包含 ${unreviewedSegments.length} 个未通过当前版本视频审查的分段（${unreviewedSegments.join("、")}），建议先调用 review_segment 核验开场密集帧与音轨。`
+  if (reviewGate === "agent_auto" && unreviewedSegments.length > 0) {
+    throw new Error(
+      `合片拦截（review_gate=agent_auto）：分段 ${unreviewedSegments.join("、")} 尚未完成 Agent 审片核验；请先调用 review_segment(review_verdict="pass", review_scope="agent_auto")。`,
+    );
+  }
+  const warningParts = [];
+  if (unreviewedSegments.length > 0) {
+    warningParts.push(`包含 ${unreviewedSegments.length} 个未审片分段（${unreviewedSegments.join("、")}）`);
+  }
+  if (pendingHumanAudioSegments.length > 0) {
+    warningParts.push(`包含 ${pendingHumanAudioSegments.length} 个仅通过 Agent 核验、待可选人工实听的分段（${pendingHumanAudioSegments.join("、")}）`);
+  }
+  const reviewWarning = warningParts.length > 0
+    ? `提示：本次合片${warningParts.join("，")}，建议按需调用 review_segment 核验。`
     : null;
 
   const exportPlan = {
@@ -643,7 +675,9 @@ export async function rebuildEpisode({ framework, inputs, log }) {
         completedCount: segments.length,
         totalCount: totalRegisteredSegments || segments.length,
       } : {}),
+      reviewGate,
       unreviewedSegments,
+      pendingHumanAudioSegments,
       ...(reviewWarning ? { reviewWarning } : {}),
       ...(autoAudioLimiterReason ? { autoAudioLimiterReason } : {}),
       ...(result.mode ? { mode: result.mode } : {}),

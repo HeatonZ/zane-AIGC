@@ -819,6 +819,17 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(pkgJson.zaneScenePackage.mcp.actions.some((a) => a.action === "review_story" && a.toolName === "review_story")).toBe(true);
     const assembleAction = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "assemble_episode");
     expect(assembleAction.inputFields).toContain("require_reviewed");
+    const declaredInputs = new Map(pkgJson.zaneScenePackage.inputs.map((f) => [f.key, f]));
+    expect(declaredInputs.get("require_reviewed")?.type).toBe("boolean");
+    for (const act of pkgJson.zaneScenePackage.mcp.actions) {
+      for (const key of [...(act.inputFields || []), ...(act.requiredFields || [])]) {
+        expect(declaredInputs.has(key)).toBe(true);
+      }
+    }
+    const produceAction = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.toolName === "produce_segment");
+    expect(produceAction.inputFields).toContain("raw_prompt");
+    expect(produceAction.inputFields).toContain("custom_prompt");
+    expect(produceAction.inputFields).toContain("prompt_mode");
   });
 
   test("v3.4.0 评审回归：剧名含正则元字符不崩溃、无 notes retake 生效、历史 take 审片不污染活跃 take、storyChecklist 读取 detail", async () => {
@@ -2492,15 +2503,18 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     });
     const pkg = createPackage(mock.framework);
 
-    const storyRes = await pkg.run({
-      action: "create_story",
-      inputs: { series: "对白主导剧", episode_no: "1", idea: "退婚立赌当场反杀" },
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "对白主导剧", series_bible: "现代豪门退婚冲突" },
     });
-    const storyCall = mock.sceneCalls.find((c) => c.scene === "story");
-    expect(storyCall.inputValues.premise).toContain("对白驱动对手戏剧本");
-    expect(storyCall.inputValues.style_tone).toContain("对白驱动对手戏剧本");
-    expect(storyCall.inputValues.style_tone).toContain("以对白为主导推进剧情");
-    expect(storyRes.outputs.contentAudit.checks.some((c) => c.dimension === "对白与情绪密度" && !c.passed)).toBe(true);
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "对白主导剧",
+        episode_no: "1",
+        script: "清晨寒风吹过广场，石阶结满白霜，少年缓缓抬头望向天际，袖口被冷风吹得猎猎作响。他停步深吸一口气，目光扫过众人，脚下的青石板发出轻微脆响。远处旗杆在雾气中摇晃，全场一片寂静，没有人开口说话，只有靴底踏过碎冰的声响。",
+      },
+    });
 
     // review_story 应把纯散文剧本拦截在第 4 项（数组总长保持 6）
     const rvStory = await pkg.run({
@@ -2510,29 +2524,6 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(rvStory.outputs.storyChecklist).toHaveLength(6);
     expect(rvStory.outputs.storyChecklist[3].dimension).toContain("对白主导");
     expect(rvStory.outputs.storyChecklist[3].passed).toBe(false);
-
-    // adapt_source 注入 keep_requirements
-    await pkg.run({
-      action: "adapt_source",
-      inputs: { series: "对白主导剧", episode_no: "2", idea: "原著长文正文内容" },
-    });
-    const adaptCall = mock.sceneCalls.find((c) => c.scene === "adapt");
-    expect(adaptCall.inputValues.keep_requirements).toContain("改编对白主导硬要求");
-
-    // design_plan 单批与多幕分批均注入对白主导硬要求
-    await pkg.run({
-      action: "design_plan",
-      inputs: { series: "对白主导剧", episode_no: "1", target_seconds: 60 },
-    });
-    const singlePlanCall = mock.sceneCalls.filter((c) => c.scene === "plan").pop();
-    expect(singlePlanCall.inputValues.constraints).toContain("策划对白主导与逐字保留硬要求");
-
-    await pkg.run({
-      action: "design_plan",
-      inputs: { series: "对白主导剧", episode_no: "1", episode_seconds: 240 },
-    });
-    const batchPlanCall = mock.sceneCalls.filter((c) => c.scene === "plan").pop();
-    expect(batchPlanCall.inputValues.constraints).toContain("本幕对白密度硬锁");
 
     // generate_storyboard 注入分镜对白保留硬约束
     await pkg.run({
@@ -2991,5 +2982,178 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(retakePrompt).toContain("<d>[Chinese] 小孩子懂什么。</d>");
     expect(retakePrompt).toContain("<d>[Chinese] 账本我早抄完了。</d>");
     expect(retakePrompt).not.toContain("叔父的手，压得挺稳");
+  });
+
+  test("Phase 3: format_preset='neutral' skips drama rules, allows narration/BGM, and passes strict_content_gate", async () => {
+    const { formatStandardPromptBlock, auditEpisodeContent, assertContentGate, resolveFormatPreset } = await import("../lib/format_standards.mjs");
+    expect(resolveFormatPreset("neutral").neutral).toBe(true);
+    expect(resolveFormatPreset("tool_only").key).toBe("neutral");
+    expect(formatStandardPromptBlock("neutral", "storyboard")).toBe("");
+    expect(formatStandardPromptBlock("neutral", "segment", null, { customPrompt: "慢镜记录雨夜" })).toBe("【外部自定义提示词】\n慢镜记录雨夜");
+
+    const audit = auditEpisodeContent({
+      formatPreset: "neutral",
+      storyText: "旁白：平淡的早晨，背景音乐缓缓响起。",
+    });
+    expect(audit.neutralSkipped).toBe(true);
+    expect(audit.level).toBe("neutral_skipped");
+    expect(audit.checks).toEqual([]);
+    expect(() => assertContentGate(audit, true)).not.toThrow();
+
+    const mock = createMockFramework({
+      storyboard: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "storyboard", type: "text", value: "中性分镜" },
+          { key: "boards", type: "json", value: [{ sheet_index: 1, duration_sec: 10, summary: "雨夜长镜", panels: [{ visual: "街景", dialogue: "" }] }] },
+          { key: "images", type: "image_list", value: [{ assetId: "n-sb-1", assetVersion: 1 }] },
+        ],
+      }),
+      video: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [{ key: "video", type: "video_list", value: [{ url: `/api/v1/self/runs/${runId}/media/out.mp4`, kind: "video" }] }],
+      }),
+    });
+    const origWritePlan = mock.framework.localExport.writePlan;
+    let capturedExport = null;
+    mock.framework.localExport.writePlan = async (plan) => {
+      if (plan.kind === "episode-video") {
+        capturedExport = plan;
+        return { url: "/export/neutral.mp4", mode: "nle_master", hasBgm: true };
+      }
+      return origWritePlan(plan);
+    };
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "中性工具剧", series_bible: "记录城市晨昏", format_preset: "neutral" },
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "中性工具剧", episode_no: "1", script: "旁白：清晨起雾，轻柔配乐响起。" },
+    });
+
+    const rv = await pkg.run({
+      action: "review_story",
+      inputs: { series: "中性工具剧", episode_no: "1", review_verdict: "pass", strict_content_gate: true },
+    });
+    expect(rv.outputs.passed).toBe(true);
+    expect(rv.outputs.contentAudit.level).toBe("neutral_skipped");
+
+    await pkg.run({ action: "generate_storyboard", inputs: { series: "中性工具剧", episode_no: "1" } });
+    const sbCall = mock.sceneCalls.find((c) => c.scene === "storyboard");
+    expect(sbCall.inputValues.story).not.toContain("【内容制作标准");
+    expect(sbCall.inputValues.story).not.toContain("【导演阐述与视听语言");
+    expect(sbCall.inputValues.story).not.toContain("分镜对白保留与对白驱动硬约束");
+
+    const prod = await pkg.run({
+      action: "produce_segment",
+      inputs: { series: "中性工具剧", episode_no: "1", segment: "s01", brief: "旁白叙述晨雾", audio_mode: "silent", dry_run: true },
+    });
+    expect(prod.outputs.sceneInputsPreview.prompt).not.toContain("【声音轨硬约束");
+    expect(prod.outputs.sceneInputsPreview.prompt).not.toContain("【导演阐述与视听语言");
+    expect(prod.outputs.sceneInputsPreview.prompt).not.toContain("严禁第三人称旁白");
+
+    await pkg.run({
+      action: "produce_segment",
+      inputs: { series: "中性工具剧", episode_no: "1", segment: "s01", brief: "雨夜长镜", audio_mode: "silent" },
+    });
+    const asm = await pkg.run({
+      action: "assemble_episode",
+      inputs: { series: "中性工具剧", episode_no: "1", bgm_audio: [{ assetId: "bgm-1", assetVersion: 1 }] },
+    });
+    expect(asm.outputs.file).toBe("/export/neutral.mp4");
+    expect(capturedExport.bgmAudio).toBeTruthy();
+  });
+
+  test("Phase 4: review_scope splits agent_auto from human_audio and assemble review_gate enforces each level", async () => {
+    const mock = createMockFramework({
+      video: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [{ key: "video", type: "video_list", value: [{ url: `/api/v1/self/runs/${runId}/media/out.mp4`, kind: "video" }] }],
+      }),
+    });
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "分轨审片门禁剧",
+        series_bible: "现代都市测试",
+        format_preset: "neutral",
+        character_assets: [{ assetId: "c-p4", assetVersion: 1, assetName: "分轨审片门禁剧-主角", voiceRef: "/v/hero.wav" }],
+      },
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "分轨审片门禁剧", episode_no: "1", script: "测试" },
+    });
+    await pkg.run({
+      action: "produce_segment",
+      inputs: {
+        series: "分轨审片门禁剧",
+        episode_no: "1",
+        segment: "s01",
+        brief: "镜头1",
+        audio_mode: "silent",
+        storyboard_image: [{ assetId: "sb-p4", assetVersion: 1 }],
+      },
+    });
+
+    // 1. Agent signs off only automated checks (agent_auto)
+    const agentRev = await pkg.run({
+      action: "review_segment",
+      inputs: { series: "分轨审片门禁剧", episode_no: "1", segment: "s01", review_verdict: "pass", review_scope: "agent_auto" },
+    });
+    expect(agentRev.outputs.reviewStatus).toBe("agent_passed");
+    expect(agentRev.outputs.reviewBreakdown.agentVerified).toBe(true);
+    expect(agentRev.outputs.reviewBreakdown.humanAudioVerified).toBe(false);
+    expect(agentRev.outputs.reviewBreakdown.pendingHumanAudio).toBe(true);
+    expect(agentRev.outputs.nextActionHint).toContain("agent_auto");
+
+    // 2. inspect_episode recommends assemble_episode(review_gate="agent_auto"), NOT looping back to review_segment
+    const insp1 = await pkg.run({
+      action: "inspect_episode",
+      inputs: { series: "分轨审片门禁剧", episode_no: "1" },
+    });
+    expect(insp1.outputs.segments[0].reviewStatus).toBe("agent_passed");
+    expect(insp1.outputs.segments[0].reviewBreakdown.pendingHumanAudio).toBe(true);
+    expect(insp1.outputs.stages.segmentsAgentReviewed).toBe(1);
+    expect(insp1.outputs.stages.segmentsReviewed).toBe(0);
+    expect(insp1.outputs.pendingHumanAudioSegments).toEqual(["s01"]);
+    expect(insp1.outputs.nextRecommendedAction.tool).toBe("assemble_episode");
+    expect(insp1.outputs.nextRecommendedAction.suggestedArgs.review_gate).toBe("agent_auto");
+
+    // 3. review_gate="full" blocks pending human audio; review_gate="agent_auto" passes and reports pendingHumanAudioSegments
+    await expect(
+      pkg.run({ action: "assemble_episode", inputs: { series: "分轨审片门禁剧", episode_no: "1", review_gate: "full" } }),
+    ).rejects.toThrow("human_audio");
+    const asmAuto = await pkg.run({
+      action: "assemble_episode",
+      inputs: { series: "分轨审片门禁剧", episode_no: "1", review_gate: "agent_auto" },
+    });
+    expect(asmAuto.outputs.reviewGate).toBe("agent_auto");
+    expect(asmAuto.outputs.pendingHumanAudioSegments).toEqual(["s01"]);
+    expect(asmAuto.outputs.unreviewedSegments).toEqual([]);
+
+    // 4. Human listening sign-off upgrades agent_passed -> passed, clearing review_gate="full"
+    const humanRev = await pkg.run({
+      action: "review_segment",
+      inputs: { series: "分轨审片门禁剧", episode_no: "1", segment: "s01", review_verdict: "pass", review_scope: "human_audio" },
+    });
+    expect(humanRev.outputs.reviewStatus).toBe("passed");
+    expect(humanRev.outputs.reviewBreakdown.humanAudioVerified).toBe(true);
+    expect(humanRev.outputs.directorReview.humanAudioSignedOffAt).toBeTruthy();
+
+    const asmFull = await pkg.run({
+      action: "assemble_episode",
+      inputs: { series: "分轨审片门禁剧", episode_no: "1", review_gate: "full" },
+    });
+    expect(asmFull.outputs.reviewGate).toBe("full");
+    expect(asmFull.outputs.pendingHumanAudioSegments).toEqual([]);
   });
 });
