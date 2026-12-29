@@ -10,7 +10,7 @@ import hashlib
 from pathlib import Path
 import re
 from typing import Any, Protocol
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 import uuid
 
 from backend.core.errors import ApiError
@@ -46,6 +46,7 @@ _IMAGE_INPUT_TYPES = frozenset({"image", "image_list"})
 _UNSAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _SAFE_SUFFIX_RE = re.compile(r"^\.[A-Za-z0-9]{1,8}$")
 _RUN_MEDIA_URL_RE = re.compile(r"^/api/(?:v1(?:/self)?|workflows)/runs/([^/]+)/media/([^/?#]+)$")
+_ASSET_MEDIA_URL_RE = re.compile(r"^/api/v1(?:/self)?/assets/([^/]+)/versions/(\d+)/media$")
 _DATA_URL_RE = re.compile(r"^data:([^;,]+);base64,(.+)$", re.IGNORECASE | re.DOTALL)
 MAX_INLINE_IMAGE_BYTES = 25 * 1024 * 1024
 MAX_CROSS_RUN_IMAGE_BYTES = 50 * 1024 * 1024
@@ -60,19 +61,48 @@ _EXT_BY_MIME = {
     "image/svg+xml": ".svg",
 }
 
-
 def _declared_image_keys(workflow: dict[str, Any]) -> set[str]:
     keys: set[str] = set()
-    fields = workflow.get("inputs") if isinstance(workflow, dict) else None
-    if not isinstance(fields, list):
+    if not isinstance(workflow, dict):
         return keys
-    for field in fields:
-        if not isinstance(field, dict):
-            continue
-        key = field.get("key")
-        field_type = str(field.get("type") or "").lower()
-        if isinstance(key, str) and key and field_type in _IMAGE_INPUT_TYPES:
-            keys.add(key)
+    fields = workflow.get("inputs")
+    if isinstance(fields, list):
+        for field in fields:
+            if not isinstance(field, dict):
+                continue
+            key = field.get("key")
+            field_type = str(field.get("type") or "").lower()
+            if isinstance(key, str) and key and field_type in _IMAGE_INPUT_TYPES:
+                keys.add(key)
+    steps = workflow.get("steps")
+    if isinstance(steps, list):
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            cfg = step.get("capabilityConfig")
+            ref_mappings = cfg.get("referenceImages") if isinstance(cfg, dict) else None
+            if not isinstance(ref_mappings, list):
+                continue
+            mapped_input_keys = {
+                str(entry.get("inputKey") or "").strip()
+                for entry in ref_mappings
+                if isinstance(entry, dict) and str(entry.get("inputKey") or "").strip()
+            }
+            if not mapped_input_keys:
+                continue
+            step_inputs = step.get("inputs")
+            if not isinstance(step_inputs, list):
+                continue
+            for item in step_inputs:
+                if not isinstance(item, dict):
+                    continue
+                if str(item.get("key") or "").strip() not in mapped_input_keys:
+                    continue
+                source_ref = str(item.get("sourceRef") or "").strip()
+                if source_ref.startswith("input."):
+                    root_key = source_ref[len("input.") :].split(".", 1)[0].strip()
+                    if root_key:
+                        keys.add(root_key)
     return keys
 
 
@@ -81,7 +111,52 @@ def _is_non_image_media_dict(value: dict[str, Any]) -> bool:
     return isinstance(raw_kind, str) and raw_kind not in ("", "image", "media")
 
 
+def _extract_api_path(raw: str) -> str | None:
+    text = raw.strip()
+    if not text:
+        return None
+    if text.startswith("/"):
+        return urlsplit(text).path
+    if text.lower().startswith(("http://", "https://")):
+        parsed = urlsplit(text)
+        if parsed.scheme in ("http", "https") and parsed.hostname and not parsed.username and not parsed.password:
+            return parsed.path
+    return None
+
+
+def _extract_url_value(value: Any, *, include_preview_url: bool = False) -> str | None:
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, dict) or _is_non_image_media_dict(value):
+        return None
+    locator = value.get("locator")
+    if isinstance(locator, dict):
+        if locator.get("type") == "url" and isinstance(locator.get("value"), str):
+            return locator["value"]
+        return None
+    if isinstance(value.get("url"), str):
+        return value["url"]
+    if include_preview_url and isinstance(value.get("previewUrl"), str):
+        return value["previewUrl"]
+    return None
+
+
 def _asset_reference(value: Any, *, field: str) -> tuple[str, int] | None:
+    raw_url = _extract_url_value(value, include_preview_url=True)
+    if isinstance(raw_url, str):
+        api_path = _extract_api_path(raw_url)
+        if api_path:
+            match = _ASSET_MEDIA_URL_RE.fullmatch(api_path)
+            if match is not None:
+                asset_id = unquote(match.group(1)).strip()
+                version = int(match.group(2))
+                if not asset_id or version < 1:
+                    raise ApiError(
+                        400,
+                        "INVALID_ASSET_REFERENCE",
+                        f"输入字段 {field} 的参考素材必须同时提供 assetId 与正整数 assetVersion",
+                    )
+                return asset_id, version
     if not isinstance(value, dict):
         return None
     # An existing path/url/dataUrl locator is not an asset reference; never replace it as one.
@@ -127,24 +202,14 @@ def _inline_data_url(value: Any) -> str | None:
     if isinstance(raw_url, str) and raw_url.lstrip().lower().startswith("data:"):
         return raw_url
     return None
-
-
 def _cross_run_media_ref(value: Any, *, current_run_id: str) -> tuple[str, str] | None:
-    url: str | None = None
-    if isinstance(value, str):
-        url = value
-    elif isinstance(value, dict):
-        if _is_non_image_media_dict(value):
-            return None
-        locator = value.get("locator")
-        if isinstance(locator, dict):
-            if locator.get("type") == "url" and isinstance(locator.get("value"), str):
-                url = locator["value"]
-        elif isinstance(value.get("url"), str):
-            url = value["url"]
+    url = _extract_url_value(value)
     if not isinstance(url, str):
         return None
-    match = _RUN_MEDIA_URL_RE.fullmatch(url.strip())
+    api_path = _extract_api_path(url)
+    if not api_path:
+        return None
+    match = _RUN_MEDIA_URL_RE.fullmatch(api_path)
     if match is None:
         return None
     src_run_id = match.group(1)
@@ -153,6 +218,7 @@ def _cross_run_media_ref(value: Any, *, current_run_id: str) -> tuple[str, str] 
     filename = unquote(match.group(2)).strip()
     if not filename or "/" in filename or "\\" in filename or filename in (".", "..") or "\0" in filename:
         raise ApiError(400, "INVALID_MEDIA_REFERENCE", "跨运行媒体文件名无效")
+    return src_run_id, filename
     return src_run_id, filename
 
 

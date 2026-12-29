@@ -395,6 +395,77 @@ class _AssetSubmitTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(resolved), 1)
         self.assertEqual(resolved[0].read_bytes(), self.v1)
         self.assertIn(rerun.runId, rerun_inputs["images"][0]["locator"]["value"])
+    async def test_full_origin_cross_run_and_asset_media_urls_are_materialized(self) -> None:
+        src_run = await self._submit({"images": [{"assetId": "CHAR_FIXTURE", "assetVersion": 1}]})
+        src_inputs = await self._submission(src_run.runId)
+        rel_run_url = src_inputs["images"][0]["locator"]["value"]
+        full_run_url = f"http://127.0.0.1:8799{rel_run_url}"
+
+        dst_run = await self._submit(
+            {
+                "images": [
+                    full_run_url,
+                    "/api/v1/assets/CHAR_FIXTURE/versions/2/media",
+                    "http://127.0.0.1:8799/api/v1/assets/CHAR_FIXTURE/versions/1/media",
+                    {"url": "/api/v1/assets/CHAR_FIXTURE/versions/2/media"},
+                    {"assetId": "CHAR_FIXTURE", "assetVersion": 1, "previewUrl": "/api/v1/assets/CHAR_FIXTURE/versions/1/media"},
+                ]
+            }
+        )
+        dst_inputs = await self._submission(dst_run.runId)
+        resolved = resolve_media_files(
+            dst_inputs["images"],
+            kind="image",
+            run_dir=self.data_dir / "runs" / dst_run.runId,
+            max_items=9,
+        )
+        self.assertEqual([p.read_bytes() for p in resolved], [self.v1, self.v2, self.v1, self.v2, self.v1])
+        for item in dst_inputs["images"]:
+            self.assertIn(dst_run.runId, item["locator"]["value"])
+
+        # Foreign user cannot use full-origin cross-run URL or asset media URL of another user.
+        with self.assertRaises(ApiError) as caught_run:
+            await self._submit({"images": [full_run_url]}, principal=self.other)
+        self.assertEqual(caught_run.exception.code, "OBJECT_NOT_FOUND")
+
+        with self.assertRaises(ApiError) as caught_asset:
+            await self._submit({"images": ["/api/v1/assets/CHAR_FIXTURE/versions/1/media"]}, principal=self.other)
+        self.assertEqual(caught_asset.exception.code, "OBJECT_NOT_FOUND")
+
+    async def test_mcp_step_reference_images_custom_input_key_is_materialized(self) -> None:
+        req = SubmitRunRequest(
+            runId=str(uuid4()),
+            projectKey="asset-ref-test",
+            sceneId="custom_mcp_scene",
+            workflow={
+                "inputs": [{"key": "custom_refs", "type": "json"}],
+                "steps": [
+                    {
+                        "id": "mcp_gen",
+                        "capability": "core.mcp_tool",
+                        "inputs": [{"key": "refs", "sourceRef": "input.custom_refs"}],
+                        "capabilityConfig": {
+                            "connectionId": "magpie",
+                            "toolName": "generate_image",
+                            "referenceImages": [{"inputKey": "refs", "argument": "reference_images", "mode": "data_url"}],
+                        },
+                    }
+                ],
+            },
+            inputValues={"custom_refs": ["http://127.0.0.1:8799/api/v1/assets/CHAR_FIXTURE/versions/2/media"]},
+        )
+        run = await self.service.submit_run(
+            req, owner_user_id=self.user.user_id, enforce_user_cap=False, principal=self.user
+        )
+        inputs = await self._submission(run.runId)
+        resolved = resolve_media_files(
+            inputs["custom_refs"],
+            kind="image",
+            run_dir=self.data_dir / "runs" / run.runId,
+            max_items=4,
+        )
+        self.assertEqual([p.read_bytes() for p in resolved], [self.v2])
+
 
 
 if __name__ == "__main__":

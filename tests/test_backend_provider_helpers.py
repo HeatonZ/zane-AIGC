@@ -78,6 +78,11 @@ class ArchivedInputTests(unittest.TestCase):
                 ({"mediaKind": "image", "locator": {"type": "url", "value": f"/api/v1/runs/{RUN_ID}/media/result.png"}}, [output.resolve()]),
                 ({"items": [{"locator": {"type": "url", "value": f"/api/workflows/runs/{RUN_ID}/media/result.png"}}]}, [output.resolve()]),
                 ([str(output), str(upload), str(output)], [output.resolve(), upload.resolve(), output.resolve()]),
+                (f"/api/v1/runs/{RUN_ID}/media/result.png", [output.resolve()]),
+                (f"/api/v1/self/runs/{RUN_ID}/media/result.png", [output.resolve()]),
+                (f"http://127.0.0.1:8799/api/v1/runs/{RUN_ID}/media/result.png", [output.resolve()]),
+                ({"url": f"/api/v1/runs/{RUN_ID}/media/result.png"}, [output.resolve()]),
+                ([helper.media_collection("image", ["result.png"], RUN_ID)], [output.resolve()]),
             ]
             for value, expected in cases:
                 with self.subTest(value=value):
