@@ -328,6 +328,76 @@ class EditingPlanRuntimeTests(unittest.IsolatedAsyncioTestCase):
             result = await self._compose(emit=True)
         self.assertFalse(any("CONCAT_MCP_ROOTS" in warning for warning in result["editingPlan"]["warnings"]))
 
+    async def test_plan_only_writes_plan_and_otio_without_rendering_mp4(self) -> None:
+        plan = {
+            "kind": "episode-video",
+            "title": "零渲染导出测试",
+            "segments": [dict(self.segment)],
+            "keepOriginalAudio": True,
+            "audioLimiter": False,
+            "planOnly": True,
+            "emitEditingPlan": True,
+            "emitOtio": True,
+        }
+        with mock.patch("backend.domains.packages.episode_video_export.run_process") as run_proc, \
+             mock.patch("backend.domains.packages.episode_video_export.concat_backend.export_episode") as concat_export:
+            result = await self.runtime._compose_episode(plan, self.execution)
+        run_proc.assert_not_called()
+        concat_export.assert_not_called()
+        self.assertEqual(result["mode"], "editing_plan_only")
+        self.assertEqual(result["segments"], 2)
+        self.assertFalse((self.export_dir / "episode.mp4").exists())
+        self.assertTrue((self.export_dir / "editing_plan_v1.json").is_file())
+        self.assertTrue((self.export_dir / "episode.otio").is_file())
+        self.assertTrue((self.export_dir / "editing_media").is_dir())
+        otio_receipt = result["editingPlan"]["otio"]
+        self.assertEqual(result["otio"], otio_receipt)
+        self.assertEqual(otio_receipt["schema"], "OTIO.Timeline.1")
+        self.assertEqual(
+            otio_receipt["url"],
+            "/api/v1/self/packages/drama_studio/runs/editing-plan-run/export?" + urlencode({"file": "episode.otio"}),
+        )
+        otio_bytes = (self.export_dir / "episode.otio").read_bytes()
+        self.assertEqual(otio_receipt["sha256"], hashlib.sha256(otio_bytes).hexdigest())
+        self.assertEqual(json.loads(otio_bytes)["OTIO_SCHEMA"], "Timeline.1")
+
+    async def test_plan_only_emit_otio_false_skips_otio(self) -> None:
+        plan = {
+            "kind": "episode-video",
+            "title": "仅计划导出",
+            "segments": [dict(self.segment)],
+            "planOnly": True,
+            "emitEditingPlan": True,
+            "emitOtio": False,
+        }
+        with mock.patch("backend.domains.packages.episode_video_export.run_process") as run_proc:
+            result = await self.runtime._compose_episode(plan, self.execution)
+        run_proc.assert_not_called()
+        self.assertEqual(result["mode"], "editing_plan_only")
+        self.assertFalse((self.export_dir / "episode.mp4").exists())
+        self.assertTrue((self.export_dir / "editing_plan_v1.json").is_file())
+        self.assertFalse((self.export_dir / "episode.otio").exists())
+        self.assertNotIn("otio", result)
+        self.assertNotIn("otio", result["editingPlan"])
+
+    async def test_ffmpeg_emit_otio_true_writes_both_plan_and_otio(self) -> None:
+        plan = {
+            "kind": "episode-video",
+            "title": "合片顺带导出OTIO",
+            "segments": [dict(self.segment)],
+            "keepOriginalAudio": True,
+            "audioLimiter": False,
+            "exportBackend": "ffmpeg",
+            "emitEditingPlan": True,
+            "emitOtio": True,
+        }
+        result = await self.runtime._compose_episode(plan, self.execution)
+        self.assertEqual(result["mode"], "concat_copy")
+        self.assertTrue((self.export_dir / "episode.mp4").is_file())
+        self.assertTrue((self.export_dir / "editing_plan_v1.json").is_file())
+        self.assertTrue((self.export_dir / "episode.otio").is_file())
+        self.assertEqual(result["editingPlan"]["otio"]["schema"], "OTIO.Timeline.1")
+
 
 def quote_name(name: str) -> str:
     from urllib.parse import quote

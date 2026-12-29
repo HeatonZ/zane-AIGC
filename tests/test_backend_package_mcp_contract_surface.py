@@ -76,9 +76,12 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # drama_studio v3.8.4–v3.9.0 exposes require_reviewed/raw_prompt/custom_prompt/prompt_mode,
     # marks generate_storyboard billable, clarifies review_segment audio boundaries, adds neutral preset,
     # nested JSON schemas, review_scope/review_gate, and sets idempotentHint=not billable.
-    "combined": "ba7864819d6404fbef77f674e009b9caa835339d1dad3dbafffffff5c45de6fc",
+    # drama_studio v3.10.0 adds emit_otio and zero-render export_editing_plan, and
+    # clarifies the light-assembly boundary in assemble_episode description;
+    # refresh projected_actions/combined only.
+    "combined": "4e3c6f2564e873fe04a9cfc8c9a596e32138964c6baff064c9d7541e82821436",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "7b29b82cd079730dc7654cdee59007f76aab9a61cb95325cef1967e824d6ae0b",
+    "projected_actions": "a957850b576461182347c2d078751e5ca54fd6a9719d84ab5e5b5d2107c69521",
     "projected_resources": "97f5c1d56072309286a7ed5c26907529aa033c0394287463725dc5186b34817e",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

@@ -259,12 +259,8 @@ function prioritizeUpscaledFiles(files) {
   return [files[upscaledIdx], ...files.slice(0, upscaledIdx), ...files.slice(upscaledIdx + 1)];
 }
 
-export async function rebuildEpisode({ framework, inputs, log }) {
+async function prepareEpisodeAssembly({ framework, inputs, log }) {
   rejectAutomaticSfx(inputs);
-  const exportBackend = inputs.export_backend == null || inputs.export_backend === "" ? "concat" : inputs.export_backend;
-  if (exportBackend !== "ffmpeg" && exportBackend !== "concat") {
-    throw new Error("export_backend 只接受 ffmpeg 或 concat（留空默认 concat）");
-  }
   const series = safeId(inputs.series, "剧集名");
   const episodeNo = safeId(inputs.episode_no, "集号");
   const key = episodeKey(series, episodeNo);
@@ -293,7 +289,12 @@ export async function rebuildEpisode({ framework, inputs, log }) {
   let editingPlanImport = null;
   let editingPlanCaptionOverlays = [];
   let editingPlanHasCaptions = false;
-  const editingPlanWarnings = [];
+  const warnings = [];
+  if (rawFx.length > 0) {
+    const fxWarning = "fx_events 为历史兼容参数：工作台剪辑已封顶于轻量合片，复杂画面特效与精剪请使用 export_editing_plan 导出工程至外部 NLE 或独立剪辑工具。";
+    warnings.push(fxWarning);
+    log("warn", fxWarning, { episodeKey: key });
+  }
   if (editingPlanProvided) {
     const imported = buildEditingPlanImport(parseEditingPlanInput(inputs.editing_plan), target);
     rawClips = imported.clips;
@@ -306,7 +307,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     };
     if (imported.usedOrderFallback) {
       const warning = "used_order_fallback: editing_plan 媒体名无法唯一映射到本集已完成分段，已按 clips 顺序与分段顺序一一对应";
-      editingPlanWarnings.push(warning);
+      warnings.push(warning);
       log("warn", warning, { episodeKey: key });
     }
   }
@@ -626,7 +627,7 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     ? `提示：本次合片${warningParts.join("，")}，建议按需调用 review_segment 核验。`
     : null;
 
-  const exportPlan = {
+  const exportPlanBase = {
     kind: "episode-video",
     title: target.label || episodeLabel(series, episodeNo),
     segments: planSegments.map(seg => ({ ...seg, ...(seg.keepOriginalAudio ? { keepOriginalAudio: true } : {}) })),
@@ -639,47 +640,133 @@ export async function rebuildEpisode({ framework, inputs, log }) {
     ...(normalizedSfx.length ? { sfxTracks: normalizedSfx.map(({ audio, startSec, volume }) => ({ audio, startSec, volume })) } : {}),
     ...(normalizedDub.length ? { dubTracks: normalizedDub.map(({ audio, startSec, durationSec, volume, replaceMode }) => ({ audio, startSec, ...(durationSec != null ? { durationSec } : {}), volume, replaceMode })) } : {}),
     ...(audioLimiter !== undefined ? { audioLimiter } : {}),
-    ...(inputs.emit_editing_plan === true ? { emitEditingPlan: true } : {}),
+  };
+
+  return {
+    series,
+    episodeNo,
+    key,
+    storeKey,
+    revision,
+    segments,
+    allowPartial,
+    skippedSegments,
+    totalRegisteredSegments,
+    editingPlanImport,
+    warnings,
+    reviewGate,
+    unreviewedSegments,
+    pendingHumanAudioSegments,
+    reviewWarning,
+    autoAudioLimiterReason,
+    normalizedSfx,
+    normalizedFx,
+    normalizedDub,
+    exportPlanBase,
+  };
+}
+
+export async function exportEditingPlan({ framework, inputs, log }) {
+  const prep = await prepareEpisodeAssembly({ framework, inputs, log });
+  const exportPlan = {
+    ...prep.exportPlanBase,
+    planOnly: true,
+    emitEditingPlan: true,
+    emitOtio: inputs.emit_otio !== false,
+  };
+
+  const result = await framework.localExport.writePlan(exportPlan);
+
+  const current = await loadDoc(framework, prep.storeKey, () => createEmptyEpisode(prep.series, prep.episodeNo));
+  if (current.revision !== prep.revision) {
+    throw new Error("导出剪辑工程期间工程账发生变化，请按当前选片重新导出");
+  }
+
+  Object.assign(current.value, {
+    lastEditingPlanAt: new Date().toISOString(),
+    lastEditingPlan: result.editingPlan,
+  });
+  await framework.store.set(prep.storeKey, current.value, { expectedRevision: prep.revision });
+  await syncSummary(framework, current.value, log);
+
+  log("info", "零渲染剪辑工程导出完成", { episodeKey: prep.key, segments: prep.segments, mode: "editing_plan_only" });
+  return {
+    outputs: {
+      action: "export_editing_plan",
+      episodeKey: prep.key,
+      segments: prep.segments,
+      mode: "editing_plan_only",
+      editingPlan: result.editingPlan,
+      ...(result.editingPlan?.otio ? { otio: result.editingPlan.otio } : {}),
+      ...(prep.editingPlanImport ? { editingPlanImport: prep.editingPlanImport } : {}),
+      ...(prep.warnings.length ? { warnings: prep.warnings } : {}),
+      ...(prep.allowPartial ? {
+        isPartial: prep.skippedSegments.length > 0,
+        skippedSegments: prep.skippedSegments,
+        completedCount: prep.segments.length,
+        totalCount: prep.totalRegisteredSegments || prep.segments.length,
+      } : {}),
+      reviewGate: prep.reviewGate,
+      unreviewedSegments: prep.unreviewedSegments,
+      pendingHumanAudioSegments: prep.pendingHumanAudioSegments,
+      ...(prep.reviewWarning ? { reviewWarning: prep.reviewWarning } : {}),
+    },
+  };
+}
+
+export async function rebuildEpisode({ framework, inputs, log }) {
+  const exportBackend = inputs.export_backend == null || inputs.export_backend === "" ? "concat" : inputs.export_backend;
+  if (exportBackend !== "ffmpeg" && exportBackend !== "concat") {
+    throw new Error("export_backend 只接受 ffmpeg 或 concat（留空默认 concat）");
+  }
+  const prep = await prepareEpisodeAssembly({ framework, inputs, log });
+  const emitOtio = inputs.emit_otio === true;
+  const emitEditingPlan = inputs.emit_editing_plan === true || emitOtio;
+
+  const exportPlan = {
+    ...prep.exportPlanBase,
+    ...(emitEditingPlan ? { emitEditingPlan: true } : {}),
+    ...(emitOtio ? { emitOtio: true } : {}),
     ...(exportBackend === "ffmpeg" ? { exportBackend } : { exportBackend, exportBackendFallback: inputs.export_backend_fallback !== false }),
   };
 
   const result = await framework.localExport.writePlan(exportPlan);
 
-  const current = await loadDoc(framework, storeKey, () => createEmptyEpisode(series, episodeNo));
-  if (current.revision !== revision) {
+  const current = await loadDoc(framework, prep.storeKey, () => createEmptyEpisode(prep.series, prep.episodeNo));
+  if (current.revision !== prep.revision) {
     throw new Error("拼片期间工程账发生变化，请按当前选片重新拼接");
   }
 
   Object.assign(current.value, {
     mergedAt: new Date().toISOString(),
     mergedFile: result.url,
-    mergedSegments: segments,
+    mergedSegments: prep.segments,
     ...(result.qc ? { mergedQc: result.qc } : {}),
   });
-  await framework.store.set(storeKey, current.value, { expectedRevision: revision });
+  await framework.store.set(prep.storeKey, current.value, { expectedRevision: prep.revision });
   await syncSummary(framework, current.value, log);
 
-  log("info", "整集拼片完成", { episodeKey: key, segments, mode: result.mode || "concat_copy" });
+  log("info", "整集拼片完成", { episodeKey: prep.key, segments: prep.segments, mode: result.mode || "concat_copy" });
   return {
     outputs: {
       action: "rebuild_episode",
-      episodeKey: key,
+      episodeKey: prep.key,
       file: result.url,
       result: [result.url],
-      segments,
-      ...(editingPlanImport ? { editingPlanImport } : {}),
-      ...(editingPlanWarnings.length ? { warnings: editingPlanWarnings } : {}),
-      ...(allowPartial ? {
-        isPartial: skippedSegments.length > 0,
-        skippedSegments,
-        completedCount: segments.length,
-        totalCount: totalRegisteredSegments || segments.length,
+      segments: prep.segments,
+      ...(prep.editingPlanImport ? { editingPlanImport: prep.editingPlanImport } : {}),
+      ...(prep.warnings.length ? { warnings: prep.warnings } : {}),
+      ...(prep.allowPartial ? {
+        isPartial: prep.skippedSegments.length > 0,
+        skippedSegments: prep.skippedSegments,
+        completedCount: prep.segments.length,
+        totalCount: prep.totalRegisteredSegments || prep.segments.length,
       } : {}),
-      reviewGate,
-      unreviewedSegments,
-      pendingHumanAudioSegments,
-      ...(reviewWarning ? { reviewWarning } : {}),
-      ...(autoAudioLimiterReason ? { autoAudioLimiterReason } : {}),
+      reviewGate: prep.reviewGate,
+      unreviewedSegments: prep.unreviewedSegments,
+      pendingHumanAudioSegments: prep.pendingHumanAudioSegments,
+      ...(prep.reviewWarning ? { reviewWarning: prep.reviewWarning } : {}),
+      ...(prep.autoAudioLimiterReason ? { autoAudioLimiterReason: prep.autoAudioLimiterReason } : {}),
       ...(result.mode ? { mode: result.mode } : {}),
       ...(result.durationSec != null ? { durationSec: result.durationSec } : {}),
       ...(result.overlayCount != null ? { overlayCount: result.overlayCount } : {}),
@@ -690,14 +777,15 @@ export async function rebuildEpisode({ framework, inputs, log }) {
       ...(result.clipAudio ? { clipAudio: result.clipAudio } : {}),
       ...(result.fxCount != null ? { fxCount: result.fxCount } : {}),
       ...(result.dubCount != null ? { dubCount: result.dubCount } : {}),
-      ...(normalizedSfx.length ? { sfxTimeline: normalizedSfx.map(({ startSec, volume, segment, anchor }) => ({ startSec, volume, ...(segment ? { segment, anchor } : {}) })) } : {}),
-      ...(normalizedFx.length ? { fxTimeline: normalizedFx.map(({ type, startSec, durationSec, intensity, segment, anchor }) => ({ type, startSec, durationSec, intensity, ...(segment ? { segment, anchor } : {}) })) } : {}),
-      ...(normalizedDub.length ? { dubTimeline: normalizedDub.map(({ startSec, durationSec, volume, replaceMode, segment, anchor }) => ({ startSec, ...(durationSec != null ? { durationSec } : {}), volume, replaceMode, ...(segment ? { segment, anchor } : {}) })) } : {}),
+      ...(prep.normalizedSfx.length ? { sfxTimeline: prep.normalizedSfx.map(({ startSec, volume, segment, anchor }) => ({ startSec, volume, ...(segment ? { segment, anchor } : {}) })) } : {}),
+      ...(prep.normalizedFx.length ? { fxTimeline: prep.normalizedFx.map(({ type, startSec, durationSec, intensity, segment, anchor }) => ({ type, startSec, durationSec, intensity, ...(segment ? { segment, anchor } : {}) })) } : {}),
+      ...(prep.normalizedDub.length ? { dubTimeline: prep.normalizedDub.map(({ startSec, durationSec, volume, replaceMode, segment, anchor }) => ({ startSec, ...(durationSec != null ? { durationSec } : {}), volume, replaceMode, ...(segment ? { segment, anchor } : {}) })) } : {}),
       ...(result.audioLimiter != null ? { audioLimiter: result.audioLimiter } : {}),
       ...(result.effectiveJCutSec != null ? { effectiveJCutSec: result.effectiveJCutSec } : {}),
       ...(result.effectiveLCutSec != null ? { effectiveLCutSec: result.effectiveLCutSec } : {}),
       ...(result.qc ? { qc: result.qc } : {}),
       ...(result.editingPlan ? { editingPlan: result.editingPlan } : {}),
+      ...(result.editingPlan?.otio ? { otio: result.editingPlan.otio } : {}),
       ...(result.exportBackend ? { exportBackend: result.exportBackend } : {}),
       ...(result.editResult ? { editResult: result.editResult } : {}),
       ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),

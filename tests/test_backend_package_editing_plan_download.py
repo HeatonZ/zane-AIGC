@@ -128,6 +128,26 @@ class EditingPlanDownloadTests(unittest.IsolatedAsyncioTestCase):
             denied = await self.client.get(self.url, params={"file": filename})
             self.assertEqual(denied.status_code, 404, denied.text)
 
+    async def test_episode_otio_download_is_json_head_and_owner_scoped(self) -> None:
+        otio_bytes = b'{"OTIO_SCHEMA":"Timeline.1","name":"demo"}\n'
+        (self.export_dir / "episode.otio").write_bytes(otio_bytes)
+        response = await self.client.get(self.url, params={"file": "episode.otio"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.content, otio_bytes)
+        self.assertEqual(response.headers["content-type"], "application/json")
+        self.assertIn("attachment", response.headers.get("content-disposition", ""))
+        head = await self.client.head(self.url, params={"file": "episode.otio"})
+        self.assertEqual(head.status_code, 200)
+        self.assertEqual(head.content, b"")
+        self.assertEqual(head.headers["content-length"], str(len(otio_bytes)))
+        other = Principal("other-owner", "Other", "user", True, package_ids=("drama_studio",))
+        with self.assertRaises(ApiError) as caught:
+            await self.runtime.read_export("drama_studio", "editing-run", other, file="episode.otio")
+        self.assertEqual(caught.exception.status_code, 404)
+        for filename in ("../episode.otio", "editing_media/../episode.otio", "nested/episode.otio"):
+            denied = await self.client.get(self.url, params={"file": filename})
+            self.assertEqual(denied.status_code, 404, denied.text)
+
 
 if __name__ == "__main__":
     unittest.main()

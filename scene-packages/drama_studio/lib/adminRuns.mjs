@@ -28,6 +28,7 @@ const ACTION_META = {
   upscale_segment: { label: "超分增强", stage: "分段出片" },
   rebuild_episode: { label: "整集拼片", stage: "整集合片" },
   assemble_episode: { label: "整集拼片", stage: "整集合片" },
+  export_editing_plan: { label: "导出剪辑工程", stage: "整集合片" },
 };
 
 function str(val) {

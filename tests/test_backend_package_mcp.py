@@ -351,6 +351,12 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
             tools["assemble_episode"]["properties"]["review_gate"]["enum"],
             ["none", "agent_auto", "full"],
         )
+        self.assertEqual(tools["assemble_episode"]["properties"]["emit_otio"]["type"], "boolean")
+        self.assertIn("export_editing_plan", tools)
+        self.assertEqual(tools["export_editing_plan"]["properties"]["emit_otio"]["type"], "boolean")
+        self.assertEqual(tools["export_editing_plan"]["required"], ["series", "episode_no"])
+        export_tool_full = next(t for t in listed if t["name"] == "export_editing_plan")
+        self.assertIs(export_tool_full["annotations"]["idempotentHint"], True)
         self.assertIn("neutral", tools["create_series"]["properties"]["format_preset"]["enum"])
         # Nested JSON Schema projection assertions (Phase 3B)
         dialogue_schema = tools["produce_segment"]["properties"]["dialogue"]
