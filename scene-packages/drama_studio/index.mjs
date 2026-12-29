@@ -9,7 +9,7 @@
  * - 整集拼片：assemble_episode（含 editing_plan 导入）
  */
 import { generateAssets } from "./lib/actions/assets.mjs";
-import { rebuildEpisode } from "./lib/actions/assemble.mjs";
+import { exportEditingPlan, rebuildEpisode } from "./lib/actions/assemble.mjs";
 import { createEpisode, deleteEpisode, updateEpisode } from "./lib/actions/episode.mjs";
 import { manageAssets } from "./lib/actions/manage_assets.mjs";
 import { presentDramaAdminRun } from "./lib/adminRuns.mjs";
@@ -47,6 +47,7 @@ export default function createPackage(framework) {
     upscale_segment: (ctx) => upscaleSegment(ctx),
     rebuild_episode: (ctx) => rebuildEpisode(ctx),
     assemble_episode: (ctx) => rebuildEpisode(ctx),
+    export_editing_plan: (ctx) => exportEditingPlan(ctx),
   };
   return {
     async run({ inputs = {}, log = framework.log, runId, action, signal } = {}) {

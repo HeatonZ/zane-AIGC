@@ -38,6 +38,7 @@ from .editing_plan import (
     validate_editing_plan,
     write_editing_plan_atomic,
 )
+from .editing_plan_otio import OTIO_FILENAME, OTIO_SCHEMA, write_otio_atomic
 from .segment_audio import audio_source_info, execution_cancel, verify_mixed_clip
 from .service import PackageExecution
 
@@ -431,15 +432,18 @@ async def _write_editing_plan_receipt(
     audio_limiter: bool,
     allowed_root: Path | None = None,
     concat_captions: bool = False,
+    emit_otio: bool = False,
     media_copy: Callable[[Path, Path], Awaitable[str]] | None = None,
 ) -> dict[str, Any]:
     export_dir = target.parent
     plan_path = export_dir / _EDITING_PLAN_FILENAME
+    otio_path = export_dir / OTIO_FILENAME
     media_dir = export_dir / _EDITING_MEDIA_DIR
     staging = export_dir / f".editing-media-{uuid4().hex[:8]}"
     staging.mkdir(parents=True, exist_ok=False)
     created_final: list[Path] = []
     plan_existed = plan_path.exists()
+    otio_existed = otio_path.exists()
     plan_written = False
     bundle = uuid4().hex[:8]
     try:
@@ -682,6 +686,13 @@ async def _write_editing_plan_receipt(
             "warnings": warnings,
         }
         write_editing_plan_atomic(plan, plan_path)
+        if emit_otio:
+            _otio_dest, otio_sha = write_otio_atomic(plan, otio_path)
+            receipt["otio"] = {
+                "url": f"{base_url}?{urlencode({'file': OTIO_FILENAME})}",
+                "schema": OTIO_SCHEMA,
+                "sha256": otio_sha,
+            }
         plan_written = True
         return receipt
     except ApiError:
@@ -695,8 +706,86 @@ async def _write_editing_plan_receipt(
                 destination.unlink(missing_ok=True)
             if not plan_existed:
                 plan_path.unlink(missing_ok=True)
+            if not otio_existed:
+                otio_path.unlink(missing_ok=True)
+
+
+async def _export_editing_plan_only(
+    runtime, plan: dict[str, Any], execution: PackageExecution,
+) -> dict[str, Any]:
+    segments = await runtime._episode_segments(plan, execution)
+    target = runtime._export_path(execution.package_run_id, _EPISODE_FILENAME)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    work_dir = target.parent / f".plan-only-{uuid4().hex[:8]}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
+    try:
+        clip_entries = await runtime._resolve_episode_clips(segments, execution, work_dir)
+        bgm_path: Path | None = None
+        if plan.get("bgmAudio"):
+            bgm_path = await runtime._materialize_story_media(plan["bgmAudio"], "audio", execution, work_dir, "bgm")
+        sfx_specs: list[EpisodeSfxSpec] = []
+        raw_sfx = plan.get("sfxTracks") if isinstance(plan.get("sfxTracks"), list) else []
+        for idx, item in enumerate(raw_sfx[:_COMPOSE_SFX_LIMIT]):
+            if not isinstance(item, dict) or not item.get("audio"):
+                continue
+            sfx_file = await runtime._materialize_story_media(item["audio"], "audio", execution, work_dir, f"sfx-{idx}")
+            sfx_specs.append(
+                EpisodeSfxSpec(
+                    path=sfx_file,
+                    start_sec=max(0.0, float(item.get("startSec") or 0.0)),
+                    volume=float(item.get("volume")) if isinstance(item.get("volume"), (int, float)) else 0.85,
+                )
+            )
+        dub_specs: list[EpisodeDubSpec] = []
+        raw_dub = plan.get("dubTracks") if isinstance(plan.get("dubTracks"), list) else []
+        for idx, item in enumerate(raw_dub[:_COMPOSE_DUB_LIMIT]):
+            if not isinstance(item, dict) or not item.get("audio"):
+                continue
+            dub_file = await runtime._materialize_story_media(item["audio"], "audio", execution, work_dir, f"dub-{idx}")
+            dub_dur = await runtime._probe_audio_duration(dub_file)
+            dub_specs.append(
+                EpisodeDubSpec(
+                    path=dub_file,
+                    start_sec=max(0.0, float(item.get("startSec") or 0.0)),
+                    duration_sec=dub_dur,
+                    volume=float(item.get("volume")) if isinstance(item.get("volume"), (int, float)) else 1.0,
+                    replace_mode=str(item.get("replaceMode") or "mute_original").strip().lower(),
+                )
+            )
+        keep_orig = plan.get("keepOriginalAudio") is not False
+        orig_vol = float(plan.get("originalVolume")) if isinstance(plan.get("originalVolume"), (int, float)) else 1.0
+        bgm_vol = float(plan.get("bgmVolume")) if isinstance(plan.get("bgmVolume"), (int, float)) else 0.22
+        audio_limiter = bool(plan.get("audioLimiter"))
+        editing_receipt = await runtime._write_editing_plan_receipt(
+            plan,
+            execution,
+            clip_entries,
+            target,
+            url,
+            bgm_path=bgm_path,
+            sfx_specs=sfx_specs,
+            dub_specs=dub_specs,
+            keep_original_audio=keep_orig,
+            original_volume=orig_vol,
+            bgm_volume=bgm_vol,
+            audio_limiter=audio_limiter,
+            emit_otio=(plan.get("emitOtio") is not False),
+        )
+    finally:
+        shutil.rmtree(work_dir, ignore_errors=True)
+    return {
+        "url": editing_receipt["url"],
+        "segments": len(clip_entries),
+        "mode": "editing_plan_only",
+        "editingPlan": editing_receipt,
+        **({"otio": editing_receipt["otio"]} if "otio" in editing_receipt else {}),
+    }
+
 
 async def _compose_episode(runtime, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
+    if plan.get("planOnly") is True:
+        return await _export_editing_plan_only(runtime, plan, execution)
     backend = plan.get("exportBackend", "concat")
     if not isinstance(backend, str) or backend not in ("ffmpeg", "concat"):
         raise ApiError(400, "INVALID_EXPORT_PLAN", "exportBackend 只接受 ffmpeg 或 concat")
@@ -708,6 +797,8 @@ async def _compose_episode(runtime, plan: dict[str, Any], execution: PackageExec
 async def _compose_episode_active(
     runtime, plan: dict[str, Any], execution: PackageExecution, cancel: asyncio.Event | None,
 ) -> dict[str, Any]:
+    if plan.get("planOnly") is True:
+        return await _export_editing_plan_only(runtime, plan, execution)
     backend = plan.get("exportBackend", "concat")
     if not isinstance(backend, str) or backend not in ("ffmpeg", "concat"):
         raise ApiError(400, "INVALID_EXPORT_PLAN", "exportBackend 只接受 ffmpeg 或 concat")
@@ -888,10 +979,20 @@ async def _concat_export(
             staged_plan = persistent_target.parent / _EDITING_PLAN_FILENAME
             staged_plan.write_bytes(canonical_json_bytes(persistent_plan))
             artifacts.append((staged_plan, target.parent / _EDITING_PLAN_FILENAME))
-            return artifacts, {"editingPlan": {
+            plan_receipt = {
                 **receipt, "sha256": editing_plan_sha256(persistent_plan),
                 "warnings": receipt["warnings"],
-            }}
+            }
+            if plan.get("emitOtio") is True:
+                staged_otio = persistent_target.parent / OTIO_FILENAME
+                _otio_dest, otio_sha = write_otio_atomic(persistent_plan, staged_otio)
+                artifacts.append((staged_otio, target.parent / OTIO_FILENAME))
+                plan_receipt["otio"] = {
+                    "url": f"{url}?{urlencode({'file': OTIO_FILENAME})}",
+                    "schema": OTIO_SCHEMA,
+                    "sha256": otio_sha,
+                }
+            return artifacts, {"editingPlan": plan_receipt}
         except ApiError as error:
             reason = "concat_timeout" if error.status_code == 504 else "concat_failed:editing_plan_probe_failed"
             raise concat_backend.ConcatBackendError(reason) from error
@@ -978,6 +1079,7 @@ async def _compose_episode_ffmpeg(
                     ),
                     bgm_volume=0.22,
                     audio_limiter=False,
+                    emit_otio=(plan.get("emitOtio") is True),
                 )
             return result
         clip_specs: list[EpisodeClipSpec] = []
@@ -1206,6 +1308,7 @@ async def _compose_episode_ffmpeg(
                 original_volume=orig_vol,
                 bgm_volume=bgm_vol,
                 audio_limiter=audio_limiter,
+                emit_otio=(plan.get("emitOtio") is True),
             )
     finally:
         temp.unlink(missing_ok=True)

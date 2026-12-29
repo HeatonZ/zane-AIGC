@@ -237,3 +237,103 @@ describe("assemble_episode editing_plan import", () => {
     }
   });
 });
+
+describe("export_editing_plan and editing boundary", () => {
+  test("export_editing_plan 零渲染导出 editing_plan 与 otio 且不覆盖 mergedFile", async () => {
+    const { mock, pkg } = await setup();
+    const storeKey = episodeStoreKey(SERIES, "1");
+    const seeded = (await mock.framework.store.get(storeKey)).value;
+    seeded.mergedFile = "/api/v1/self/packages/drama_studio/runs/old-run/export";
+    seeded.mergedAt = "2026-01-01T00:00:00.000Z";
+    seeded.mergedSegments = ["s01"];
+    await mock.framework.store.set(storeKey, seeded);
+
+    mock.framework.localExport.writePlan = async (plan) => {
+      mock.exportPlans.push(plan);
+      return {
+        url: "/api/v1/self/packages/drama_studio/runs/plan-run/export?file=editing_plan_v1.json",
+        mode: "editing_plan_only",
+        segments: plan.segments.length,
+        editingPlan: {
+          url: "/api/v1/self/packages/drama_studio/runs/plan-run/export?file=editing_plan_v1.json",
+          schema: "zane.editing_plan/v1",
+          sha256: "a".repeat(64),
+          warnings: [],
+          otio: {
+            url: "/api/v1/self/packages/drama_studio/runs/plan-run/export?file=episode.otio",
+            schema: "OTIO.Timeline.1",
+            sha256: "b".repeat(64),
+          },
+        },
+        otio: {
+          url: "/api/v1/self/packages/drama_studio/runs/plan-run/export?file=episode.otio",
+          schema: "OTIO.Timeline.1",
+          sha256: "b".repeat(64),
+        },
+      };
+    };
+
+    const result = await pkg.run({
+      action: "export_editing_plan",
+      inputs: { ...BASE_INPUTS },
+    });
+    expect(mock.exportPlans).toHaveLength(1);
+    expect(mock.exportPlans[0]).toMatchObject({
+      kind: "episode-video",
+      planOnly: true,
+      emitEditingPlan: true,
+      emitOtio: true,
+    });
+    expect(result.outputs).toMatchObject({
+      action: "export_editing_plan",
+      mode: "editing_plan_only",
+      segments: ["s01", "s02"],
+    });
+    expect(result.outputs.otio.schema).toBe("OTIO.Timeline.1");
+
+    const after = (await mock.framework.store.get(storeKey)).value;
+    expect(after.mergedFile).toBe("/api/v1/self/packages/drama_studio/runs/old-run/export");
+    expect(after.mergedSegments).toEqual(["s01"]);
+    expect(after.lastEditingPlan.otio.schema).toBe("OTIO.Timeline.1");
+  });
+
+  test("export_editing_plan 支持 emit_otio=false 关闭 OTIO 导出", async () => {
+    const { mock, pkg } = await setup();
+    await pkg.run({
+      action: "export_editing_plan",
+      inputs: { ...BASE_INPUTS, emit_otio: false },
+    });
+    expect(mock.exportPlans[0]).toMatchObject({
+      planOnly: true,
+      emitEditingPlan: true,
+      emitOtio: false,
+    });
+  });
+
+  test("assemble_episode 传 emit_otio=true 自动联动 emitEditingPlan=true", async () => {
+    const { mock, pkg } = await setup();
+    await pkg.run({
+      action: "assemble_episode",
+      inputs: { ...BASE_INPUTS, emit_otio: true },
+    });
+    expect(mock.exportPlans[0]).toMatchObject({
+      emitEditingPlan: true,
+      emitOtio: true,
+    });
+  });
+
+  test("assemble_episode 传历史兼容参数 fx_events 保留透传并输出弃用告警", async () => {
+    const { mock, pkg } = await setup();
+    const result = await pkg.run({
+      action: "assemble_episode",
+      inputs: {
+        ...BASE_INPUTS,
+        fx_events: [{ type: "shake", start_sec: 1, duration_sec: 0.2 }],
+      },
+    });
+    expect(mock.exportPlans[0].fxEvents).toEqual([
+      { type: "shake", startSec: 1, durationSec: 0.2, intensity: 1 },
+    ]);
+    expect(result.outputs.warnings?.some(w => w.includes("fx_events") && w.includes("export_editing_plan"))).toBe(true);
+  });
+});

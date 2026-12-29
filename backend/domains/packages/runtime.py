@@ -626,7 +626,7 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
             )
 
         if file is not None:
-            if file not in ("editing_plan_v1.json", "edit_result.json") and re.fullmatch(
+            if file not in ("editing_plan_v1.json", "edit_result.json", "episode.otio") and re.fullmatch(
                 r"editing_media/[A-Za-z0-9][A-Za-z0-9._-]{0,127}", file
             ) is None:
                 raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
@@ -634,7 +634,7 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
             if not path.is_file():
                 raise ApiError(404, "OBJECT_NOT_FOUND", "导出文件不存在")
             media_type = (
-                "application/json" if file in ("editing_plan_v1.json", "edit_result.json")
+                "application/json" if file in ("editing_plan_v1.json", "edit_result.json", "episode.otio")
                 else detect_media_mime_type(None, path.name)
             )
             disposition = "inline" if media_type.startswith(("video/", "audio/")) else "attachment"

@@ -68,6 +68,7 @@
 
 - [commerce-v2-design.md](design/commerce-v2-design.md) — 电商套图 V2 场景设计。
 - [scene-review-workbench.md](design/scene-review-workbench.md) — 场景包审查工作台的宿主契约。
+- [editing-boundary.md](design/editing-boundary.md) — AIGC 工作台剪辑边界与 NLE 交接契约：轻量合片封顶、`export_editing_plan` 零渲染交付与 OpenTimelineIO（`.otio`）导出。
 
 管理端/用户端与商业化客户端的原始设计稿保留在历史归档，作为决策背景而非当前实现说明。
 

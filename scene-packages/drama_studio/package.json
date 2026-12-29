@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "短剧工坊（全链路）",
-    "version": "3.9.0",
+    "version": "3.10.0",
     "summary": "只做工具的短剧工坊：外部传入剧本/梗概，内部完成视觉定妆、分镜拆段、逐镜出片、整轨 TTS、审片与整集拼片。",
     "description": "工坊只做工具，不写剧情：剧本/梗概由外部传入。内部完成视觉定妆、分镜拆段、逐镜出片、整轨 TTS、审片与整集拼片；不再提供选题孵化、故事创作、长文改编或节奏策划入口。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：外部剧本可直接用 create_episode/update_episode 写入；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 与单格 storyboard_image 逐段出片。",
     "adminRuns": {
@@ -1126,6 +1126,13 @@
         "defaultValue": false
       },
       {
+        "key": "emit_otio",
+        "type": "boolean",
+        "label": "同时导出标准 OpenTimelineIO 时间线（episode.otio）；export_editing_plan 默认开启，assemble_episode 默认关闭（开启时自动同时导出 editing_plan_v1.json）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
         "key": "export_backend",
         "type": "select",
         "label": "合片导出后端（默认 concat；Concat 仅支持 v1 可表达子集）",
@@ -1531,8 +1538,24 @@
                 "review_gate",
                 "editing_plan",
                 "emit_editing_plan",
+                "emit_otio",
                 "export_backend",
                 "export_backend_fallback"
+              ],
+              "showInputFields": true,
+              "requiresCompletedSegment": true
+            },
+            {
+              "action": "export_editing_plan",
+              "label": "导出剪辑工程（零渲染）",
+              "description": "不渲染 MP4、不占合片耗时，冻结当前选片媒体并导出 zane.editing_plan/v1 与 OpenTimelineIO（episode.otio），供外部 NLE 或独立剪辑工具承接精剪。",
+              "scope": "episode",
+              "inputFields": [
+                "auto_subtitles",
+                "allow_partial",
+                "review_gate",
+                "editing_plan",
+                "emit_otio"
               ],
               "showInputFields": true,
               "requiresCompletedSegment": true
@@ -2078,7 +2101,7 @@
         {
           "action": "assemble_episode",
           "toolName": "assemble_episode",
-          "description": "将本集分段合成为完整 MP4：默认无损快拼（传 allow_partial=true 可先合并已完成分段预览粗剪）；检测到分段音频削波风险自动启用 -1.0 dB 限幅；传入 clips（精确裁切与节奏重排）、overlays / auto_subtitles / subtitle_style、keep_original_audio/sfx_tracks 时自动切换至精剪母带管线并返回成片 qc 质检报告。",
+          "description": "轻量合片封顶：将本集分段合成为完整 MP4（默认无损快拼，传 allow_partial=true 可先合并已完成分段预览粗剪；支持基础片段裁切重排、字幕叠加、原声/外轨对白/音效与防削波限幅）。工作台不提供时间线 UI、关键帧动画、复杂转场/LUT 或画面特效（复杂精剪请调用 export_editing_plan 导出工程至外部 NLE 或独立剪辑工具）。",
           "inputFields": [
             "series",
             "episode_no",
@@ -2100,8 +2123,41 @@
             "auto_j_cut_sec",
             "audio_limiter",
             "emit_editing_plan",
+            "emit_otio",
             "export_backend",
             "export_backend_fallback"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": false
+        },
+        {
+          "action": "export_editing_plan",
+          "toolName": "export_editing_plan",
+          "description": "零渲染 NLE 工程交付：冻结当前选片媒体并输出 zane.editing_plan/v1（editing_plan_v1.json）与标准 OpenTimelineIO 时间线（episode.otio，默认开启），不执行 FFmpeg 转码、不启动 Concat、不生成或覆盖 episode.mp4 / mergedFile，供 DaVinci Resolve / Kdenlive / Premiere / 剪映或独立剪辑 MCP 承接精剪。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "allow_partial",
+            "require_reviewed",
+            "review_gate",
+            "clips",
+            "editing_plan",
+            "overlays",
+            "auto_subtitles",
+            "subtitle_style",
+            "keep_original_audio",
+            "original_volume",
+            "bgm_audio",
+            "bgm_volume",
+            "sfx_tracks",
+            "dub_tracks",
+            "generate_sfx",
+            "auto_j_cut_sec",
+            "audio_limiter",
+            "emit_otio"
           ],
           "requiredFields": [
             "series",

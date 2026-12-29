@@ -49,6 +49,7 @@ class EpisodeComposeMixin:
         audio_limiter: bool,
         allowed_root: Path | None = None,
         concat_captions: bool = False,
+        emit_otio: bool = False,
         media_copy: Callable[[Path, Path], Awaitable[str]] | None = None,
     ) -> dict[str, Any]:
         return await episode_video_export._write_editing_plan_receipt(
@@ -56,7 +57,7 @@ class EpisodeComposeMixin:
             bgm_path=bgm_path, sfx_specs=sfx_specs, dub_specs=dub_specs,
             keep_original_audio=keep_original_audio, original_volume=original_volume,
             bgm_volume=bgm_volume, audio_limiter=audio_limiter, allowed_root=allowed_root,
-            concat_captions=concat_captions, media_copy=media_copy,
+            concat_captions=concat_captions, emit_otio=emit_otio, media_copy=media_copy,
         )
 
     async def _compose_episode(self, plan: dict[str, Any], execution: PackageExecution) -> dict[str, Any]:
