@@ -1650,7 +1650,7 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unverified_generation_media_still_rejected_before_start(self) -> None:
         cases = (
-            ("ref2va", "audio_input", "forced.wav", b"audio", {"audio": "forced"}),
+            ("fl2va", "audio_input", "forced.wav", b"audio", {"audio": "forced"}),
             ("fl2va", "first_frame", "first.png", PNG, {}),
             ("fl2va", "last_frame", "last.png", PNG, {}),
         )

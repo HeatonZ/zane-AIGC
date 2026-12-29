@@ -170,10 +170,12 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(dry.speakerBindings[1].picture).toBe("<Picture 1>");
     expect(dry.speakerBindings[1].audio).toBeNull();
     expect(dry.voiceBindings[1].reference).toBe("/api/v1/self/runs/voice-tang/media/tang.wav");
-    expect(dry.sceneInputsPreview.audio).toBe("none");
+    expect(dry.sceneInputsPreview.audio).toBe("forced");
+    expect(dry.sceneInputsPreview.lipSyncMode).toBe("forced");
     expect(dry.sceneInputsPreview.audioRefCount).toBe(0);
     expect(mock.sceneCalls).toHaveLength(0);
-    expect(dry.sceneInputsPreview.prompt).not.toMatch(/<d\b/i);
+    expect(dry.sceneInputsPreview.prompt).toMatch(/<d\b/i);
+    expect(dry.sceneInputsPreview.prompt).toContain("声驱口型拍摄");
     // script 口型参考模式下仍保留内心 OS 闭嘴与 <d> 协议
     const dryScript = (await pkg.run({
       action: "produce_segment",
@@ -1170,7 +1172,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       ["/v/elder.wav"], ["/v/txy.wav"], ["/v/elder.wav"],
     ]);
     expect(videoCalls.every((c) => !/<\s*\/?\s*(?:picture|video|audio)/i.test(stripValidMediaTags(c.inputValues.prompt).normalize("NFKC")))).toBe(true);
-    expect(videoCalls.every(c => !/<d\b/i.test(c.inputValues.prompt))).toBe(true);
+    expect(videoCalls.every(c => /<d\b/i.test(c.inputValues.prompt))).toBe(true);
     expect(videoCalls.every(c => !/<Audio\s+\d+>/.test(c.inputValues.prompt))).toBe(true);
     expect(videoCalls.map((c) => c.inputValues.time)).toEqual([3, 3, 4]);
     expect(mock.exportPlans.some(p => p.kind === "segment-audio" && p.phase === "mix" && p.clips.length === 3)).toBe(true);
@@ -1466,7 +1468,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(res.outputs.receipt.speakerBindings[1].speaker).toBe("唐欣妍");
     expect(res.outputs.receipt.speakerBindings[1].audio).toBeNull();
     expect(res.outputs.receipt.voiceBindings.map(b => b.reference)).toEqual(["/v/elder.wav", "/v/txy.wav", "/v/elder.wav"]);
-    expect(call.prompt).not.toMatch(/<d\b/i);
+    expect(call.prompt).toMatch(/<d\b/i);
     expect(call.prompt).not.toMatch(/<Audio\s+\d+>/);
     const scriptCheck = await pkg.run({
       action: "run_segment",
@@ -2612,7 +2614,8 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(res3.outputs.receipt.voiceAlignmentWarnings).toBeUndefined();
     expect(call3.prompt).not.toMatch(/<Audio\s+\d+>/);
     expect(mock.sceneCalls.filter(c => c.scene === "voice").map(c => c.inputValues.text)).toEqual(["这赌约我接下了。", "别后悔！", "这丫头不简单。"]);
-    expect(call3.prompt).not.toMatch(/<d\b/i);
+    expect(call3.prompt).toMatch(/<d\b/i);
+    expect(call3.prompt).toContain("声驱口型拍摄");
     const script3 = await pkg.run({
       action: "run_segment",
       inputs: {
@@ -2864,7 +2867,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       "小孩子懂什么。",
       "账本我早抄完了。",
     ]);
-    expect(dryRes.outputs.sceneInputsPreview.prompt).not.toMatch(/<d\b/i);
+    expect(dryRes.outputs.sceneInputsPreview.prompt).toMatch(/<d\b/i);
     expect(dryRes.outputs.sceneInputsPreview.prompt).not.toContain("叔父的手，压得挺稳");
     const dryScriptRes = await pkg.run({
       action: "produce_segment",
@@ -2958,7 +2961,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       "小孩子懂什么。",
       "账本我早抄完了。",
     ]);
-    expect(dryRes.outputs.sceneInputsPreview.prompt).not.toMatch(/<d\b/i);
+    expect(dryRes.outputs.sceneInputsPreview.prompt).toMatch(/<d\b/i);
     expect(dryRes.outputs.sceneInputsPreview.prompt).not.toContain("叔父的手，压得挺稳");
     expect(dryRes.outputs.sceneInputsPreview.prompt).not.toContain("别乱说话");
     const dryScript = await pkg.run({
@@ -3001,7 +3004,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     });
     expect(videoPrompts.length).toBe(2);
     const combinedPerPanel = videoPrompts.join("\n");
-    expect(combinedPerPanel).not.toMatch(/<d\b/i);
+    expect(combinedPerPanel).toMatch(/<d\b/i);
     expect(combinedPerPanel).not.toContain("叔父的手，压得挺稳");
     expect(combinedPerPanel).not.toContain("别乱说话");
 
@@ -3033,7 +3036,7 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
       "小孩子懂什么。",
       "账本我早抄完了。",
     ]);
-    expect(retakeDry.outputs.sceneInputsPreview.prompt).not.toMatch(/<d\b/i);
+    expect(retakeDry.outputs.sceneInputsPreview.prompt).toMatch(/<d\b/i);
     const retakeScript = await pkg.run({
       action: "produce_segment",
       inputs: { series, episode_no: "1", segment: "s03", audio_mode: "script", dry_run: true },

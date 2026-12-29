@@ -708,7 +708,27 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   // 画面与表演最优先：先给导演返工指令、本段核心画面与多镜头硬切结构，再给台词与参考图锚定，最后附精简全局约束
   const parts = [];
   const isReplacePromptMode = inherited.prompt_mode === "replace";
-  const passDialogueToH3 = segmentAudioMode === "native" || segmentAudioMode === "script";
+  const requestedLipSync = String(inputs.lip_sync_mode ?? "auto").trim().toLowerCase();
+  if (!["auto", "forced", "speak", "closed"].includes(requestedLipSync)) {
+    throw new Error("INVALID_LIP_SYNC_MODE: lip_sync_mode 仅支持 auto/forced/speak/closed");
+  }
+  const hasOnCameraDialogue = dialogueInfo.entries.some((entry) => entry?.mode !== "inner_monologue");
+  const useForcedAudio = segmentAudioMode === "external"
+    && !isPerPanelRoute
+    && dialogueInfo.entries.length > 0
+    && (requestedLipSync === "forced" || (requestedLipSync === "auto" && hasOnCameraDialogue));
+  const passDialogueToH3 = segmentAudioMode === "native"
+    || segmentAudioMode === "script"
+    || (segmentAudioMode === "external" && (
+      useForcedAudio
+      || (requestedLipSync === "speak" && dialogueInfo.entries.length > 0)
+      || (isPerPanelRoute && hasOnCameraDialogue && requestedLipSync !== "closed")
+    ));
+  const effectiveLipSyncMode = segmentAudioMode === "native"
+    ? "native"
+    : (segmentAudioMode === "script"
+      ? "speak"
+      : (useForcedAudio ? "forced" : (passDialogueToH3 ? "speak" : "closed")));
   const h3OrderedBeats = passDialogueToH3
     ? effectiveH3Beats
     : effectiveH3Beats.map((beat) => (beat && typeof beat === "object" ? { ...beat, dialogue: "", speaker: "" } : beat));
@@ -927,7 +947,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   }
 
   sceneInputs.audio = segmentAudioMode === "native" ? "native" : "none";
-  if (segmentAudioMode !== "native") sceneInputs.prompt = silentH3Prompt(sceneInputs.prompt, { stripDialogue: !passDialogueToH3 });
+  if (segmentAudioMode !== "native") sceneInputs.prompt = silentH3Prompt(sceneInputs.prompt, { stripDialogue: !passDialogueToH3, forcedAudio: useForcedAudio });
   if (inputs.dry_run === true) {
     const segAssetCoverage = auditEpisodeAssetCoverage({
       segments: plannedSeg ? { [segment]: { ...plannedSeg, storyboard_image: segmentStoryboardImage || plannedSeg.storyboard_image || null } } : {},
@@ -968,9 +988,12 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       panelSplitMode,
       ...(panelPlans ? { panelPlans } : {}),
       audioMode: segmentAudioMode,
+      lipSyncMode: effectiveLipSyncMode,
       voiceReuse: voiceReuseInfo,
       sceneInputsPreview: {
-        audio: sceneInputs.audio,
+        audio: useForcedAudio ? "forced" : sceneInputs.audio,
+        lipSyncMode: effectiveLipSyncMode,
+        hasForcedAudioInput: useForcedAudio,
         time: sceneInputs.time,
         ratio: sceneInputs.ratio,
         mp: sceneInputs.mp,
@@ -1026,6 +1049,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         packageRunId: runId,
         sceneRunId: null,
         audioMode: segmentAudioMode,
+        lipSyncMode: effectiveLipSyncMode,
         audioReceipt: null,
         dialogueFingerprint: null,
         productionRoute,
@@ -1104,6 +1128,10 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       prepared = await prepareDialogue({ framework, inputs, entries: dialogueInfo.entries, voiceEntries: voiceRefEntries,
         duration: plannedDurations.reduce((sum, sec) => sum + frameDuration(sec), 0), title: `${label} ${segment}`, signal,
         reusedTracks: lockedVoice.matched ? lockedVoice.tracks : null, trackGapSec });
+      if (useForcedAudio && !isPerPanelRoute && prepared?.forcedAudioRef?.previewUrl) {
+        sceneInputs.audio = "forced";
+        sceneInputs.audio_input = [prepared.forcedAudioRef.previewUrl];
+      }
     }
     if (isPerPanelRoute) {
       const panelBeats = effectiveH3Beats.slice(0, 4);
@@ -1406,6 +1434,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         packageRunId: runId,
         sceneRunId: finishedRunId,
         audioMode: segmentAudioMode,
+        lipSyncMode: effectiveLipSyncMode,
         audioReceipt: segmentAudioReceipt,
         dialogueFingerprint: segmentAudioReceipt?.dialogueFingerprint ?? null,
         productionRoute,
@@ -1594,6 +1623,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const segmentsSoFar = sortSegmentIds(finalUpdated?.value?.segments || { [segment]: { segment } });
   const receipt = {
     audioMode: segmentAudioMode,
+    lipSyncMode: effectiveLipSyncMode,
     voiceReuse: voiceReuseInfo,
     audioRefCount: 0,
     audioReceipt: segmentAudioReceipt,
