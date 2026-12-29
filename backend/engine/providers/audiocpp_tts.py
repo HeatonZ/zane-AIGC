@@ -15,7 +15,7 @@ import time
 from typing import Any
 
 from backend.core.errors import ApiError
-from backend.core.logging import log
+from backend.engine.archived_media import media_items, resolve_or_fetch_media_file
 from backend.engine.archived_media import resolve_media_files
 from backend.engine.contracts import GpuMode, ProviderContext, ProviderOutcome
 
@@ -129,30 +129,21 @@ class AudioCppTtsProvider:
                 raise ApiError(503, "AUDIOCPP_TTS_NOT_CONFIGURED", "audio.cpp TTS 归档目录未装配")
             run_dir = (self._artifacts_root / str(ctx.run_id)).resolve()
             raw_reference = ctx.inputs.get("reference_audio")
-            try:
-                refs = [] if raw_reference is None else resolve_media_files(raw_reference, kind="audio", run_dir=run_dir, max_items=1)
-            except ApiError as err:
-                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", f"参考音频无效：{err.message}") from err
+            ref_items = [] if raw_reference is None else media_items(raw_reference)
+            if len(ref_items) > 1:
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "参考音频无效：仅支持提供 1 条 audio 媒体")
             if mode == "auto":
-                mode = "voice_clone" if refs else ("voice_design" if (voice_description and voice_description.strip()) or (instruct and instruct.strip()) else "custom_voice")
-            if mode == "voice_clone" and len(refs) != 1:
-                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "voice_clone 必须提供恰好一条本次运行已归档 reference_audio")
-            if mode != "voice_clone" and refs:
+                mode = "voice_clone" if ref_items else ("voice_design" if (voice_description and voice_description.strip()) or (instruct and instruct.strip()) else "custom_voice")
+            if mode == "voice_clone" and len(ref_items) != 1:
+                raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "voice_clone 必须提供恰好一条参考音频 reference_audio")
+            if mode != "voice_clone" and ref_items:
                 raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "reference_audio 仅可用于 voice_clone")
-            if mode == "voice_clone":
-                ref_duration = self._probe_wav_duration_seconds(refs[0])
-                if ref_duration is not None and ref_duration > self._MING3_MAX_VOICE_CLONE_REF_SECONDS:
-                    raise ApiError(
-                        400,
-                        "AUDIOCPP_TTS_INVALID_INPUT",
-                        f"voice_clone 参考音频过长（{ref_duration:.1f}s），Ming3 语音克隆上限为 {int(self._MING3_MAX_VOICE_CLONE_REF_SECONDS)}s（建议 3–15 秒清晰片段），否则会超出 512 上下文上限",
-                    )
-                if reference_text and len(reference_text.strip()) > self._MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS:
-                    raise ApiError(
-                        400,
-                        "AUDIOCPP_TTS_INVALID_INPUT",
-                        f"voice_clone 参考文本过长（{len(reference_text.strip())} 字），Ming3 语音克隆上限为 {self._MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS} 字，请裁剪为与 3–15 秒参考音频对应的短句",
-                    )
+            if mode == "voice_clone" and reference_text and len(reference_text.strip()) > self._MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS:
+                raise ApiError(
+                    400,
+                    "AUDIOCPP_TTS_INVALID_INPUT",
+                    f"voice_clone 参考文本过长（{len(reference_text.strip())} 字），Ming3 语音克隆上限为 {self._MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS} 字，请裁剪为与 3–15 秒参考音频对应的短句",
+                )
             if mode == "voice_design" and not ((voice_description and voice_description.strip()) or (instruct and instruct.strip())):
                 raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "voice_design 必须提供 voice_description 或 instruct")
             family = "ming3_tts"
@@ -175,7 +166,26 @@ class AudioCppTtsProvider:
             slot = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{ctx.step_id}_{ctx.item_key}")[:48] or "voice"
             filename = f"audiocpp_tts_{slot}_{uuid4().hex[:8]}.wav"
             with tempfile.TemporaryDirectory(prefix="audiocpp-tts-", dir=str(media_dir)) as scratch:
-                temp_output = (Path(scratch) / filename).resolve()
+                scratch_dir = Path(scratch)
+                ref_path: Path | None = None
+                if mode == "voice_clone":
+                    ref_path = await resolve_or_fetch_media_file(
+                        raw_reference,
+                        kind="audio",
+                        run_dir=run_dir,
+                        scratch_dir=scratch_dir,
+                        cancel_event=ctx.cancel_event,
+                        error_code="AUDIOCPP_TTS_INVALID_INPUT",
+                        label="参考音频无效",
+                    )
+                    ref_duration = self._probe_wav_duration_seconds(ref_path)
+                    if ref_duration is not None and ref_duration > self._MING3_MAX_VOICE_CLONE_REF_SECONDS:
+                        raise ApiError(
+                            400,
+                            "AUDIOCPP_TTS_INVALID_INPUT",
+                            f"voice_clone 参考音频过长（{ref_duration:.1f}s），Ming3 语音克隆上限为 {int(self._MING3_MAX_VOICE_CLONE_REF_SECONDS)}s（建议 3–15 秒清晰片段），否则会超出 512 上下文上限",
+                        )
+                temp_output = (scratch_dir / filename).resolve()
                 task = {"voice_clone": "clon", "voice_design": "vdes", "custom_voice": "tts"}[mode]
                 argv = [
                     str(exe_path), "--task", task, "--family", family,
@@ -183,8 +193,8 @@ class AudioCppTtsProvider:
                     "--device", str(settings["device"]), "--language", ctx.config.get("language", "zh").strip(),
                     "--text", text,
                 ]
-                if mode == "voice_clone":
-                    argv.extend(["--voice-ref", str(refs[0])])
+                if mode == "voice_clone" and ref_path is not None:
+                    argv.extend(["--voice-ref", str(ref_path)])
                     if reference_text:
                         argv.extend(["--reference-text", reference_text])
                 elif mode == "voice_design":

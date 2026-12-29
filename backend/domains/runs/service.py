@@ -177,8 +177,8 @@ class RunService(_RunStreamMediaMixin):
                     data_dir=self._data_dir,
                     **(
                         {
-                            "run_reader": lambda src_run_id, filename: self._read_cross_run_image_bytes(
-                                src_run_id, filename, owner_scope=read_owner_scope
+                            "run_reader": lambda src_run_id, filename, expected_kind="image": self._read_cross_run_media_bytes(
+                                src_run_id, filename, owner_scope=read_owner_scope, expected_kind=expected_kind
                             )
                         }
                         if has_inline_or_cross_run
@@ -529,8 +529,8 @@ class RunService(_RunStreamMediaMixin):
                     data_dir=self._data_dir,
                     **(
                         {
-                            "run_reader": lambda src_run_id, filename: self._read_cross_run_image_bytes(
-                                src_run_id, filename, owner_scope=rerun_read_scope
+                            "run_reader": lambda src_run_id, filename, expected_kind="image": self._read_cross_run_media_bytes(
+                                src_run_id, filename, owner_scope=rerun_read_scope, expected_kind=expected_kind
                             )
                         }
                         if has_rerun_inline_or_cross_run

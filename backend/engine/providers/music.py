@@ -17,7 +17,7 @@ from typing import Any
 
 from backend.core.errors import ApiError
 from backend.core.logging import log
-from backend.engine.archived_media import resolve_media_files
+from backend.engine.archived_media import media_items, resolve_or_fetch_media_file
 from backend.engine.contracts import GpuMode, ProviderContext, ProviderOutcome
 
 from .common import _MUSIC_BACKENDS, _media_value, _provider_failure, _safe_provider_message
@@ -199,16 +199,9 @@ class MusicProvider:
             keyscale = str(ctx.inputs.get("keyscale") or ctx.config.get("keyscale") or "").strip()
             negative_prompt = str(ctx.inputs.get("negative_prompt") or ctx.config.get("negativePrompt") or "").strip()
             language = str(ctx.inputs.get("language") or ctx.config.get("language") or "").strip()
-
             run_dir = (self._artifacts_root / str(ctx.run_id)).resolve()
             ref_audio_raw = ctx.inputs.get("reference_audio")
-            ref_audio_path: Path | None = None
-            if ref_audio_raw not in (None, "", []):
-                try:
-                    ref_files = resolve_media_files(ref_audio_raw, kind="audio", run_dir=run_dir, max_items=1)
-                except ApiError as err:
-                    raise ApiError(400, "MUSIC_INVALID_INPUT", f"音乐参考音频无效：{err.message}") from err
-                ref_audio_path = ref_files[0] if ref_files else None
+            has_ref_audio = ref_audio_raw not in (None, "", []) and bool(media_items(ref_audio_raw))
 
             media_dir = run_dir / "outputs" / "media"
             media_dir.mkdir(parents=True, exist_ok=True)
@@ -219,7 +212,19 @@ class MusicProvider:
             timeout_seconds = max(10.0, float(settings.get("timeoutSeconds") or 600))
 
             with tempfile.TemporaryDirectory(prefix="audio-cpp-", dir=str(media_dir)) as scratch:
-                temp_output = (Path(scratch) / filename).resolve()
+                scratch_dir = Path(scratch)
+                ref_audio_path: Path | None = None
+                if has_ref_audio:
+                    ref_audio_path = await resolve_or_fetch_media_file(
+                        ref_audio_raw,
+                        kind="audio",
+                        run_dir=run_dir,
+                        scratch_dir=scratch_dir,
+                        cancel_event=ctx.cancel_event,
+                        error_code="MUSIC_INVALID_INPUT",
+                        label="音乐参考音频无效",
+                    )
+                temp_output = (scratch_dir / filename).resolve()
                 argv: list[str] = [
                     str(exe_path),
                     "--task", "gen",

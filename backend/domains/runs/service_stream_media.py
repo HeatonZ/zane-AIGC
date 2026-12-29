@@ -17,7 +17,11 @@ from backend.core.security import Principal, resolve_contained_path
 from backend.engine.executor import _resolve_ref, diff_run_wire
 from backend.engine.queue import ACTIVE_RUN_STATUSES, RunStore, StoredRun
 
-from .asset_media import MAX_CROSS_RUN_IMAGE_BYTES
+from .asset_media import (
+    MAX_CROSS_RUN_AUDIO_BYTES,
+    MAX_CROSS_RUN_IMAGE_BYTES,
+    MAX_CROSS_RUN_VIDEO_BYTES,
+)
 from .models import (
     CreateSubscriptionEnvelope,
     CreateSubscriptionRequest,
@@ -174,12 +178,27 @@ class _RunStreamMediaMixin:
         *,
         owner_scope: str | None,
     ) -> tuple[bytes, str]:
+        return await self._read_cross_run_media_bytes(
+            src_run_id, filename, owner_scope=owner_scope, expected_kind="image"
+        )
+
+    async def _read_cross_run_media_bytes(
+        self,
+        src_run_id: str,
+        filename: str,
+        *,
+        owner_scope: str | None,
+        expected_kind: str = "image",
+    ) -> tuple[bytes, str]:
         row = await self._require_owned_run(src_run_id, owner_scope=owner_scope)
         clean_name = filename.strip()
         if not clean_name or "/" in clean_name or "\\" in clean_name or clean_name in (".", "..") or "\0" in clean_name:
             raise ApiError(400, "INVALID_MEDIA_REFERENCE", "跨运行媒体文件名无效")
-        if not detect_media_mime_type(None, clean_name).startswith("image/"):
-            raise ApiError(400, "INVALID_MEDIA_REFERENCE", f"跨运行媒体不是支持的图片类型：{clean_name}")
+        if expected_kind not in ("image", "audio", "video"):
+            raise ApiError(400, "INVALID_MEDIA_REFERENCE", f"不支持的跨运行媒体类型：{expected_kind}")
+        kind_label = {"image": "图片", "audio": "音频", "video": "视频"}[expected_kind]
+        if not detect_media_mime_type(None, clean_name).startswith(f"{expected_kind}/"):
+            raise ApiError(400, "INVALID_MEDIA_REFERENCE", f"跨运行媒体不是支持的{kind_label}类型：{clean_name}")
         roots: list[Path] = []
         art = row.snapshot.get("artifacts") if isinstance(row.snapshot.get("artifacts"), dict) else {}
         if not art and isinstance(row.submission.get("artifacts"), dict):
@@ -210,13 +229,23 @@ class _RunStreamMediaMixin:
             if target is not None:
                 break
         if target is None:
-            raise ApiError(404, "OBJECT_NOT_FOUND", "跨运行参考图片文件不存在")
+            raise ApiError(404, "OBJECT_NOT_FOUND", f"跨运行参考{kind_label}文件不存在")
+        max_bytes = {
+            "image": MAX_CROSS_RUN_IMAGE_BYTES,
+            "audio": MAX_CROSS_RUN_AUDIO_BYTES,
+            "video": MAX_CROSS_RUN_VIDEO_BYTES,
+        }[expected_kind]
+        too_large_code = "IMAGE_TOO_LARGE" if expected_kind == "image" else "MEDIA_TOO_LARGE"
+        max_mb = max(1, max_bytes // (1024 * 1024))
         try:
             size = target.stat().st_size
-            if size > MAX_CROSS_RUN_IMAGE_BYTES:
-                raise ApiError(413, "IMAGE_TOO_LARGE", "跨运行参考图片超过 50MB 上限")
+            if size > max_bytes:
+                raise ApiError(413, too_large_code, f"跨运行参考{kind_label}超过 {max_mb}MB 上限")
             return target.read_bytes(), clean_name
         except ApiError:
+            raise
+        except OSError as exc:
+            raise ApiError(502, "RUN_MEDIA_UNREADABLE", f"跨运行参考{kind_label}不可读") from exc
             raise
         except OSError as exc:
             raise ApiError(502, "RUN_MEDIA_UNREADABLE", "跨运行参考图片不可读") from exc
