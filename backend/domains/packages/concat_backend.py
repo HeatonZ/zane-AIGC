@@ -432,37 +432,35 @@ def _output_duration(probe: dict[str, Any]) -> float:
         raise ConcatBackendError("concat_failed:output_probe_invalid") from error
 
 
-def _audio_tail_truncated_ms(probe: dict[str, Any]) -> int | None:
-    streams = probe.get("streams") if isinstance(probe.get("streams"), list) else []
-    video = next((stream for stream in streams if isinstance(stream, dict) and stream.get("codec_type") == "video"), None)
-    audio = next((stream for stream in streams if isinstance(stream, dict) and stream.get("codec_type") == "audio"), None)
-    if not video or not audio:
-        return None
-    try:
-        video_duration = float(video["duration"])
-        audio_duration = float(audio["duration"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    if not math.isfinite(video_duration) or not math.isfinite(audio_duration):
-        return None
-    truncated_ms = round((video_duration - audio_duration) * 1000)
-    return max(1, truncated_ms) if truncated_ms >= 1 else None
-
-
-def _fail_qc_for_audio_tail(qc: dict[str, Any] | None, probe: dict[str, Any], truncated_ms: int) -> dict[str, Any]:
-    warning = f"音轨尾部比视频短 {truncated_ms}ms；Concat 未保留可用源尾，需检查成片"
-    if not isinstance(qc, dict):
+def _audio_tail_blocking_qc(
+    qc: dict[str, Any] | None,
+    probe: dict[str, Any],
+    truncated_ms: int,
+    warning: str | None,
+) -> dict[str, Any]:
+    message = warning or f"音轨尾部比视频短 {truncated_ms}ms；真实源尾不可恢复，发布已阻断"
+    base = qc if isinstance(qc, dict) else None
+    if base is None:
         streams = probe.get("streams") if isinstance(probe.get("streams"), list) else []
         audio_exists = any(isinstance(stream, dict) and stream.get("codec_type") == "audio" for stream in streams)
-        return {
-            "passed": False, "warningCount": 1, "warnings": [warning], "probe": {},
+        base = {
+            "passed": False, "warningCount": 1, "warnings": [message], "probe": {},
             "blackFrames": [], "freezeFrames": [], "silenceGaps": [],
-            "audio": {"hasAudio": audio_exists, "meanVolumeDb": None, "maxVolumeDb": None, "clippingRisk": False},
+            "audio": {
+                "hasAudio": audio_exists, "meanVolumeDb": None, "maxVolumeDb": None, "clippingRisk": False,
+            },
         }
-    warnings = list(qc.get("warnings")) if isinstance(qc.get("warnings"), list) else []
-    warnings.append(warning)
-    return {**qc, "passed": False, "warningCount": len(warnings), "warnings": warnings}
-
+    warnings = list(base.get("warnings")) if isinstance(base.get("warnings"), list) else []
+    if message not in warnings:
+        warnings.append(message)
+    return {
+        **base,
+        "passed": False,
+        "releaseBlocked": True,
+        "warningCount": len(warnings),
+        "warnings": warnings,
+        "audioTailTruncatedMs": truncated_ms,
+    }
 
 def file_sha256(path: Path) -> str:
     with path.open("rb") as stream:
@@ -665,6 +663,9 @@ async def export_episode(
     timeout_seconds: float = 1200,
     is_cancel_requested: Callable[[], bool] | None = None,
     qc_output: Callable[[Path, Path], Awaitable[dict[str, Any] | None]] | None = None,
+    finalize_output: Callable[
+        [Path, dict[str, Any], Path, dict[str, Any]], Awaitable[dict[str, Any]]
+    ] | None = None,
     prepare_publication: Callable[
         [dict[str, Any], Path], Awaitable[tuple[list[tuple[Path, Path]], dict[str, Any]]]
     ] | None = None,
@@ -778,15 +779,32 @@ async def export_episode(
                 reason = "concat_timeout" if getattr(error, "status_code", None) == 504 else "concat_failed:output_probe_failed"
                 raise ConcatBackendError(reason) from error
             duration = _output_duration(probe)
-            audio_tail_truncated_ms = _audio_tail_truncated_ms(probe)
+            tail_info: dict[str, Any] = {}
+            if finalize_output is not None:
+                tail_info = await finalize_output(output, plan, project_dir, probe)
+                if isinstance(tail_info.get("probe"), dict) and tail_info["probe"]:
+                    probe = tail_info["probe"]
+                duration = _output_duration(probe)
+            tail_fields = {
+                key: tail_info[key]
+                for key in ("audioTailPadMs", "audioTailPadSource", "audioTailTruncatedMs", "releaseBlocked")
+                if key in tail_info
+            }
+            truncated_ms = tail_info.get("audioTailTruncatedMs")
+            blocking_reason = tail_info.get("releaseBlockingReason") if tail_info.get("releaseBlocked") else None
             qc: dict[str, Any] | None = None
             if qc_output is not None:
                 try:
                     qc = await qc_output(output, project_dir)
                 except Exception:
                     qc = None
-            if audio_tail_truncated_ms is not None:
-                qc = _fail_qc_for_audio_tail(qc, probe, audio_tail_truncated_ms)
+            if qc is not None:
+                qc = {**qc, "releaseBlocked": False}
+            if blocking_reason is not None and isinstance(truncated_ms, int):
+                qc = _audio_tail_blocking_qc(
+                    qc, probe, truncated_ms,
+                    str(tail_info.get("blockingWarning") or "") or None,
+                )
             digest = await copy_media(output, temporary)
             shutil.copystat(output, temporary)
             document = _receipt_document(
@@ -794,9 +812,8 @@ async def export_episode(
                 output_sha256=digest, probe=probe, timeline=snapshot, concat_version=version, qc=qc,
                 result_fields={
                     "audioLimiter": False, "effectiveJCutSec": [0] * len(plan["clips"]),
-                    "effectiveLCutSec": [0] * len(plan["clips"]), **result_fields,
+                    "effectiveLCutSec": [0] * len(plan["clips"]), **tail_fields, **result_fields,
                 },
-                audio_tail_truncated_ms=audio_tail_truncated_ms,
             )
             receipt_temp, receipt_digest = _stage_receipt(target, document)
             if is_cancel_requested is not None and is_cancel_requested():
@@ -808,13 +825,18 @@ async def export_episode(
             await cleanup()
             if is_cancel_requested is not None and is_cancel_requested():
                 raise asyncio.CancelledError()
+            if blocking_reason is not None:
+                publication.commit()
+                completed = True
+                publication.discard()
+                raise ConcatBackendError(blocking_reason)
             result = {
                 "url": base_url, "segments": len(plan["clips"]), "mode": "concat", "durationSec": duration,
                 "audioLimiter": False, "exportBackend": "concat",
                 "effectiveJCutSec": [0] * len(plan["clips"]), "effectiveLCutSec": [0] * len(plan["clips"]),
                 "editResult": {"url": f"{base_url}?file=edit_result.json", "sha256": receipt_digest},
-                **({"audioTailTruncatedMs": audio_tail_truncated_ms} if audio_tail_truncated_ms is not None else {}),
                 **({"qc": qc} if qc is not None else {}),
+                **tail_fields,
                 **result_fields,
             }
             publication.commit()

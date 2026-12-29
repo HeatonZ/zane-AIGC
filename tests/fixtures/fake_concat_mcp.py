@@ -5,6 +5,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -17,6 +18,7 @@ def main() -> None:
     parser.add_argument("--delay", type=float, default=0)
     parser.add_argument("--media-duration", type=float, default=4)
     parser.add_argument("--spawn-child", action="store_true")
+    parser.add_argument("--output-template", default="")
     parser.add_argument("--mcp", choices=["headless"], required=True)
     args = parser.parse_args()
     root = Path(os.environ["CONCAT_MCP_ROOTS"]).resolve()
@@ -301,10 +303,13 @@ def main() -> None:
                 reply(request, {"state": "running", "stage": "rendering", "fraction": 0.5}, tool=True)
             else:
                 assert output is not None
-                payload = b"\x00\x00\x00\x18ftypmp42FAKE:" + b"|".join(
-                    media[clip["media"]].read_bytes() for clip in timeline["clips"] if clip["kind"] == "video"
-                )
-                output.write_bytes(b"" if args.mode == "empty-output" else payload)
+                if args.output_template:
+                    shutil.copyfile(Path(args.output_template), output)
+                else:
+                    payload = b"\x00\x00\x00\x18ftypmp42FAKE:" + b"|".join(
+                        media[clip["media"]].read_bytes() for clip in timeline["clips"] if clip["kind"] == "video"
+                    )
+                    output.write_bytes(b"" if args.mode == "empty-output" else payload)
                 reply(request, {"state": "done", "output": str(output), "width": 720, "height": 1280}, tool=True)
         else:
             raise AssertionError(f"unexpected tool: {name}")

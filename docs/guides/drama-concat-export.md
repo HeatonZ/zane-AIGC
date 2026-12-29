@@ -74,10 +74,21 @@ effective 计算与渲染使用同一个 per-clip 保留原声谓词：全局 `k
 
 ## 回执 QC
 
-Concat 与 FFmpeg 精剪共用同一 `_run_video_qc`（ffprobe + blackdetect/freezedetect/volumedetect/silencedetect），对最终 Concat 产物只读执行；`result.qc` 和 `edit_result.json.qc` 使用与 FFmpeg 结果一致的字段（`passed`、`warningCount`、`warnings`、`probe`、`blackFrames`、`freezeFrames`、`silenceGaps`、`audio`）。QC 不修改成片字节，不改变发布文件 SHA。
+Concat 与 FFmpeg 精剪共用同一 `_run_video_qc`（ffprobe + blackdetect/freezedetect/volumedetect/silencedetect），对最终 Concat 产物只读执行；`result.qc` 和 `edit_result.json.qc` 使用与 FFmpeg 结果一致的字段（`passed`、`warningCount`、`warnings`、`probe`、`blackFrames`、`freezeFrames`、`silenceGaps`、`audio`），并带 `releaseBlocked`。普通黑帧/冻结/静音/削波仍与 FFmpeg 路径一样为 advisory；**音频尾部截断是唯一例外**，必须阻断发布。
 
-QC 与现有 FFmpeg 路径一样是 **advisory**：检测到黑帧/冻结/静音/削波等只写入 `qc.warnings`，不阻断导出；QC 执行本身失败时省略 `qc` 块（与 FFmpeg 结果相同），不得伪造通过。FFmpeg 路径的 `result.qc` 和回执结构保持不变。
+QC 执行本身失败时不得伪造通过；普通 advisory 检测只写入 `qc.warnings`。尾部截断失败路径会保留 `qc.passed=false`、`qc.releaseBlocked=true`，并在回执写 `audioTailTruncatedMs`，调用方不得把该母版视为成功或可发布。FFmpeg 路径的 `result.qc` 和回执结构保持不变。
 
+## 音频尾部补样
+
+原生 Concat 0.2.14 在真实产物上可能把 AAC 音轨尾部截短约 31ms，即使视频与计划时间线一致。宿主以**计划视频 span**核对最终音轨，而不是只检查“存在音轨”：
+
+1. 若音轨已覆盖计划 span（2ms 容差），不修改输出。
+2. 若尾部短于计划 span，取最后一条视频 clip 的源音频真实尾样：`[sourceOut-missing, sourceOut)`，要求该段在 clip 源范围内、源音轨可访问且非静音（RMS > -45 dBFS）。
+3. 用 FFmpeg **音频-only finalize**：视频流 `copy`，原音轨与该真实源尾样拼接后重新编码 AAC，并再次 ffprobe 校验最终音轨覆盖计划 span。
+4. 验证最终输出尾部与源尾样的 RMS/相关性，只有匹配才 `os.replace` 回原 Concat 输出。绝不补静音冒充修复。
+5. 成功回执记录 `audioTailPadMs` 与 `audioTailPadSource`（最后 clip 索引、media id/sha、源起止秒、源/输出 RMS、相关性、采样率/声道）。失败时保留 `audioTailTruncatedMs`、`releaseBlocked:true` 与阻断 QC，并抛出 `concat_failed:audio_tail_truncated`；`fallback=true` 时可回退 FFmpeg，`fallback=false` 时返回 502，绝不报告 Concat 成功。Concat 仍不增加 limiter。
+
+尾部补样不改变视频流，不引入 limiter/响度归一；它是剪辑母版音频尾部的真实性修复，不是发布件 limiter pass。
 ## 剪辑母版与发布件
 
 Concat 只产出**剪辑母版**（cut master）：它负责时间线、原生 trim、字幕和剪辑内音频，不内置 limiter，也不做响度归一。请求 `audio_limiter` 非 false 时 Concat 明确回退/报错，不能假装母版已有限幅。
@@ -94,7 +105,7 @@ Concat 不支持/失败/超时回退 FFmpeg 时，回退分支重新接入同一
 
 Concat 导出到 job 内 `episode.mp4`，ffprobe 验证可读、视频流、音轨和正时长；复制到目标临时文件、计算 SHA256，再逐文件 `os.replace` 发布同名 `episode.mp4` 和 `edit_result.json`。`editResult.sha256` 是回执文件 SHA，回执的 `outputSha256` 是视频 SHA。
 
-`edit_result.json` 包含 `planSchema`、`planSha256`、`output`、`outputMtime`、`outputSha256`、`concatVersion`、`concatBuildCommit`、`concatBuildCommitSource`、`ffprobe`、完整 `timelineSnapshot`、`exportBackend`、实际 `audioLimiter`、`effectiveJCutSec/effectiveLCutSec`、回退时的 `fallbackReason`、可用时的 advisory `qc`，以及发生音频尾截断时的 `audioTailTruncatedMs`。build commit `ef21b1520bb7` 来自 [Concat MCP 文档](https://github.com/jub0t/Concat/blob/ef21b1520bb7/docs/MCP.md)；MCP 只报告 0.2.14，不声称运行二进制回报了该 commit。可选持久编辑计划有自己的路径/SHA，媒体被冻结后保留同样的 sourceIn/sourceOut，不重复预裁。
+`edit_result.json` 包含 `planSchema`、`planSha256`、`output`、`outputMtime`、`outputSha256`、`concatVersion`、`concatBuildCommit`、`concatBuildCommitSource`、`ffprobe`、完整 `timelineSnapshot`、`exportBackend`、实际 `audioLimiter`、`effectiveJCutSec/effectiveLCutSec`、回退时的 `fallbackReason`、可用时的 `qc`；音频尾部修复或阻断时另带 `audioTailPadMs`/`audioTailPadSource` 或 `audioTailTruncatedMs`/`releaseBlocked`。build commit `ef21b1520bb7` 来自 [Concat MCP 文档](https://github.com/jub0t/Concat/blob/ef21b1520bb7/docs/MCP.md)；MCP 只报告 0.2.14，不声称运行二进制回报了该 commit。可选持久编辑计划有自己的路径/SHA，媒体被冻结后保留同样的 sourceIn/sourceOut，不重复预裁。
 
 原生 Concat 的 job/工程和媒体都已物化在本次 run 的 job root 内，持久编辑计划不再输出“需要把 run export directory 复制到 CONCAT_MCP_ROOTS 并重算 planSha256”的手工搬迁提示；该提示只在真正的可搬迁编辑包/未物化许可根场景（FFmpeg/transfer 计划）保留。
 
