@@ -1,0 +1,121 @@
+import { expect, test } from "bun:test";
+import createPackage from "../index.mjs";
+import { createMockFramework } from "./mock-framework.mjs";
+import { episodeStoreKey } from "../lib/state.mjs";
+
+async function setup() {
+  const order = [];
+  const mock = createMockFramework({
+    voice: async ({ runId, inputValues }) => {
+      order.push(["voice", inputValues]);
+      return { runId, status: "completed", outputs: [{ key: "audio", type: "audio_list", value: [`/api/v1/self/runs/${runId}/media/voice.wav`] }] };
+    },
+    video: async ({ runId, inputValues }) => {
+      order.push(["video", inputValues]);
+      return { runId, status: "completed", outputs: [
+        { key: "result", type: "video_list", value: [`/api/v1/self/runs/${runId}/media/raw.mp4`] },
+        { key: "meta", type: "json", value: JSON.stringify({ audio: "native", audioStreamCount: 1 }) },
+      ] };
+    },
+    audio_review: async ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [{ key: "json", type: "json", value: JSON.stringify({ passed: true, score: 90, defects: [], transcript: [], dialogue_coverage: 1 }) }],
+    }),
+  });
+  mock.framework.localExport.writePlan = async (plan) => {
+    mock.exportPlans.push(structuredClone(plan));
+    order.push([plan.phase || plan.kind, plan]);
+    if (plan.kind === "segment-audio" && plan.phase === "prepare") {
+      return { ticket: "a".repeat(32), audioReceipt: { dialogueFingerprint: "new-fingerprint", sources: plan.tracks } };
+    }
+    if (plan.kind === "segment-audio" && plan.phase === "mix") {
+      return { file: "/api/v1/self/assets/mixed/versions/1/media", ref: { assetId: "mixed", assetVersion: 1 },
+        audioReceipt: { rawAudioStreamCount: 0, dialogueFingerprint: "new-fingerprint", sources: [] },
+        qc: { probe: { durationSec: 3, hasAudio: true } } };
+    }
+    if (plan.kind === "video-keyframes") {
+      return { frames: ["/frame.png"], qc: { probe: { durationSec: 3, hasAudio: true } } };
+    }
+    return { url: "/export" };
+  };
+  const pkg = createPackage(mock.framework);
+  await pkg.run({ action: "create_series", inputs: { series: "test", series_bible: "世界观" } });
+  await pkg.run({ action: "create_episode", inputs: { series: "test", episode_no: "1", script: "剧本" } });
+  return {
+    pkg,
+    mock,
+    order,
+    inputs: {
+      series: "test", episode_no: "1", segment: "s01", target_seconds: 3,
+      brief: "近景，两人交谈。", auto_review: true, audio_mode: "native",
+      character_assets: [
+        { assetId: "a", assetVersion: 1, assetName: "test-A", voiceRef: { assetId: "voice-a", assetVersion: 1 } },
+        { assetId: "b", assetVersion: 1, assetName: "test-B", voiceRef: { assetId: "voice-b", assetVersion: 1 } },
+      ],
+      dialogue: [{ speaker: "A", line: "第一句。第二句。" }, { speaker: "B", line: "尾句不可截断。" }],
+    },
+  };
+}
+
+test("native dry_run reports native scene input and keeps <d> dialogue in the H3 prompt", async () => {
+  const { pkg, mock, inputs } = await setup();
+  const dry = await pkg.run({ action: "produce_segment", inputs: { ...inputs, dry_run: true } });
+  expect(dry.outputs.audioMode).toBe("native");
+  expect(dry.outputs.sceneInputsPreview.audio).toBe("native");
+  expect(dry.outputs.sceneInputsPreview.audioRefCount).toBe(0);
+  expect(dry.outputs.sceneInputsPreview.prompt).toContain("<d>");
+  expect(dry.outputs.sceneInputsPreview.prompt).toContain("第一句。第二句。");
+  expect(dry.outputs.sceneInputsPreview.prompt).toContain("尾句不可截断。");
+  expect(dry.outputs.sceneInputsPreview.prompt).not.toContain("外轨无声拍摄");
+  expect(mock.sceneCalls).toHaveLength(0);
+});
+
+test("native produce skips voice/audio.cpp mix and records the H3 native audio receipt", async () => {
+  const { pkg, mock, order, inputs } = await setup();
+  const result = await pkg.run({ action: "produce_segment", inputs, runId: "native-parent" });
+  expect(order.map(([key]) => key)).toEqual(["video", "video-keyframes"]);
+  expect(order.some(([key]) => key === "voice" || key === "prepare" || key === "mix")).toBe(false);
+  const video = mock.sceneCalls.find((call) => call.scene === "video").inputValues;
+  expect(video.audio).toBe("native");
+  expect(video.audio_references).toBeUndefined();
+  expect(video.prompt).toContain("<d>");
+  expect(video.prompt).toContain("第一句。第二句。");
+  expect(video.prompt).not.toContain("外轨无声拍摄");
+  expect(result.outputs.result[0]).toContain("/media/raw.mp4");
+  expect(result.outputs.receipt.audioMode).toBe("native");
+  expect(result.outputs.receipt.audioReceipt).toEqual({ mode: "native", source: "h3_native", rawAudioStreamCount: 1 });
+  expect(mock.sceneCalls.some((call) => call.scene === "audio_review")).toBe(true);
+  const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
+  expect(record.audioMode).toBe("native");
+  expect(record.audioReceipt).toEqual({ mode: "native", source: "h3_native", rawAudioStreamCount: 1 });
+  expect(record.takes.at(-1).audioMode).toBe("native");
+  expect(record.status).toBe("completed");
+});
+
+test("per_panel route rejects native audio before any scene call", async () => {
+  const { pkg, mock, inputs } = await setup();
+  await expect(pkg.run({
+    action: "produce_segment",
+    inputs: { ...inputs, production_route: "first_frame_refs", panel_split_mode: "per_panel", dry_run: true },
+  })).rejects.toThrow("NATIVE_AUDIO_PANEL_UNSUPPORTED");
+  expect(mock.sceneCalls).toHaveLength(0);
+});
+
+test("assemble passes native segments through with original audio and without raw subclip expansion", async () => {
+  const { pkg, mock, inputs } = await setup();
+  await pkg.run({ action: "produce_segment", inputs: { ...inputs, auto_review: false }, runId: "native-parent" });
+  const key = episodeStoreKey("test", "1");
+  const doc = await mock.framework.store.get(key);
+  doc.value.segments.s01.subClips = [{ runId: "old-raw", files: ["/old-raw.mp4"] }];
+  await mock.framework.store.set(key, doc.value, { expectedRevision: doc.revision });
+  await pkg.run({ action: "assemble_episode", inputs: { series: "test", episode_no: "1", auto_j_cut_sec: 0 } });
+  const plan = mock.exportPlans.find((item) => item.segments);
+  expect(plan.segments).toHaveLength(1);
+  expect(plan.segments[0]).toMatchObject({
+    audioMode: "native",
+    keepOriginalAudio: true,
+    requiresDialogue: false,
+  });
+  expect(plan.segments[0].files[0]).toContain("/media/raw.mp4");
+});

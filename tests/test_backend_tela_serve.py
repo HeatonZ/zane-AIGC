@@ -1553,7 +1553,6 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
                 "ref2va",
                 inputs={
                     "frames": 49,
-                    "audio": "generate",
                     "audio_reference": {
                         "items": [
                             {"type": "path", "value": str(a1)},
@@ -1567,7 +1566,7 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         render_calls = [c for c in manager.calls if c[0] == "video"]
         self.assertEqual(len(render_calls), 1)
         call_fields = render_calls[0][2]["fields"]
-        self.assertEqual(call_fields.get("audio"), "generate")
+        self.assertIsNone(call_fields.get("audio"))
         refs = call_fields.get("refs") or []
         self.assertEqual(len(refs), 2)
         self.assertTrue(all(str(r).startswith("data:audio/wav;base64,") for r in refs))
@@ -1618,7 +1617,6 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
                 "ref2va",
                 inputs={
                     "frames": 49,
-                    "audio": "generate",
                     "first_frame": {"items": [{"type": "path", "value": str(first)}]},
                     "references": {"items": [{"type": "path", "value": str(char_ref)}]},
                     "audio_reference": {"items": [{"type": "path", "value": str(voice_ref)}]},

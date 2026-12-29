@@ -467,6 +467,8 @@ async def _write_editing_plan_receipt(
             if info is None:
                 info = await runtime._probe_editing_media(source, kind="video")
                 probe_cache[resolved] = info
+            if meta.get("audioMode") == "native" and not info["hasAudio"]:
+                raise ApiError(400, "H3_NATIVE_AUDIO_MISSING", "native 段必须是 ffprobe 实测含音轨的资产")
             if canvas is None:
                 canvas = {
                     "width": info["width"], "height": info["height"],
@@ -1117,6 +1119,8 @@ async def _compose_episode_ffmpeg(
             ticket = meta.get("audioTicket")
             verified_mixed = False
             receipt = None
+            if audio_mode == "native" and not actual_has_audio:
+                raise ApiError(400, "H3_NATIVE_AUDIO_MISSING", "native 段必须是 ffprobe 实测含音轨的资产")
             if ticket:
                 receipt = await verify_mixed_clip(runtime, execution, ticket, path, int(actual_has_audio))
                 verified_mixed = True
@@ -1134,8 +1138,9 @@ async def _compose_episode_ffmpeg(
             if not verified_mixed and meta.get("requiresDialogue") is True:
                 required_dub_spans.append((str(meta.get("segment") or "raw"), clip_start, clip_end))
             clip_audio.append({
-                "segment": meta.get("segment"), "mode": "mixed" if verified_mixed else ("raw" if audio_mode == "raw" else "legacy"),
-                "keepOriginalAudio": bool(actual_has_audio and (verified_mixed or audio_mode is None)),
+                "segment": meta.get("segment"),
+                "mode": "mixed" if verified_mixed else ("native" if audio_mode == "native" else ("raw" if audio_mode == "raw" else "legacy")),
+                "keepOriginalAudio": bool(actual_has_audio and (verified_mixed or audio_mode in (None, "native"))),
                 "mutedOriginal": bool(actual_has_audio and audio_mode in {"raw", "silent"}),
                 "fingerprint": receipt.get("dialogueFingerprint") if receipt else None,
                 "dialogueAudio": int(actual_has_audio if verified_mixed else 0),
@@ -1144,12 +1149,12 @@ async def _compose_episode_ffmpeg(
                 EpisodeClipSpec(
                     path=path,
                     duration_sec=dur,
-                    has_audio=actual_has_audio if verified_mixed or audio_mode is None else False,
+                    has_audio=actual_has_audio if verified_mixed or audio_mode in (None, "native") else False,
                     trim_start=trim_start,
                     trim_end=trim_end,
                     j_cut_sec=max(0.0, j_cut),
                     l_cut_sec=max(0.0, l_cut),
-                    keep_audio=True if verified_mixed else (False if audio_mode in {"raw", "silent"} else None),
+                    keep_audio=True if verified_mixed or audio_mode == "native" else (False if audio_mode in {"raw", "silent"} else None),
                 )
             )
         raw_overlays = plan.get("overlays") if isinstance(plan.get("overlays"), list) else []

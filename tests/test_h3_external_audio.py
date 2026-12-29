@@ -11,6 +11,7 @@ from uuid import uuid4
 from unittest.mock import patch
 
 from tests.test_backend_tela_serve import TelaProviderServeTests, _FakeServeManager
+from backend.engine.tela_foundation import merge_reproduce_from_meta
 
 
 class H3NoneTests(unittest.IsolatedAsyncioTestCase):
@@ -62,8 +63,8 @@ class H3NoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay.status, "completed", replay.error_message)
         self.assertEqual(len(manager.calls), 2)
 
-    async def test_explicit_generate_forced_rejected_before_start_or_receipt(self):
-        for audio in ("generate", "forced", "GENERATE", "", True):
+    async def test_invalid_audio_modes_rejected_before_start_or_receipt(self):
+        for audio in ("forced", "GENERATE", "Native", "", True):
             provider, manager = await self.h3(self.video())
             result = await provider.execute(self._ctx("ref2va", inputs={"frames": 73, "audio": audio}))
             self.assertEqual(result.error_code, "H3_NATIVE_AUDIO_FORBIDDEN", str(audio))
@@ -71,11 +72,76 @@ class H3NoneTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(manager.calls, [])
             self.assertIsNone(self._marker())
 
-    async def test_reproduction_merged_audio_cannot_bypass(self):
+    async def test_h3_native_and_legacy_generate_serialize_as_generate_and_record_native(self):
+        for mode in ("native", "generate"):
+            with self.subTest(mode=mode):
+                self.run_id = uuid4()
+                provider, manager = await self.h3(self.video(audio=True))
+                ctx = self._ctx("ref2va", inputs={"frames": 73, "audio": mode})
+                result = await provider.execute(ctx)
+                self.assertEqual(result.status, "completed", result.error_message)
+                self.assertEqual(manager.calls[-1][2]["fields"].get("audio"), "generate")
+                self.assertEqual(result.outputs["meta"]["audio"], "native")
+                self.assertEqual(result.outputs["meta"]["audioStreamCount"], 1)
+                replay = await provider.execute(ctx)
+                self.assertEqual(replay.status, "completed", replay.error_message)
+                self.assertEqual(replay.outputs["meta"]["audio"], "native")
+                self.assertEqual(replay.outputs["meta"]["audioStreamCount"], 1)
+                self.assertEqual(len(manager.calls), 2)
+
+    async def test_h3_native_silent_output_is_not_delivered(self):
+        provider, manager = await self.h3(self.video())
+        result = await provider.execute(self._ctx("ref2va", inputs={"frames": 73, "audio": "native"}))
+        self.assertEqual(result.error_code, "H3_NATIVE_AUDIO_MISSING")
+        self.assertEqual(result.status, "failed")
+        self.assertFalse(self._media_path("mp4").exists())
+        marker = self._marker()
+        self.assertEqual(marker.get("state"), "submitting")
+        self.assertNotIn("meta", marker)
+
+    async def test_h3_native_replay_rejects_tampered_mode_meta(self):
+        provider, manager = await self.h3(self.video(audio=True))
+        ctx = self._ctx("ref2va", inputs={"frames": 73, "audio": "native"})
+        self.assertEqual((await provider.execute(ctx)).status, "completed")
+        media = self._media_path("mp4")
+        meta_path = media.with_name(f"{media.name}.meta.json")
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta.update(audio="none", audioStreamCount=0)
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        marker = self._marker()
+        marker["meta"] = meta
+        (self.root / "runs" / str(self.run_id) / "tela" / self.slot / "receipt.json").write_text(
+            json.dumps(marker), encoding="utf-8",
+        )
+        calls_before = len(manager.calls)
+        replay = await provider.execute(ctx)
+        self.assertEqual(replay.status, "failed")
+        self.assertEqual(replay.error_code, "H3_NATIVE_AUDIO_FORBIDDEN")
+        self.assertEqual(len(manager.calls), calls_before)
+
+    async def test_h3_audio_references_rejected_for_both_modes(self):
+        for mode in ("none", "native"):
+            with self.subTest(mode=mode):
+                self.run_id = uuid4()
+                files_dir = self.root / "runs" / str(self.run_id) / "inputs" / "files"
+                files_dir.mkdir(parents=True, exist_ok=True)
+                voice = files_dir / "voice.wav"
+                voice.write_bytes(b"RIFF1111WAVEfmt ")
+                provider, manager = await self.h3(self.video())
+                result = await provider.execute(self._ctx("ref2va", inputs={
+                    "frames": 73,
+                    "audio": mode,
+                    "audio_reference": {"items": [{"type": "path", "value": str(voice)}]},
+                }))
+                self.assertEqual(result.error_code, "H3_NATIVE_AUDIO_FORBIDDEN")
+                self.assertEqual(manager.calls, [])
+                self.assertIsNone(self._marker())
+
+    async def test_reproduction_merged_invalid_audio_cannot_bypass(self):
         provider, manager = await self.h3(self.video())
         # Exercise execute after reproduction parameter resolution, not manifest.
         with patch("backend.engine.providers.tela.merge_reproduce_from_meta", return_value=(
-            {"role": "ref2va"}, {"prompt": "cat", "frames": 73, "audio": "generate"}
+            {"role": "ref2va"}, {"prompt": "cat", "frames": 73, "audio": "forced"}
         )):
             result = await provider.execute(self._ctx("ref2va", config={"reproduceFrom": {"filename": "old-pub"}}))
         self.assertEqual(result.error_code, "H3_NATIVE_AUDIO_FORBIDDEN")
@@ -102,6 +168,19 @@ class H3NoneTests(unittest.IsolatedAsyncioTestCase):
         path.write_text(json.dumps(marker))
         self.assertEqual((await provider.execute(ctx)).error_code, "H3_RAW_AUDIO_PRESENT")
         self.assertEqual(len(manager.calls), 2)
+
+    def test_reproduce_meta_audio_is_inherited_only_for_video(self):
+        base = {"kind": "video", "audio": "native", "effectiveConfig": {"role": "ref2va"}, "frames": 73}
+        _config, inputs = merge_reproduce_from_meta({"role": "ref2va"}, {"prompt": "cat"}, base)
+        self.assertEqual(inputs["audio"], "native")
+        _config, inputs = merge_reproduce_from_meta(
+            {"role": "ref2va"}, {"prompt": "cat", "audio": "none"}, base,
+        )
+        self.assertEqual(inputs["audio"], "none")
+        _config, inputs = merge_reproduce_from_meta(
+            {"role": "ref2va"}, {"prompt": "cat"}, {**base, "kind": "image"},
+        )
+        self.assertNotIn("audio", inputs)
 
     async def test_non_h3_explicit_none_probes_real_silent_video_and_writes_receipt(self):
         data = self.video()
@@ -139,17 +218,23 @@ class H3NoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.outputs["meta"]["audio"], "none")
         self.assertEqual(result.outputs["meta"]["audioStreamCount"], 0)
 
-    async def test_non_h3_default_generate_does_not_claim_none(self):
-        for mode in (None, "generate"):
+    async def test_non_h3_native_and_generate_rejected_before_start(self):
+        for mode in ("native", "generate"):
             with self.subTest(mode=mode):
                 self.run_id = uuid4()
                 provider, manager = await self.non_h3(self.video())
-                inputs = {"frames": 73, **({"audio": mode} if mode is not None else {})}
-                result = await provider.execute(self._ctx("ref2va", inputs=inputs))
-                self.assertEqual(result.status, "completed", result.error_message)
-                self.assertEqual(manager.calls[-1][2]["fields"].get("audio"), mode)
-                self.assertNotIn("audio", result.outputs["meta"])
-                self.assertNotIn("audioStreamCount", result.outputs["meta"])
+                result = await provider.execute(self._ctx("ref2va", inputs={"frames": 73, "audio": mode}))
+                self.assertEqual(result.error_code, "TELA_INVALID_INPUT")
+                self.assertEqual(manager.calls, [])
+                self.assertIsNone(self._marker())
+
+    async def test_non_h3_default_audio_does_not_claim_none(self):
+        provider, manager = await self.non_h3(self.video())
+        result = await provider.execute(self._ctx("ref2va", inputs={"frames": 73}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertNotIn("audio", manager.calls[-1][2]["fields"])
+        self.assertNotIn("audio", result.outputs["meta"])
+        self.assertNotIn("audioStreamCount", result.outputs["meta"])
 
     async def test_non_h3_explicit_none_unprobeable_video_has_no_none_receipt(self):
         provider, _ = await self.non_h3(b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom")
@@ -167,14 +252,14 @@ class H3NoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone((self._marker() or {}).get("meta"))
 
     async def test_image_and_unidentified_video_are_unchanged(self):
-        for role, inputs in (("image", {}), ("ref2va", {"frames": 73, "audio": "generate"})):
+        for role, inputs, expected in (("image", {}, "none"), ("ref2va", {"frames": 73}, None)):
             self.run_id = uuid4()
             manager = _FakeServeManager()
             provider = await self._provider(manager=manager)
             result = await provider.execute(self._ctx(role, inputs=inputs))
             self.assertEqual(result.status, "completed", result.error_message)
             fields = manager.calls[-1][2]["fields"]
-            self.assertEqual(fields.get("audio"), "none" if role == "image" else "generate")
+            self.assertEqual(fields.get("audio"), expected)
 
 
 if __name__ == "__main__":

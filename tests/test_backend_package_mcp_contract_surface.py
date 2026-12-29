@@ -88,9 +88,11 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # and documents export_editing_plan/.otio + neutral preset);
     # drama_studio v3.11.1 sharpens copy strictly around real dynamic video / voice-lock / postproc / .otio features
     # (removes misplaced Remotion reference); refreshes projected_resources/combined only.
-    "combined": "17153a19e7c133341dc04ddef74a5bc58d0feb6660342fbdf94f13f6e5a14c28",
+    # drama_studio v3.12.0 adds audio_mode=native (H3 native audio) and describes native behavior
+    # in produce_segment; refresh projected_actions/combined only.
+    "combined": "b1d6f6028f01cb6a5f44070abfdb9b9512d4d01715c255423821e5758f478997",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "fdf5fcb7b7e3e5b8c5705a5c3ea2e8d9d87090f8350cebe47f2e301672495c42",
+    "projected_actions": "309f9ac9c307765e8d529ea22225d44fae4ef2ff06dc89f4146b0bc56c6a49f2",
     "projected_resources": "7b93c39ed9eeeaff2c029b4c87574b7d4042fd208bd41e60d61bb64b47162fcd",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

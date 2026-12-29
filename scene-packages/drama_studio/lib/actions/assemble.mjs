@@ -320,6 +320,19 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
     const hasTrim = segTrim && (segTrim.trimStart != null || segTrim.trimEnd != null || segTrim.durationSec != null);
     const verifiedMixed = seg.audioMode === "external" && seg.audioReceipt?.rawAudioStreamCount === 0
       && seg.dialogueFingerprint === seg.audioReceipt?.dialogueFingerprint;
+    if (seg.audioMode === "native") {
+      return [{
+        runId: seg.sceneRunId,
+        files: prioritizeUpscaledFiles(seg.files),
+        audioMode: "native",
+        keepOriginalAudio: true,
+        requiresDialogue: false,
+        ...(segTrim?.trimStart != null ? { trimStart: segTrim.trimStart } : {}),
+        ...(segTrim?.trimEnd != null ? { trimEnd: segTrim.trimEnd } : {}),
+        ...(segTrim?.durationSec != null ? { durationSec: segTrim.durationSec } : {}),
+        ...(jCutSec > 0 ? { jCutSec } : {}),
+      }];
+    }
     if (!hasTrim && !verifiedMixed && Array.isArray(seg.subClips) && seg.subClips.length > 0) {
       const validSubs = seg.subClips.filter((sub) => sub && sub.runId && Array.isArray(sub.files) && sub.files.length > 0);
       if (validSubs.length > 0) {

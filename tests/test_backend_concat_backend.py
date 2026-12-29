@@ -831,6 +831,41 @@ class ConcatBackendTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(receipt["audioLimiter"], False)
         await self.assert_clean()
 
+    async def test_native_segment_without_audio_is_rejected(self) -> None:
+        self.probe_overrides["one.mp4"] = {"format": {"duration": "4"}, "streams": [
+            {"index": 0, "codec_type": "video", "width": 720, "height": 1280, "r_frame_rate": "24/1"},
+        ]}
+        plan = self.plan(exportBackend="ffmpeg", segments=[
+            {"runId": "source-run", "files": [self.urls[0]], "audioMode": "native"},
+        ])
+        with self.assertRaises(ApiError) as caught:
+            await self.compose(plan)
+        self.assertEqual(caught.exception.code, "H3_NATIVE_AUDIO_MISSING")
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertFalse(self.target.exists())
+
+    async def test_native_segment_keeps_original_audio_in_ffmpeg_graph(self) -> None:
+        plan = self.plan(exportBackend="ffmpeg", segments=[
+            {"runId": "source-run", "files": [self.urls[0]], "audioMode": "native"},
+        ])
+        result = await self.compose(plan)
+        self.assertEqual(result.get("exportBackend"), "ffmpeg")
+        self.assertEqual(result["clipAudio"][0]["mode"], "native")
+        self.assertTrue(result["clipAudio"][0]["keepOriginalAudio"])
+        self.assertFalse(result["clipAudio"][0]["mutedOriginal"])
+        command = self.ffmpeg_calls[-1]
+        self.assertIn("[acat]", command)
+        self.assertNotIn("-an", command)
+
+    async def test_native_segment_keeps_original_audio_in_concat_plan(self) -> None:
+        result = await self.compose(self.plan(emitEditingPlan=True, segments=[
+            {"runId": "source-run", "files": [self.urls[0]], "audioMode": "native"},
+        ]))
+        self.assertEqual(result["exportBackend"], "concat")
+        plan = json.loads((self.target.parent / "editing_plan_v1.json").read_bytes())
+        self.assertEqual(plan["clips"][0]["audio"], "keep")
+        self.assertTrue(plan["media"][0]["hasAudio"])
+
     async def test_effective_jl_for_verified_mixed_clip_follows_per_clip_keep_audio(self) -> None:
         ticket = {"packageRunId": "source-parent", "ticket": "a" * 32, "dialogueFingerprint": "fp-1"}
         plan = self.plan(exportBackend="ffmpeg", keepOriginalAudio=False, segments=[

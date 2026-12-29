@@ -144,12 +144,10 @@ test("silent with dialogue fails with SILENT_WITH_DIALOGUE before scenes", async
   expect(mock.sceneCalls).toHaveLength(0);
 });
 
-test("native/generate modes fail before scenes", async () => {
-  for (const audio_mode of ["native", "generate"]) {
-    const { pkg, mock, inputs } = await setup();
-    await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, audio_mode } })).rejects.toThrow();
-    expect(mock.sceneCalls.length).toBe(0);
-  }
+test("legacy generate mode still fails before scenes", async () => {
+  const { pkg, mock, inputs } = await setup();
+  await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, audio_mode: "generate" } })).rejects.toThrow("INVALID_AUDIO_MODE");
+  expect(mock.sceneCalls.length).toBe(0);
 });
 
 test("long track rejection aborts before H3 and never falls back native", async () => {
