@@ -206,6 +206,8 @@ async def _execute_audio_export(host, plan, execution):
         work.mkdir(parents=True, exist_ok=False)
         attempt = _AttemptUploads(host, execution, cancel)
         try:
+            if plan.get("phase") == "probe":
+                return await _probe_tracks(host, plan, execution, work, cancel)
             if plan.get("phase") == "prepare":
                 return await _prepare(host, plan, execution, work, cancel, attempt)
             if plan.get("phase") == "mix":
@@ -215,7 +217,7 @@ async def _execute_audio_export(host, plan, execution):
                 attempt.ticket = receipt["ticket"]
                 attempt.uploads.extend(receipt.get("attemptUploads") or [])
                 return await _mix(host, plan, execution, work, cancel, attempt)
-            raise ApiError(400, "INVALID_EXPORT_PLAN", "segment-audio phase 仅支持 prepare/mix/cleanup")
+            raise ApiError(400, "INVALID_EXPORT_PLAN", "segment-audio phase 仅支持 prepare/mix/cleanup/probe")
         except BaseException:
             await attempt.rollback()
             raise
@@ -250,23 +252,9 @@ async def _prepare_sfx(host, plan, execution, work, cancel, target):
     return sources, paths
 
 
-async def _prepare(host, plan, execution, work, cancel, attempt):
-    target = plan.get("targetDurationSec")
-    if type(target) not in (int, float) or not math.isfinite(target) or not 3 <= target <= 120:
-        raise ApiError(400, "INVALID_EXPORT_PLAN", "音轨目标需要真实帧格预期时长 3–120s")
-    policy = plan.get("longAudioPolicy", "reject")
-    if policy not in ("reject", "atempo"):
-        raise ApiError(400, "INVALID_EXPORT_PLAN", "长对白只支持 reject 或显式 atempo")
-    tracks = plan.get("tracks")
-    if not isinstance(tracks, list) or len(tracks) > 100:
-        raise ApiError(400, "INVALID_EXPORT_PLAN", "完整台词音轨需要数组，最多100条")
-    gap = plan.get("trackGapSec", 0)
-    gain_db = plan.get("trackGainDb", 0)
-    if type(gap) not in (int, float) or not math.isfinite(gap) or not 0 <= gap <= 2:
-        raise ApiError(400, "INVALID_EXPORT_PLAN", "trackGapSec 必须为 0–2 秒")
-    if type(gain_db) not in (int, float) or not math.isfinite(gain_db) or not -24 <= gain_db <= 6:
-        raise ApiError(400, "INVALID_EXPORT_PLAN", "trackGainDb 必须为 -24–6 dB")
-    sfx_sources, sfx_paths = await _prepare_sfx(host, plan, execution, work, cancel, target)
+async def _verify_dialogue_tracks(
+    host, tracks: list[Any], execution, work: Path, cancel: asyncio.Event
+) -> tuple[list[Path], list[dict[str, Any]]]:
     paths, sources = [], []
     for idx, item in enumerate(tracks):
         if not isinstance(item, dict) or not isinstance(item.get("line"), str) or not item["line"].strip():
@@ -292,8 +280,55 @@ async def _prepare(host, plan, execution, work, cancel, attempt):
         if count != 1:
             raise ApiError(400, "AUDIO_SOURCE_UNVERIFIED", "对白必须有一条完整音轨")
         paths.append(path)
-        sources.append({**receipt, "durationSec": duration, "speaker": str(item.get("speaker") or ""),
-            "lineFingerprint": sha256(json.dumps([item.get("speaker", ""), item["line"]], ensure_ascii=False).encode()).hexdigest()})
+        sources.append({
+            **receipt,
+            "durationSec": duration,
+            "speaker": str(item.get("speaker") or ""),
+            "line": item["line"],
+            "audio": source,
+            "runId": run.runId,
+            "sha256": digest,
+            "model": receipt["model"],
+            "lineFingerprint": sha256(json.dumps([item.get("speaker", ""), item["line"]], ensure_ascii=False).encode()).hexdigest(),
+        })
+    return paths, sources
+
+
+async def _probe_tracks(host, plan, execution, work, cancel) -> dict[str, Any]:
+    tracks = plan.get("tracks")
+    if not isinstance(tracks, list) or not 1 <= len(tracks) <= 100:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "待测时长音轨需要非空数组，最多100条")
+    gap = plan.get("trackGapSec", 0)
+    if type(gap) not in (int, float) or not math.isfinite(gap) or not 0 <= gap <= 2:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "trackGapSec 必须为 0–2 秒")
+    _paths, sources = await _verify_dialogue_tracks(host, tracks, execution, work, cancel)
+    total = sum(s["durationSec"] for s in sources) + gap * max(0, len(sources) - 1)
+    return {
+        "tracks": sources,
+        "totalDurationSec": round(total, 6),
+        "trackGapSec": gap,
+        "count": len(sources),
+    }
+
+
+async def _prepare(host, plan, execution, work, cancel, attempt):
+    target = plan.get("targetDurationSec")
+    if type(target) not in (int, float) or not math.isfinite(target) or not 3 <= target <= 120:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "音轨目标需要真实帧格预期时长 3–120s")
+    policy = plan.get("longAudioPolicy", "reject")
+    if policy not in ("reject", "atempo"):
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "长对白只支持 reject 或显式 atempo")
+    tracks = plan.get("tracks")
+    if not isinstance(tracks, list) or len(tracks) > 100:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "完整台词音轨需要数组，最多100条")
+    gap = plan.get("trackGapSec", 0)
+    gain_db = plan.get("trackGainDb", 0)
+    if type(gap) not in (int, float) or not math.isfinite(gap) or not 0 <= gap <= 2:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "trackGapSec 必须为 0–2 秒")
+    if type(gain_db) not in (int, float) or not math.isfinite(gain_db) or not -24 <= gain_db <= 6:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "trackGainDb 必须为 -24–6 dB")
+    sfx_sources, sfx_paths = await _prepare_sfx(host, plan, execution, work, cancel, target)
+    paths, sources = await _verify_dialogue_tracks(host, tracks, execution, work, cancel)
     before = sum(s["durationSec"] for s in sources) + gap * max(0, len(sources) - 1)
     if before > target and policy != "atempo":
         raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", f"完整对白 {before:.6f}s 超过帧格片长 {target:.6f}s，H3 尚未调用")

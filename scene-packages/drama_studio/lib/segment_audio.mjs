@@ -29,6 +29,99 @@ export function frameDuration(seconds) {
   return (5 + Math.ceil((Math.ceil(Math.max(2, seconds) * 24) - 5) / 17) * 17) / 24;
 }
 
+export function recommendedSecondsForAudio(audioDurationSec, { padSec = 0.4, minSeconds = 3, maxSeconds = 30 } = {}) {
+  const safeAudio = Number.isFinite(Number(audioDurationSec)) ? Math.max(0, Number(audioDurationSec)) : 0;
+  const safePad = Number.isFinite(Number(padSec)) ? Math.max(0, Number(padSec)) : 0.4;
+  const safeMin = Math.max(2, Math.round(Number(minSeconds) || 3));
+  const safeMax = Math.max(safeMin, Math.round(Number(maxSeconds) || 30));
+  const requiredSeconds = safeAudio + safePad;
+  for (let s = safeMin; s <= safeMax; s += 1) {
+    const fd = frameDuration(s);
+    if (fd >= requiredSeconds) {
+      return {
+        targetSeconds: s,
+        frameDurationSec: fd,
+        requiredSeconds: Math.round(requiredSeconds * 1000) / 1000,
+        overflow: false,
+      };
+    }
+  }
+  return {
+    targetSeconds: safeMax,
+    frameDurationSec: frameDuration(safeMax),
+    requiredSeconds: Math.round(requiredSeconds * 1000) / 1000,
+    overflow: true,
+  };
+}
+
+export function dialogueLineKey(speaker, line) {
+  return JSON.stringify([String(speaker || "").trim(), String(line || "").trim()]);
+}
+
+export function matchLockedVoiceLines(entries, lockedVoiceLines) {
+  if (!Array.isArray(lockedVoiceLines) || !lockedVoiceLines.length) {
+    return { matched: false, tracks: [], totalDurationSec: null, reason: "no_locked_voice_lines" };
+  }
+  if (!Array.isArray(entries) || lockedVoiceLines.length !== entries.length) {
+    return { matched: false, tracks: [], totalDurationSec: null, reason: "dialogue_count_mismatch" };
+  }
+  const tracks = [];
+  let allHaveDuration = true;
+  let totalDuration = 0;
+  for (let idx = 0; idx < entries.length; idx += 1) {
+    const entry = entries[idx];
+    const locked = lockedVoiceLines[idx];
+    if (!locked || typeof locked !== "object" || Array.isArray(locked)) {
+      return { matched: false, tracks: [], totalDurationSec: null, reason: "invalid_locked_voice_entry" };
+    }
+    const expectedKey = dialogueLineKey(entry?.speaker, entry?.line);
+    const lockedKey = dialogueLineKey(locked.speaker, locked.line);
+    if (expectedKey !== lockedKey) {
+      return { matched: false, tracks: [], totalDurationSec: null, reason: "dialogue_text_mismatch" };
+    }
+    const audio = typeof locked.audio === "string" ? locked.audio.trim() : "";
+    const runId = typeof locked.runId === "string" ? locked.runId.trim() : "";
+    if (!audio || !runId) {
+      return { matched: false, tracks: [], totalDurationSec: null, reason: "missing_audio_or_run_id" };
+    }
+    const dur = Number(locked.durationSec);
+    if (Number.isFinite(dur) && dur > 0) {
+      totalDuration += dur;
+    } else {
+      allHaveDuration = false;
+    }
+    tracks.push({
+      audio,
+      runId,
+      speaker: String(entry.speaker || ""),
+      line: String(entry.line || ""),
+      ...(Number.isFinite(dur) && dur > 0 ? { durationSec: dur } : {}),
+    });
+  }
+  return {
+    matched: true,
+    tracks,
+    totalDurationSec: allHaveDuration ? Math.round(totalDuration * 1000000) / 1000000 : null,
+    reason: null,
+  };
+}
+
+export async function probeDialogueTracks({ framework, tracks, trackGapSec = 0, signal }) {
+  checkAbort(signal);
+  const gap = Number.isFinite(Number(trackGapSec)) ? Math.max(0, Math.min(2, Number(trackGapSec))) : 0;
+  const result = await framework.localExport.writePlan({
+    kind: "segment-audio",
+    phase: "probe",
+    tracks,
+    trackGapSec: gap,
+  });
+  checkAbort(signal);
+  if (!result || !Array.isArray(result.tracks)) {
+    throw new Error("DIALOGUE_PROBE_FAILED: host 未返回实测音轨时长");
+  }
+  return result;
+}
+
 export function silentH3Prompt(prompt) {
   return String(prompt)
     .replace(/<Audio\s*\d*\s*>/gi, "")
@@ -52,25 +145,46 @@ export function dialogueVoiceBindings(entries, voiceEntries) {
   });
 }
 
-export async function prepareDialogue({ framework, inputs, entries, voiceEntries, duration, title, signal }) {
+export async function prepareDialogue({ framework, inputs, entries, voiceEntries, duration, title, signal, reusedTracks = null, trackGapSec = 0 }) {
   checkAbort(signal);
+  const canReuse = Array.isArray(reusedTracks) && entries.length > 0 && reusedTracks.length === entries.length;
   const tracks = [];
-  const bindings = dialogueVoiceBindings(entries, voiceEntries);
-  for (const [index, entry] of entries.entries()) {
-    checkAbort(signal);
-    const ref = bindings[index].reference;
-    const voice = await runBoundScene(framework, { scene: "voice", title: `${title} ${entry.speaker || "对白"}`, signal,
-      inputValues: { text: entry.line, mode: ref ? "voice_clone" : "voice_design",
-        ...(ref ? { reference_audio: [ref] } : { voice_description: entry.voice_desc || `${entry.speaker || "角色"}，清晰自然，${entry.emotion || "情绪克制"}` }) } });
-    checkAbort(signal);
-    if (!voice.audios?.length) throw new Error("DIALOGUE_AUDIO_MISSING: audio.cpp 子 run 未返回完整台词 WAV");
-    tracks.push({ audio: voice.audios[0], runId: voice.runId, speaker: entry.speaker || "", line: entry.line });
+  let reusedCount = 0;
+  let generatedCount = 0;
+  if (canReuse) {
+    for (let index = 0; index < entries.length; index += 1) {
+      checkAbort(signal);
+      const entry = entries[index];
+      const reused = reusedTracks[index];
+      tracks.push({
+        audio: reused.audio,
+        runId: reused.runId,
+        speaker: entry.speaker || "",
+        line: entry.line,
+      });
+      reusedCount += 1;
+    }
+  } else {
+    const bindings = dialogueVoiceBindings(entries, voiceEntries);
+    for (const [index, entry] of entries.entries()) {
+      checkAbort(signal);
+      const ref = bindings[index].reference;
+      const voice = await runBoundScene(framework, { scene: "voice", title: `${title} ${entry.speaker || "对白"}`, signal,
+        inputValues: { text: entry.line, mode: ref ? "voice_clone" : "voice_design",
+          ...(ref ? { reference_audio: [ref] } : { voice_description: entry.voice_desc || `${entry.speaker || "角色"}，清晰自然，${entry.emotion || "情绪克制"}` }) } });
+      checkAbort(signal);
+      if (!voice.audios?.length) throw new Error("DIALOGUE_AUDIO_MISSING: audio.cpp 子 run 未返回完整台词 WAV");
+      tracks.push({ audio: voice.audios[0], runId: voice.runId, speaker: entry.speaker || "", line: entry.line });
+      generatedCount += 1;
+    }
   }
   const sfxTracks = (inputs.sfx_tracks || []).map(t => ({ audio: t.audio,
     startSec: Number(t.start_sec ?? t.startSec ?? 0), volume: Number(t.volume ?? 0.85),
     ...(t.source !== undefined ? { source: t.source } : {}) }));
+  const gap = Number.isFinite(Number(trackGapSec)) ? Math.max(0, Math.min(2, Number(trackGapSec))) : 0;
   const prepared = await framework.localExport.writePlan({ kind: "segment-audio", phase: "prepare", tracks, sfxTracks,
-    targetDurationSec: duration, longAudioPolicy: inputs.long_audio_policy ?? "reject", title });
+    targetDurationSec: duration, longAudioPolicy: inputs.long_audio_policy ?? "reject", title,
+    ...(gap > 0 ? { trackGapSec: gap } : {}) });
   if (signal?.aborted) {
     if (prepared?.ticket) {
       await framework.localExport.writePlan({ kind: "segment-audio", phase: "cleanup", ticket: prepared.ticket });
@@ -78,7 +192,7 @@ export async function prepareDialogue({ framework, inputs, entries, voiceEntries
     checkAbort(signal);
   }
   if (!prepared?.ticket) throw new Error("DIALOGUE_AUDIO_MISSING: host 未返回音轨票据，禁止 H3 调用");
-  return prepared;
+  return { ...prepared, voiceReused: canReuse, reusedCount, generatedCount };
 }
 
 export async function mixDialogue({ framework, prepared, clips, title, signal }) {

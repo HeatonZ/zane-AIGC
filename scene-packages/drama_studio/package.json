@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "短剧工坊",
-    "version": "3.12.1",
+    "version": "3.13.0",
     "summary": "面向 Agent 的 AI 动态短剧/漫剧生产工具：提供角色四视图与音色锁、场景/道具定妆、分镜拆段、Ref2VA/I2V 动态视频分段出片（单段/批量）、角色整轨 TTS、前 3 秒抽帧视听审片、无损裁切/超分补帧，以及轻量拼片或 .otio 专业剪辑工程导出。",
     "description": "面向 Agent 的 AI 动态短剧/漫剧视频生产工具（不代写剧情、不做重剪辑，所有能力均可按需单步或组合调用）：\n- 资产与音色锁（design_visual_assets / manage_assets）：生成角色四视图设定页/锁脸母图并自动绑定角色音色，沉淀主场景与核心道具。\n- 分镜与动态视频出片（generate_storyboard / produce_segment / render_episode）：调用视频生成模型按段或按镜头表批量生成带角色原声对白（单段最多 3 路说话人音色）的动态视频片段，支持 dry_run 预检与自动质检。\n- 配音与段级精修（render_voice_tracks / review_segment / trim_take / upscale_segment / select_take）：按角色批量生成整轨 TTS，支持 openingSheet 前 3 秒 4fps 穿模审片、无损裁头尾与超分补帧。\n- 合片与 NLE 交接（assemble_episode / export_editing_plan）：支持轻量拼片与压屏字幕/花字叠加，或零渲染导出 zane.editing_plan/v1 与 OpenTimelineIO（.otio）工程交专业剪辑软件精剪。\n- 不需要内置短剧体裁或禁 BGM 约束时传 format_preset='neutral'。\n\n【生成边界、连续性与验收指引】\n- 文字/数字道具：图像与视频模型对大额数字（如三亿）、红章印文、长招牌文字不稳定，建议开启「文字道具符号化保底（symbolic_prop_mode）」，改用大号图标、颜色块或无字外观。\n- 精细小物件与复杂动作：耳环、戒指等需与人物头肩或手部同框；大型非人形生物（如巨龙）及多主体高动态交互建议每段 5–8 秒仅安排 1–2 个核心动作，并可开启「承接上一段尾帧（inherit_prev_last_frame）」降低跨段结构跳变。\n- 强情绪表演：避免只写「震惊」「冷峻」等抽象词，请写具体五官动作（如瞳孔骤缩、倒吸冷气、嘴唇微张、下颌绷紧）。\n- 验收边界：回执中的 script 仅为生成前提示词（visualVerified=false），不能作为成片画面证据，验收请直接查看真实视频或返回的 previewFrames 关键帧。\n- 降级路径：外部剧本可直接用 create_episode/update_episode 写入；generate_storyboard 失败可直接调用 run_segment（produce_segment）传 brief 与单格 storyboard_image 逐段出片。",
     "adminRuns": {
@@ -1320,6 +1320,181 @@
         "label": "覆盖既有 brief 与台词（generate_storyboard 单段重绘默认 false，仅更新 visual_brief、纯画面 panels 与分镜图；显式传 true 才覆写 brief 与台词）",
         "required": false,
         "defaultValue": false
+      },
+      {
+        "key": "granularity",
+        "type": "select",
+        "label": "预配音粒度（render_voice_tracks：speaker 按角色整轨 / segment 按分段逐句实测时长）",
+        "required": false,
+        "options": [
+          "speaker",
+          "segment"
+        ],
+        "defaultValue": "speaker"
+      },
+      {
+        "key": "segments",
+        "type": "json",
+        "label": "限定分段列表（render_voice_tracks segment 模式 / render_animatic 可选，格式 [\"s01\",\"s02\"]）",
+        "required": false,
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      {
+        "key": "pad_sec",
+        "type": "number",
+        "label": "音频尾部呼吸气口余量秒数（render_voice_tracks / render_animatic 可选，默认 0.4）",
+        "required": false,
+        "minimum": 0,
+        "maximum": 3,
+        "defaultValue": 0.4
+      },
+      {
+        "key": "track_gap_sec",
+        "type": "number",
+        "label": "同段多句对白间隔秒数（0–2，默认 0）",
+        "required": false,
+        "minimum": 0,
+        "maximum": 2,
+        "defaultValue": 0
+      },
+      {
+        "key": "apply_recommended_duration",
+        "type": "boolean",
+        "label": "按实测配音时长自动回写未完成分段的 target_seconds（render_voice_tracks segment 模式默认 true）",
+        "required": false,
+        "defaultValue": true
+      },
+      {
+        "key": "pre_recorded_dialogue",
+        "type": "json",
+        "label": "显式传入已锁定预配音逐句清单（produce_segment 可选，格式 [{speaker,line,audio,runId,durationSec?}]）",
+        "required": false,
+        "items": {
+          "type": "object",
+          "required": [
+            "line",
+            "audio",
+            "runId"
+          ],
+          "properties": {
+            "speaker": {
+              "type": "string"
+            },
+            "line": {
+              "type": "string"
+            },
+            "audio": {
+              "type": "string"
+            },
+            "runId": {
+              "type": "string"
+            },
+            "durationSec": {
+              "type": "number"
+            }
+          }
+        }
+      },
+      {
+        "key": "auto_duration_from_voice",
+        "type": "boolean",
+        "label": "未显式传 target_seconds 时自动按预配音时长+气口推导片长（produce_segment 默认 true）",
+        "required": false,
+        "defaultValue": true
+      },
+      {
+        "key": "require_locked_voice",
+        "type": "boolean",
+        "label": "强制要求存在匹配的锁定预配音，缺失时拒绝自动重配（produce_segment 默认 false）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
+        "key": "force_regenerate_voice",
+        "type": "boolean",
+        "label": "忽略已锁定预配音缓存，强制重新调用 audio.cpp 配音（produce_segment 默认 false）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
+        "key": "voice_pad_sec",
+        "type": "number",
+        "label": "按预配音时长推导片长时附加的尾气口余量秒数（produce_segment 可选，默认 0.4）",
+        "required": false,
+        "minimum": 0,
+        "maximum": 3,
+        "defaultValue": 0.4
+      },
+      {
+        "key": "animatic_shots",
+        "type": "json",
+        "label": "静态预演自定义镜头表（render_animatic 可选，格式 [{segment?,image?,audios?,subtitles?,duration_sec?,pad_sec?,track_gap_sec?}]）",
+        "required": false,
+        "items": {
+          "type": "object",
+          "properties": {
+            "segment": {
+              "type": "string"
+            },
+            "image": {},
+            "audio": {},
+            "audios": {
+              "type": "array"
+            },
+            "subtitle": {
+              "type": "string"
+            },
+            "subtitles": {
+              "type": "array"
+            },
+            "duration_sec": {
+              "type": "number"
+            },
+            "durationSec": {
+              "type": "number"
+            },
+            "pad_sec": {
+              "type": "number"
+            },
+            "padSec": {
+              "type": "number"
+            },
+            "track_gap_sec": {
+              "type": "number"
+            },
+            "trackGapSec": {
+              "type": "number"
+            }
+          }
+        }
+      },
+      {
+        "key": "default_silent_sec",
+        "type": "number",
+        "label": "无对白镜头默认时长秒数（render_animatic 可选，默认 3）",
+        "required": false,
+        "minimum": 0.5,
+        "maximum": 30,
+        "defaultValue": 3
+      },
+      {
+        "key": "include_subtitles",
+        "type": "boolean",
+        "label": "是否在静态预演中烧录临时字幕（render_animatic 默认 true）",
+        "required": false,
+        "defaultValue": true
+      },
+      {
+        "key": "fps",
+        "type": "integer",
+        "label": "静态预演输出帧率（render_animatic 可选，12–30，默认 24）",
+        "required": false,
+        "minimum": 12,
+        "maximum": 30,
+        "defaultValue": 24
       }
     ],
     "entry": "index.mjs",
@@ -1563,12 +1738,35 @@
             },
             {
               "action": "render_voice_tracks",
-              "label": "4. 批量 TTS 整轨",
-              "description": "按角色汇总本集台词，一次生成每角色整轨 TTS；逐角色返回 runId/audio/assetRef，可对单个角色重试",
+              "label": "4. 批量 TTS / 预配音",
+              "description": "默认按角色汇总生成整轨 TTS；传 granularity='segment' 按分段逐句生成预配音、经后端 ffprobe 实测时长并自动回写推荐 target_seconds",
               "scope": "episode",
               "inputFields": [
+                "granularity",
+                "segments",
+                "pad_sec",
+                "track_gap_sec",
+                "apply_recommended_duration",
                 "voice_tracks",
                 "force"
+              ],
+              "showInputFields": true
+            },
+            {
+              "action": "render_animatic",
+              "label": "静态预演（零 GPU）",
+              "description": "把本集分镜单图、已锁定预配音与临时字幕按真实时长快速合成为 2D 静态预演 MP4，用于批量出视频前检查节奏、连贯性与视线轴线",
+              "scope": "episode",
+              "inputFields": [
+                "segments",
+                "animatic_shots",
+                "pad_sec",
+                "track_gap_sec",
+                "default_silent_sec",
+                "include_subtitles",
+                "subtitle_style",
+                "fps",
+                "ratio"
               ],
               "showInputFields": true
             },
@@ -1928,6 +2126,12 @@
             "dialogue",
             "audio_mode",
             "long_audio_policy",
+            "pre_recorded_dialogue",
+            "auto_duration_from_voice",
+            "require_locked_voice",
+            "force_regenerate_voice",
+            "voice_pad_sec",
+            "track_gap_sec",
             "generate_sfx",
             "sfx_tracks",
             "cast",
@@ -2009,10 +2213,15 @@
         {
           "action": "render_voice_tracks",
           "toolName": "render_voice_tracks",
-          "description": "按角色汇总本集台词，一次生成每角色整轨 TTS；逐角色返回 runId/audio/assetRef，可对单个角色重试",
+          "description": "预配音与批量 TTS：默认 granularity='speaker' 按角色汇总生成整轨 TTS；传 granularity='segment' 按分段逐句生成预配音、经宿主 ffprobe 实测每句真实时长并自动回写推荐 target_seconds，供 render_animatic 与 produce_segment 直接复用（不再重配）。",
           "inputFields": [
             "series",
             "episode_no",
+            "granularity",
+            "segments",
+            "pad_sec",
+            "track_gap_sec",
+            "apply_recommended_duration",
             "voice_tracks",
             "force"
           ],
@@ -2021,6 +2230,29 @@
             "episode_no"
           ],
           "billable": true
+        },
+        {
+          "action": "render_animatic",
+          "toolName": "render_animatic",
+          "description": "零 GPU 2D 静态预演（Animatic）：将分镜单图、已锁定预配音与临时字幕按真实时长快速合成为 MP4（导出文件 animatic.mp4），供批量调用 render_episode/produce_segment 之前零视频算力检查节奏、人物/服装/场景连贯性与视线轴线。",
+          "inputFields": [
+            "series",
+            "episode_no",
+            "segments",
+            "animatic_shots",
+            "pad_sec",
+            "track_gap_sec",
+            "default_silent_sec",
+            "include_subtitles",
+            "subtitle_style",
+            "fps",
+            "ratio"
+          ],
+          "requiredFields": [
+            "series",
+            "episode_no"
+          ],
+          "billable": false
         },
         {
           "action": "review_segment",

@@ -21,7 +21,7 @@ import {
 import { buildH3StructuredPromptBlock } from "../h3_prompt_compiler.mjs";
 import { PreflightError, resolveSelectedAssets, validateSegmentPreflight } from "../preflight.mjs";
 import { extractFinalByType, extractTexts, runBoundScene, saveMediaAsset } from "../sdk.mjs";
-import { audioMode, dialogueVoiceBindings, frameDuration, mixDialogue, prepareDialogue, rejectAutomaticSfx, silentH3Prompt } from "../segment_audio.mjs";
+import { audioMode, dialogueVoiceBindings, frameDuration, matchLockedVoiceLines, mixDialogue, prepareDialogue, recommendedSecondsForAudio, rejectAutomaticSfx, silentH3Prompt } from "../segment_audio.mjs";
 import { buildAutoReviewEntry, isAutoReviewSource, runAutoAudioReview, runAutoVisualReview } from "./review.mjs";
 import { buildSingleFrameImagePrompt } from "./storyboard.mjs";
 import {
@@ -612,7 +612,65 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       validateSegmentPreflight({ inputs, effectiveRatio, effectiveMp, formatPreset, brief, explicitDialogueSpeakers: explicitSpeakers });
     }
   }
-  const wanted = Number(inputs.target_seconds ?? beatsInfo.plannedDurationSec ?? plannedSeg?.target_seconds);
+  let explicitPreRecorded = null;
+  if (inputs.pre_recorded_dialogue !== undefined && inputs.pre_recorded_dialogue !== null && inputs.pre_recorded_dialogue !== "") {
+    if (Array.isArray(inputs.pre_recorded_dialogue)) {
+      explicitPreRecorded = inputs.pre_recorded_dialogue;
+    } else if (typeof inputs.pre_recorded_dialogue === "string") {
+      try {
+        explicitPreRecorded = JSON.parse(inputs.pre_recorded_dialogue);
+      } catch {
+        throw new Error("INVALID_PRE_RECORDED_DIALOGUE: pre_recorded_dialogue 必须为合法 JSON 数组");
+      }
+      if (!Array.isArray(explicitPreRecorded)) {
+        throw new Error("INVALID_PRE_RECORDED_DIALOGUE: pre_recorded_dialogue 必须为数组");
+      }
+    } else {
+      throw new Error("INVALID_PRE_RECORDED_DIALOGUE: pre_recorded_dialogue 必须为数组");
+    }
+  }
+  const rawVoicePad = inputs.voice_pad_sec ?? plannedSeg?.voice_pad_sec;
+  const voicePadSec = Number.isFinite(Number(rawVoicePad)) && rawVoicePad !== null && rawVoicePad !== ""
+    ? Math.max(0, Math.min(3, Number(rawVoicePad)))
+    : 0.4;
+  const rawTrackGap = inputs.track_gap_sec ?? plannedSeg?.voice_track_gap_sec;
+  const trackGapSec = Number.isFinite(Number(rawTrackGap)) && rawTrackGap !== null && rawTrackGap !== ""
+    ? Math.max(0, Math.min(2, Number(rawTrackGap)))
+    : 0;
+  let lockedVoice = { matched: false, tracks: [], totalDurationSec: null, reason: "not_applicable" };
+  if (segmentAudioMode === "external" && dialogueInfo.entries.length > 0 && inputs.force_regenerate_voice !== true) {
+    lockedVoice = matchLockedVoiceLines(dialogueInfo.entries, explicitPreRecorded || plannedSeg?.voice_lines);
+    if (inputs.require_locked_voice === true && !lockedVoice.matched) {
+      throw new Error(`LOCKED_VOICE_MISSING: 当前分段缺少匹配台词的预配音（${lockedVoice.reason}），请先调用 render_voice_tracks(granularity="segment")`);
+    }
+  } else if (inputs.require_locked_voice === true && segmentAudioMode === "external" && dialogueInfo.entries.length > 0) {
+    throw new Error("LOCKED_VOICE_MISSING: 已开启 force_regenerate_voice，与 require_locked_voice 冲突");
+  }
+  const voiceGapTotal = trackGapSec * Math.max(0, dialogueInfo.entries.length - 1);
+  const voiceTotalDuration = lockedVoice.matched && Number.isFinite(lockedVoice.totalDurationSec) && lockedVoice.totalDurationSec > 0
+    ? Math.round((lockedVoice.totalDurationSec + voiceGapTotal) * 1000000) / 1000000
+    : null;
+  const voiceDrivenSeconds = voiceTotalDuration != null
+    ? recommendedSecondsForAudio(voiceTotalDuration, { padSec: voicePadSec }).targetSeconds
+    : null;
+  const hasExplicitTargetSeconds = inputs.target_seconds !== undefined
+    && inputs.target_seconds !== null
+    && String(inputs.target_seconds).trim() !== ""
+    && Number.isFinite(Number(inputs.target_seconds));
+  const wanted = hasExplicitTargetSeconds
+    ? Number(inputs.target_seconds)
+    : (inputs.auto_duration_from_voice !== false && voiceDrivenSeconds != null
+      ? voiceDrivenSeconds
+      : Number(beatsInfo.plannedDurationSec ?? plannedSeg?.target_seconds));
+  const voiceReuseInfo = {
+    reused: lockedVoice.matched,
+    reason: lockedVoice.reason,
+    voiceDurationSec: voiceTotalDuration,
+    voiceDrivenSeconds,
+    voicePadSec,
+    trackGapSec,
+    appliedVoiceDuration: !hasExplicitTargetSeconds && inputs.auto_duration_from_voice !== false && voiceDrivenSeconds != null,
+  };
   const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120
     ? Math.round(wanted)
     : formatPreset.recommendedSegmentSeconds;
@@ -902,6 +960,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       panelSplitMode,
       ...(panelPlans ? { panelPlans } : {}),
       audioMode: segmentAudioMode,
+      voiceReuse: voiceReuseInfo,
       sceneInputsPreview: {
         audio: sceneInputs.audio,
         time: sceneInputs.time,
@@ -1035,7 +1094,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       : [sceneInputs.time];
     if (segmentAudioMode !== "script" && segmentAudioMode !== "native") {
       prepared = await prepareDialogue({ framework, inputs, entries: dialogueInfo.entries, voiceEntries: voiceRefEntries,
-        duration: plannedDurations.reduce((sum, sec) => sum + frameDuration(sec), 0), title: `${label} ${segment}`, signal });
+        duration: plannedDurations.reduce((sum, sec) => sum + frameDuration(sec), 0), title: `${label} ${segment}`, signal,
+        reusedTracks: lockedVoice.matched ? lockedVoice.tracks : null, trackGapSec });
     }
     if (isPerPanelRoute) {
       const panelBeats = effectiveH3Beats.slice(0, 4);
@@ -1523,6 +1583,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const segmentsSoFar = sortSegmentIds(finalUpdated?.value?.segments || { [segment]: { segment } });
   const receipt = {
     audioMode: segmentAudioMode,
+    voiceReuse: voiceReuseInfo,
     audioRefCount: 0,
     audioReceipt: segmentAudioReceipt,
     mode: isFirstFrameRefsRoute ? "I2VA_Ref2VA" : (extractGenerationMode(outputs) || (useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA"))),

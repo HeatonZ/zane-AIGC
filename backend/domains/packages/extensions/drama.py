@@ -12,6 +12,7 @@ from ..operator_episode import (
     register_episode_operator,
     resolve_scope,
 )
+from ..animatic_export import compose_animatic_export
 from ..episode_video_export import _EPISODE_FILENAME, compose_episode_video_export
 from ..segment_audio import export_segment_audio
 from .contract import AdminMcpContribution, ExtensionContract, InputCompatibilityPolicy, OutcomeEvidence
@@ -157,13 +158,13 @@ CONTRACTS: tuple[ExtensionContract, ...] = (
         user_state=True,
         asset_save=True,
         creation_fence=True,
-        export_kinds=("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips", "segment-audio"),
-        export_handlers={"episode-video": compose_episode_video_export, "segment-audio": export_segment_audio},
+        export_kinds=("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips", "segment-audio", "animatic-video"),
+        export_handlers={"episode-video": compose_episode_video_export, "segment-audio": export_segment_audio, "animatic-video": compose_animatic_export},
         export_video_filename=_EPISODE_FILENAME,
         export_strict_video=True,
         presentation_repair=_repair_drama_presentation,
         admin_mcp=_DRAMA_ADMIN_MCP,
-        action_labels=dict(LEGACY_ACTION_LABELS),
+        action_labels={**LEGACY_ACTION_LABELS, "render_animatic": "静态预演"},
         title_projection=_project_drama_title,
         input_compatibility=_DRAMA_INPUT_COMPATIBILITY,
         confirm_outcome=_confirm_drama_outcome,

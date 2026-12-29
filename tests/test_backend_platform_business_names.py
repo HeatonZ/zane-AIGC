@@ -120,19 +120,21 @@ class ActionLabelOwnershipTests(unittest.TestCase):
 
         reg = get_default_extension_registry()
         expected_drama = {action: LEGACY_ACTION_LABELS[action] for action in DRAMA_ACTIONS}
+        expected_drama_studio = {**expected_drama, "render_animatic": "静态预演"}
         expected_story = {
             **{action: LEGACY_ACTION_LABELS[action] for action in STORY_ACTIONS},
             "produce_frame": "分镜出图",
             "select_frame_take": "分镜选片",
             "create_story_video": "一键直出",
         }
-        self.assertEqual(dict(reg.for_package("drama_studio").action_labels), expected_drama)
+        self.assertEqual(dict(reg.for_package("drama_studio").action_labels), expected_drama_studio)
         self.assertEqual(dict(reg.for_package("drama_episode").action_labels), expected_drama)
         self.assertEqual(dict(reg.for_package("story_video").action_labels), expected_story)
         self.assertEqual(
             reg.action_labels(),
             {
                 **LEGACY_ACTION_LABELS,
+                "render_animatic": "静态预演",
                 "produce_frame": "分镜出图",
                 "select_frame_take": "分镜选片",
                 "create_story_video": "一键直出",

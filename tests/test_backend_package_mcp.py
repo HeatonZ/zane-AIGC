@@ -309,12 +309,13 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("manage_assets", tools)
         self.assertIn("inspect_episode", tools)
         self.assertIn("reset_stale_segments", tools)
+        self.assertIn("render_animatic", tools)
         self.assertIn("wait_run", tools)
         self.assertIn("view_asset_image", tools)
         by_name = {tool["name"]: tool for tool in listed}
         self.assertTrue(by_name["inspect_episode"]["annotations"]["readOnlyHint"])
         self.assertFalse(by_name["reset_stale_segments"]["annotations"]["readOnlyHint"])
-        for idem_tool in ("inspect_episode", "create_series", "assemble_episode"):
+        for idem_tool in ("inspect_episode", "create_series", "assemble_episode", "render_animatic"):
             self.assertTrue(by_name[idem_tool]["annotations"]["idempotentHint"], idem_tool)
         for non_idem_tool in (
             "produce_segment",
