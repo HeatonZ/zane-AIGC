@@ -207,6 +207,69 @@ def distribute_cue_timings(texts: list[str], total_duration: float) -> list[Subt
     return cues
 
 
+VALID_STORY_MOTIONS: frozenset[str] = frozenset({
+    "ken_burns",
+    "cinematic",
+    "static",
+    "none",
+    "zoom_in",
+    "zoom_out",
+    "pan_left",
+    "pan_right",
+    "tilt_up",
+    "tilt_down",
+    "dramatic_push",
+})
+_CINEMATIC_MOTION_CYCLE: tuple[str, ...] = (
+    "zoom_in",
+    "pan_right",
+    "dramatic_push",
+    "pan_left",
+    "zoom_out",
+    "tilt_up",
+)
+
+
+def _resolve_frame_motion(global_motion: str, per_frame_motion: str | None, index: int) -> str:
+    candidate = str(per_frame_motion or "").strip().lower()
+    raw = candidate if candidate in VALID_STORY_MOTIONS else str(global_motion or "ken_burns").strip().lower()
+    if raw not in VALID_STORY_MOTIONS:
+        raw = "ken_burns"
+    if raw == "none":
+        return "static"
+    if raw == "ken_burns":
+        return "kb_in" if index % 2 == 0 else "kb_out"
+    if raw == "cinematic":
+        return _CINEMATIC_MOTION_CYCLE[index % len(_CINEMATIC_MOTION_CYCLE)]
+    return raw
+
+
+def _build_zoompan_expr(resolved_motion: str, frames: int) -> tuple[str, str, str]:
+    denom = max(1, frames - 1)
+    cx = "iw/2-(iw/zoom/2)"
+    cy = "ih/2-(ih/zoom/2)"
+    if resolved_motion == "kb_in":
+        return (f"1+0.08*(on/{denom})", cx, cy)
+    if resolved_motion == "kb_out":
+        return (f"1.08-0.08*(on/{denom})", cx, cy)
+    if resolved_motion == "zoom_in":
+        return (f"1+0.12*(on/{denom})", cx, cy)
+    if resolved_motion == "zoom_out":
+        return (f"1.12-0.12*(on/{denom})", cx, cy)
+    if resolved_motion == "dramatic_push":
+        t = f"(on/{denom})"
+        return (f"1+0.16*({t}*(2-{t}))", cx, cy)
+    if resolved_motion == "pan_left":
+        return ("1.12", f"(iw-iw/zoom)*(1-(on/{denom}))", "(ih-ih/zoom)/2")
+    if resolved_motion == "pan_right":
+        return ("1.12", f"(iw-iw/zoom)*(on/{denom})", "(ih-ih/zoom)/2")
+    if resolved_motion == "tilt_up":
+        return ("1.12", "(iw-iw/zoom)/2", f"(ih-ih/zoom)*(1-(on/{denom}))")
+    if resolved_motion == "tilt_down":
+        return ("1.12", "(iw-iw/zoom)/2", f"(ih-ih/zoom)*(on/{denom})")
+    return (f"1+0.08*(on/{denom})", cx, cy)
+
+
 def build_story_ffmpeg_args(
     *,
     ffmpeg: str,
@@ -224,6 +287,7 @@ def build_story_ffmpeg_args(
     ass_filename: str | None,
     output_path: Path,
     filter_script_path: Path | None = None,
+    image_motions: list[str] | None = None,
 ) -> list[str]:
     """Construct the FFmpeg CLI arguments for composing images + voiceover + BGM + ASS subtitles."""
     n_imgs = len(image_paths)
@@ -237,12 +301,15 @@ def build_story_ffmpeg_args(
 
     args: list[str] = [ffmpeg, "-nostdin", "-v", "error", "-y"]
     clip_durs: list[float] = []
-    use_ken_burns = motion == "ken_burns"
+    resolved_motions: list[str] = []
     for i, (img_path, dur) in enumerate(zip(image_paths, image_durations)):
         # Extend non-last clips by fade_dur so xfade overlap preserves exact total duration
         eff_dur = dur + (fade_dur if (use_fade and i < n_imgs - 1) else 0.0)
         clip_durs.append(eff_dur)
-        if use_ken_burns:
+        per_frame = image_motions[i] if (image_motions is not None and i < len(image_motions)) else None
+        resolved = _resolve_frame_motion(motion, per_frame, i)
+        resolved_motions.append(resolved)
+        if resolved != "static":
             # Feed each still once and let zoompan emit d=frames from a 4x oversampled canvas
             # so subpixel pan/zoom stays silky-smooth without 1px integer-truncation jitter.
             args.extend(["-i", str(img_path)])
@@ -263,15 +330,13 @@ def build_story_ffmpeg_args(
     kb_h = height * oversample
     for i, eff_dur in enumerate(clip_durs):
         frames = max(1, int(round(eff_dur * fps)))
-        if use_ken_burns:
-            denom = max(1, frames - 1)
-            zoom_expr = (
-                f"1+0.08*(on/{denom})" if i % 2 == 0 else f"1.08-0.08*(on/{denom})"
-            )
+        resolved = resolved_motions[i]
+        if resolved != "static":
+            zoom_expr, x_expr, y_expr = _build_zoompan_expr(resolved, frames)
             filters.append(
                 f"[{i}:v]scale={kb_w}:{kb_h}:force_original_aspect_ratio=increase:flags=lanczos,"
                 f"crop={kb_w}:{kb_h},"
-                f"zoompan=z='{zoom_expr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+                f"zoompan=z='{zoom_expr}':x='{x_expr}':y='{y_expr}':"
                 f"d={frames}:s={width}x{height}:fps={fps},setpts=PTS-STARTPTS,format=yuv420p,setsar=1[v{i}]"
             )
         else:

@@ -10,11 +10,17 @@ export const DEFAULT_VOICE_INSTRUCT =
 export const SYMBOLIC_PROP_GUARD =
   "文字道具符号化保底：招牌、信件、账本、印章、屏幕等易乱码载体改用无字图标、纯色徽记或虚化处理，严禁出现清晰中文/数字文字";
 
+export const STORYBOARD_CINEMATOGRAPHY_GUARD =
+  "单格全画幅电影级分镜关键帧，严禁多格拼图、分屏白边、漫画框线、文字气泡或水印；画面须有明确前景/中景/背景纵深层次、主光与轮廓光分离、戏剧明暗对比与真实透视张力，拒绝平光正面摆拍与扁平插画感";
+
+const ANTI_FLAT_NEGATIVE = "扁平正光、证件照式呆板构图、无景深贴图背景";
+
 export const STORY_STYLE_PRESETS = {
   "电影感叙事插画": {
     label: "电影感叙事插画",
     imageStyle: "电影感插画，光影冷暖与明暗随剧情场景自然变化，色彩通透有生活质感，细腻构图，丰富景深层次，画面无文字",
     styleNegative: "阴森发灰、死黑暗角、青灰滤镜、惨白无血色、低清模糊、畸形手指、水印字幕、文字招牌、廉价贴图",
+    cinematography: "自然侧光与环境反光分层，前中后景透视清晰，主体与背景明暗分离",
     voiceInstruct: DEFAULT_VOICE_INSTRUCT,
     bgmCaption: "温暖克制的叙事电影纯音乐，轻钢琴与柔和弦乐铺底，不压人声",
     cameraRhythm: ["建立环境全景", "人物中近景动作", "情绪特写细节", "转折对比中景", "余韵远景收束"],
@@ -24,6 +30,7 @@ export const STORY_STYLE_PRESETS = {
     label: "中式怪谈水墨",
     imageStyle: "新中式工笔水墨电影感，幽暗青灰与微弱烛火暖光对比，宣纸肌理，神秘氛围，画面无文字",
     styleNegative: "现代塑料感、高饱和霓虹、水印、清晰印章文字、畸形五官",
+    cinematography: "摇曳烛火局光与冷雾逆光交错，门棂/帘幕前景遮挡营造窥视纵深",
     voiceInstruct: "第三人称说书人压低声线讲中式志怪故事，语速舒缓有停顿，幽微克制，句尾轻收留悬念",
     bgmCaption: "幽远克制的中式怪谈纯音乐，稀疏古琴与低沉箫声，留白多不抢人声",
     cameraRhythm: ["幽暗环境远景", "门窗阴影窥视中景", "异象细节特写", "人物警觉反打近景", "雾霭深处定格远景"],
@@ -33,6 +40,7 @@ export const STORY_STYLE_PRESETS = {
     label: "温情绘本电影感",
     imageStyle: "手绘电影感绘本插画，暖黄午后日光，细腻笔触与柔焦氛围，治愈质感，画面无文字",
     styleNegative: "冷硬赛博感、锐利恐怖阴影、水印字幕、扭曲肢体",
+    cinematography: "斜射午后暖阳与柔和轮廓光，前景虚化物件带出生活呼吸感",
     voiceInstruct: "第三人称说书人温暖轻柔地讲述人间温情故事，语气温厚亲切，自然停顿，不煽情不播音腔",
     bgmCaption: "温暖治愈的木吉他与轻钢琴纯音乐，舒缓流畅，情绪温柔克制",
     cameraRhythm: ["温暖生活全景", "人物互动中景", "手部/物品温情特写", "微表情近景", "暖光背影远景"],
@@ -42,6 +50,7 @@ export const STORY_STYLE_PRESETS = {
     label: "历史评书厚涂",
     imageStyle: "史诗历史油画厚涂风格，戏剧性侧逆光，庄重苍茫质感，服装器物考究，画面无文字",
     styleNegative: "现代服饰、二次元大眼萌系、乱码牌匾文字、廉价平涂",
+    cinematography: "强侧逆光勾勒甲胄与衣褶轮廓，低机位仰拍强化历史厚重与空间纵深",
     voiceInstruct: "第三人称说书人沉厚苍凉地讲历史典故，吐字清晰有力，节奏稳健抑扬有度，绝不浮夸",
     bgmCaption: "沉郁大气的东方历史叙事纯音乐，低音大提琴配稀疏琵琶，厚重克制",
     cameraRhythm: ["宏大时代全景", "人物群像中景", "器物/眼神微距特写", "对峙张力中近景", "历史苍茫远景"],
@@ -51,6 +60,7 @@ export const STORY_STYLE_PRESETS = {
     label: "冷峻悬疑纪实",
     imageStyle: "电影级冷峻写实摄影风，青蓝阴影与冷白硬光，雨夜反光，高对比胶片颗粒，画面无文字",
     styleNegative: "明亮糖果色、卡通二次元、乱码路牌文字、失真透视",
+    cinematography: "高反差硬侧光切割人物面庞，湿润地面反射与浅景深聚焦线索细节",
     voiceInstruct: "第三人称说书人冷静克制地叙述悬疑事件，语速平稳略偏慢，关键细节前微停顿",
     bgmCaption: "低沉克制的悬疑氛围纯音乐，极简低频脉冲与轻钢琴点缀，紧张不喧闹",
     cameraRhythm: ["冷清现场广角", "线索细节特写", "人物侧影中景", "眼神紧绷近景", "未解暗角远景"],
@@ -60,6 +70,7 @@ export const STORY_STYLE_PRESETS = {
     label: "都市情感胶片",
     imageStyle: "35mm 都市电影胶片质感，光影冷暖随剧情时段自然变化（白昼通透明亮、夜戏温暖层次），自然真实人物神态，浅景深，画面无文字",
     styleNegative: "阴森发灰、死黑暗角、青灰滤镜、过度磨皮网红脸、夸张霓虹招牌乱码字、畸形手部",
+    cinematography: "35mm 浅景深与玻璃/窗框前景构图，自然冷暖色温过渡突出情绪层次",
     voiceInstruct: "第三人称说书人像深夜老友般娓娓讲述都市情感故事，松弛自然、带轻微呼吸感",
     bgmCaption: "深夜都市爵士钢琴与柔和电吉他纯音乐，松弛微醺、不压人声",
     cameraRhythm: ["城市生活环境远景", "人物互动中景", "关键物件细节特写", "情绪克制近景", "余韵光影远景"],
@@ -69,6 +80,7 @@ export const STORY_STYLE_PRESETS = {
     label: "年代写实电影",
     imageStyle: "中国当代与年代写实生活电影摄影质感，35mm自然胶片颗粒，真实自然光影与明暗冷暖随剧情场景变化，肤色自然有烟火气，人物朴实自然克制，画面无文字",
     styleNegative: "阴森发灰、死黑暗角、青灰滤镜、惨白无血色、过度磨皮网红脸、二次元动漫感、浮夸霓虹、乱码文字招牌、畸形手指",
+    cinematography: "生活化自然采光与室内外明暗反差，门框/桌角前景带入真实空间纵深",
     voiceInstruct: "第三人称说书人沉稳接地气地讲述人间现实故事，吐字清晰、语速舒缓稳重，关键转折处略作停顿，句尾有分量，不播音腔",
     bgmCaption: "克制温厚的现实主义叙事纯音乐，轻钢琴配低音大提琴，情感沉稳豁达，纯器乐不压人声",
     cameraRhythm: ["真实生活环境全景", "普通家庭中景互动", "关键物件手部特写", "情绪克制中近景", "暖阳余韵收束中景"],
@@ -186,6 +198,11 @@ export function composeShotPrompt({
   styleNegative = "",
   hasCharacterRef = false,
   hasAnchorRef = false,
+  hasSceneRef = false,
+  hasPropRef = false,
+  hasPrevFrameRef = false,
+  prevFrameSummary = "",
+  storyboard = null,
   symbolicPropMode = false,
   shotIndex = 0,
   totalShots = 1,
@@ -195,19 +212,58 @@ export function composeShotPrompt({
   const negativeText = resolveEffectiveNegative({ stylePreset, styleNegative });
   const base = String(basePrompt || "").trim();
   const framing = pickFramingCue(preset, shotIndex, totalShots);
+  const sb = storyboard && typeof storyboard === "object" ? storyboard : {};
+  const sbShotType = String(sb.shotType || "").trim();
+  const sbCameraAngle = String(sb.cameraAngle || "").trim();
+  const sbLighting = String(sb.lighting || "").trim();
+  const sbDepthLayers = String(sb.depthLayers || "").trim();
+  const sbAction = String(sb.action || "").trim();
+  const sbCharNames = Array.isArray(sb.characterNames) ? sb.characterNames.filter(Boolean) : [];
+  const sbSceneName = String(sb.sceneName || "").trim();
+  const sbPropNames = Array.isArray(sb.propNames) ? sb.propNames.filter(Boolean) : [];
 
   const parts = [];
+  if (hasPrevFrameRef) {
+    const prevHint = String(prevFrameSummary || "").trim().slice(0, 80);
+    parts.push(
+      `【跨镜视觉连续性硬锁】第 1 张参考图为紧邻上一镜画面${prevHint ? `（${prevHint}）` : ""}：延续上一镜的昼夜天色、环境氛围、角色服装与关键道具几何结构，仅按本镜机位自然切景。`,
+    );
+  }
   if (hasCharacterRef) {
     parts.push("以参考图为唯一人物与画风基准，严格保持同一主角的五官、发型、服装与绘画笔触一致，光影冷暖与明暗随当前剧情场景自然变化，不要照搬参考图的构图、背景或固定暗色调。");
   } else if (hasAnchorRef) {
     parts.push("以参考图为绘画媒介与笔触基准，严格保持一致的画面材质与人物风格，光影冷暖与明暗随当前剧情场景自然变化，不要照搬参考图的构图、背景或固定暗色调。");
   }
+  if (hasSceneRef && sbSceneName) {
+    parts.push(`场景空间严格锚定「${sbSceneName}」参考图的建筑结构与环境材质。`);
+  }
+  if (hasPropRef) {
+    parts.push("关键道具须严格保持参考图中的轮廓比例、材质纹理与核心特征，禁止变形或凭空增减细节。");
+  }
 
   let body = base;
   const hasExplicitFraming = /^(?:大?远景|全景|中近景|中景|近景|特写|微距|过肩|广角|俯拍|仰拍|低机位|高机位|收尾)/.test(body);
-  if (framing && !hasExplicitFraming && !body.includes(framing)) {
+  if (!sbShotType && framing && !hasExplicitFraming && !body.includes(framing)) {
     body = `景别节奏：${framing}；${body}`;
   }
+
+  const directorCues = [];
+  if (sbShotType) directorCues.push(`景别：${sbShotType}`);
+  if (sbCameraAngle) directorCues.push(`机位与构图：${sbCameraAngle}`);
+  const effectiveLighting = sbLighting || preset?.cinematography || "";
+  if (effectiveLighting) directorCues.push(`光影与明暗：${effectiveLighting}`);
+  if (sbDepthLayers) directorCues.push(`纵深分层：${sbDepthLayers}`);
+  if (sbAction) directorCues.push(`微表情与动作：${sbAction}`);
+  const entityParts = [];
+  if (sbCharNames.length) entityParts.push(`角色[${sbCharNames.join("、")}]`);
+  if (sbSceneName) entityParts.push(`场景[${sbSceneName}]`);
+  if (sbPropNames.length) entityParts.push(`道具[${sbPropNames.join("、")}]`);
+  if (entityParts.length) directorCues.push(`锁定实体：${entityParts.join(" / ")}`);
+
+  if (directorCues.length) {
+    body = `${directorCues.join("；")}；${body}`;
+  }
+
   if (!body.includes(styleText)) {
     const cleanBody = styleText.includes("画面无文字")
       ? body.replace(/[，,\s]*画面无文字\s*$/, "")
@@ -215,12 +271,14 @@ export function composeShotPrompt({
     body = `${cleanBody}，统一画风：${styleText}`;
   }
   parts.push(body);
+  parts.push(`；${STORYBOARD_CINEMATOGRAPHY_GUARD}`);
 
   if (symbolicPropMode) {
     parts.push(`；${SYMBOLIC_PROP_GUARD}`);
   }
-  if (negativeText) {
-    parts.push(`；画面规避：${negativeText}`);
-  }
+  const mergedNegative = negativeText
+    ? (negativeText.includes(ANTI_FLAT_NEGATIVE) ? negativeText : `${negativeText}，${ANTI_FLAT_NEGATIVE}`)
+    : ANTI_FLAT_NEGATIVE;
+  parts.push(`；画面规避：${mergedNegative}`);
   return parts.join("");
 }

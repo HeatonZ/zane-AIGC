@@ -54,6 +54,9 @@ function applySeriesFields(doc, inputs) {
   if (inputs.symbolic_prop_mode !== undefined && inputs.symbolic_prop_mode !== "") {
     doc.symbolic_prop_mode = normalizeBool(inputs.symbolic_prop_mode, Boolean(doc.symbolic_prop_mode));
   }
+  if (inputs.inherit_prev_frame !== undefined && inputs.inherit_prev_frame !== "") {
+    doc.inherit_prev_frame = normalizeBool(inputs.inherit_prev_frame, Boolean(doc.inherit_prev_frame));
+  }
   if (inputs.ratio !== undefined && String(inputs.ratio).trim()) {
     doc.ratio = normalizeRatioOption(inputs.ratio);
   }
@@ -110,6 +113,14 @@ function applySeriesFields(doc, inputs) {
     archiveAssetVersions(doc, "scene_assets", incomingScenes, doc.series);
   }
 
+  const incomingProps = normalizeMediaList(inputs.prop_assets)
+    .map((item) => toCompactAssetRef(item, "道具参考图"))
+    .filter(Boolean);
+  if (incomingProps.length) {
+    doc.prop_assets = mergeAssetList(doc.prop_assets, incomingProps);
+    archiveAssetVersions(doc, "prop_assets", incomingProps, doc.series);
+  }
+
   const incomingVoice = normalizeMediaList(inputs.voice_reference)
     .map((item) => toCompactAssetRef(item, "说书人参考音色"))
     .filter(Boolean);
@@ -150,8 +161,10 @@ export async function createSeries({ framework, inputs = {}, log }) {
       ratio: doc.ratio,
       voice: doc.voice,
       symbolicPropMode: Boolean(doc.symbolic_prop_mode),
+      inheritPrevFrame: Boolean(doc.inherit_prev_frame),
       characterAssets: doc.character_assets,
       sceneAssets: doc.scene_assets,
+      propAssets: doc.prop_assets,
       message: `已保存系列「${series}」全局设定，后续故事将自动继承画风、音色与定妆参考资产。`,
     },
   };
@@ -183,8 +196,10 @@ export async function updateSeries({ framework, inputs = {}, log }) {
       ratio: doc.ratio,
       voice: doc.voice,
       symbolicPropMode: Boolean(doc.symbolic_prop_mode),
+      inheritPrevFrame: Boolean(doc.inherit_prev_frame),
       characterAssets: doc.character_assets,
       sceneAssets: doc.scene_assets,
+      propAssets: doc.prop_assets,
       message: `已更新系列「${series}」全局设定。`,
     },
   };

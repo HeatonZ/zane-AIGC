@@ -65,7 +65,7 @@ class ExtensionContractTests(unittest.TestCase):
         self.assertEqual(story.default_action, "create_story_video")
         self.assertEqual(dict(story.action_aliases), {})
         self.assertEqual(story.numeric_text_fields, frozenset())
-        self.assertEqual(story.json_text_fields, frozenset())
+        self.assertEqual(story.json_text_fields, frozenset({"storyboard_frames", "character_names", "prop_names"}))
         self.assertEqual(story.ratio_fields, frozenset({"ratio", "cover_ratio"}))
 
     def test_business_contracts_declare_outcome_confirmation_callback(self) -> None:

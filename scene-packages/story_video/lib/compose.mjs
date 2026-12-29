@@ -9,12 +9,13 @@ import {
   buildDefaultBgmCaption,
   estimateBgmSeconds,
   parseImagePrompts,
+  parseStoryboardFramesInput,
   resolveImageStyle,
   splitStoryIntoLines,
   splitSubtitleCues,
 } from "./script.mjs";
 import { normalizeMediaList, runBoundScene, runImageScene } from "./sdk.mjs";
-import { normalizeBool, normalizeRatioOption, toRuntimeMediaRef } from "./state.mjs";
+import { assetRefIdentity, filterAssetsForShot, normalizeBool, normalizeRatioOption, toRuntimeMediaRef } from "./state.mjs";
 import {
   resolveEffectiveNegative,
   resolveAudioCppVoiceInstruct,
@@ -25,7 +26,18 @@ const VALID_POSITIONS = new Set(["center", "bottom", "top", "none"]);
 const VALID_SIZES = new Set(["small", "medium", "large", "xlarge"]);
 const VALID_COLORS = new Set(["white_outline", "yellow_outline", "white_box"]);
 const VALID_BGM_MODES = new Set(["auto", "upload", "none"]);
-const VALID_MOTIONS = new Set(["ken_burns", "static"]);
+const VALID_MOTIONS = new Set([
+  "ken_burns",
+  "cinematic",
+  "static",
+  "zoom_in",
+  "zoom_out",
+  "pan_left",
+  "pan_right",
+  "tilt_up",
+  "tilt_down",
+  "dramatic_push",
+]);
 const VALID_TRANSITIONS = new Set(["crossfade", "cut"]);
 const VALID_IMAGE_MP = new Set(["1", "2", "4"]);
 
@@ -39,6 +51,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const storyLines = splitStoryIntoLines(inputs.story);
   const uploadedImages = normalizeMediaList(inputs.images).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const uploadedReferenceImages = normalizeMediaList(inputs.reference_images).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const uploadedPropAssets = normalizeMediaList(inputs.prop_assets).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const uploadedVoice = normalizeMediaList(inputs.voice_audio).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const voiceRef = normalizeMediaList(inputs.voice_reference).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const uploadedBgm = normalizeMediaList(inputs.bgm_audio).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
@@ -50,7 +63,9 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     styleNegative: inputs.style_negative,
   });
   const symbolicPropMode = normalizeBool(inputs.symbolic_prop_mode, false);
+  const inheritPrevFrame = normalizeBool(inputs.inherit_prev_frame, false);
   const imageStyle = resolveImageStyle(inputs.image_style, stylePreset, styleLock);
+  const structuredFrames = parseStoryboardFramesInput(inputs.storyboard_frames);
 
   const ratio = String(inputs.ratio || "9:16 (Portrait Widescreen)").trim();
   const subtitlePosition = VALID_POSITIONS.has(String(inputs.subtitle_position || "center"))
@@ -87,7 +102,9 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
 
   const plannedPrompts = uploadedImages.length
     ? []
-    : parseImagePrompts(inputs.image_prompts, storyLines, imageStyle);
+    : (structuredFrames.length
+      ? structuredFrames.map((f) => f.prompt || f.action || f.text || "")
+      : parseImagePrompts(inputs.image_prompts, storyLines, imageStyle));
   let narrativeAudit = null;
   const warnings = [];
   if (storyLines.length) {
@@ -133,10 +150,22 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const imageRunIds = [];
   let characterReferenceRunId = null;
   let characterReferenceImage = null;
+  let imageMotions = null;
+  let imageWeights = null;
   if (!images.length) {
-    const prompts = parseImagePrompts(inputs.image_prompts, storyLines, imageStyle);
+    const prompts = structuredFrames.length
+      ? structuredFrames.map((f, idx) => f.prompt || f.action || f.text || `第 ${idx + 1} 镜电影感分镜关键帧`)
+      : parseImagePrompts(inputs.image_prompts, storyLines, imageStyle);
     if (!prompts.length) {
       throw new Error("请上传至少 1 张配图，或填写「自动配图描述」/「故事文案」以自动生图");
+    }
+    if (structuredFrames.length) {
+      if (structuredFrames.some((f) => Boolean(f.motion))) {
+        imageMotions = structuredFrames.map((f) => f.motion || "");
+      }
+      if (structuredFrames.some((f) => Number(f.durationWeight) > 0)) {
+        imageWeights = structuredFrames.map((f) => (Number(f.durationWeight) > 0 ? Number(f.durationWeight) : 1));
+      }
     }
 
     let referenceImages = [...uploadedReferenceImages];
@@ -165,15 +194,39 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     }
 
     for (let i = 0; i < prompts.length; i += 1) {
-      const activeRefs = referenceImages.length
+      const sb = structuredFrames[i] || null;
+      const usePrevFrame = sb?.inheritPrevFrame !== null && sb?.inheritPrevFrame !== undefined
+        ? Boolean(sb.inheritPrevFrame)
+        : inheritPrevFrame;
+      const prevRef = usePrevFrame && i > 0 ? images[i - 1] : null;
+      const propContext = [sb?.text || "", prompts[i], sb?.action || "", ...(sb?.propNames || [])].filter(Boolean).join("\n");
+      const matchedProps = filterAssetsForShot(uploadedPropAssets, {
+        explicitNames: sb?.propNames || [],
+        contextText: propContext,
+        matchByContext: true,
+      });
+      const baseRefs = referenceImages.length
         ? referenceImages
         : images.length
           ? [images[0]]
           : [];
-      const finalPrompt = activeRefs.length || stylePreset || symbolicPropMode || styleNegative
+      const activeRefs = [];
+      const seenRef = new Set();
+      for (const ref of [...(prevRef ? [prevRef] : []), ...baseRefs, ...matchedProps]) {
+        const id = assetRefIdentity(ref);
+        if (!id || seenRef.has(id)) continue;
+        seenRef.add(id);
+        activeRefs.push(ref);
+        if (activeRefs.length >= 16) break;
+      }
+      const finalPrompt = activeRefs.length || stylePreset || symbolicPropMode || styleNegative || sb
         ? buildAnchoredShotPrompt(prompts[i], imageStyle, {
             hasCharacterRef,
             hasAnchorRef: activeRefs.length > 0,
+            hasPropRef: matchedProps.length > 0,
+            hasPrevFrameRef: Boolean(prevRef),
+            prevFrameSummary: prevRef ? String(structuredFrames[i - 1]?.action || structuredFrames[i - 1]?.text || prompts[i - 1] || "").slice(0, 80) : "",
+            storyboard: sb,
             stylePreset,
             styleLock,
             styleNegative,
@@ -274,6 +327,8 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     images,
     narrationAudios,
     ...(bgmAudio ? { bgmAudio, bgmVolume } : {}),
+    ...(imageMotions ? { imageMotions } : {}),
+    ...(imageWeights ? { imageWeights } : {}),
     cues: splitSubtitleCues(storyLines).map((text) => ({ text })),
     subtitleBurn: autoSubtitles,
     ratio,

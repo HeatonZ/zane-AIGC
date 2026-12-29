@@ -2,16 +2,19 @@
  * 静帧逐镜出图与多版本选片动作：produce_frame / select_frame_take。
  * 支持单镜独立抽卡、重抽与多版本 takes 切换，避免因单张图不满意整条重跑。
  */
-import { buildAnchoredShotPrompt } from "../script.mjs";
+import { VALID_FRAME_MOTIONS, buildAnchoredShotPrompt } from "../script.mjs";
 import { extractMedia, normalizeMediaList, runImageScene } from "../sdk.mjs";
 import {
   appendFrameTake,
   assetRefIdentity,
   createEmptySeries,
   createEmptyStory,
+  filterAssetsForShot,
   getSelectedFrameImage,
   loadDoc,
   nextTakeId,
+  normalizeBool,
+  normalizeNameList,
   resolveInheritedContext,
   safeId,
   seriesStoreKey,
@@ -23,13 +26,82 @@ import {
 } from "../state.mjs";
 import { resolveEffectiveNegative, resolveEffectiveStyle } from "../style_presets.mjs";
 
-function collectActiveReferences(ctx, storyDoc, extraRefs = []) {
-  const charRefs = (ctx.character_assets || []).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
-  const sceneRefs = (ctx.scene_assets || []).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+function resolveFrameMeta(frame, inputs, isSingleTarget) {
+  const pickStr = (frameVal, inputVal) => (
+    isSingleTarget && inputVal !== undefined && String(inputVal).trim() !== ""
+      ? String(inputVal).trim()
+      : String(frameVal || "").trim()
+  );
+  const pickNames = (frameVal, inputVal) => (
+    isSingleTarget && inputVal !== undefined && inputVal !== null && String(inputVal).trim() !== ""
+      ? normalizeNameList(inputVal)
+      : normalizeNameList(frameVal)
+  );
+  const rawMotion = pickStr(frame.motion, inputs.frame_motion).toLowerCase();
+  const motion = VALID_FRAME_MOTIONS.has(rawMotion) ? rawMotion : "";
+  const rawWeight = isSingleTarget && inputs.duration_weight !== undefined && inputs.duration_weight !== ""
+    ? Number(inputs.duration_weight)
+    : Number(frame.durationWeight);
+  const durationWeight = Number.isFinite(rawWeight) && rawWeight > 0 ? Number(rawWeight.toFixed(3)) : null;
+  let inheritPrevFrame = frame.inheritPrevFrame;
+  if (isSingleTarget && inputs.inherit_prev_frame !== undefined && inputs.inherit_prev_frame !== "") {
+    inheritPrevFrame = normalizeBool(inputs.inherit_prev_frame, false);
+  }
+  return {
+    shotType: pickStr(frame.shotType, inputs.shot_type),
+    cameraAngle: pickStr(frame.cameraAngle, inputs.camera_angle),
+    lighting: pickStr(frame.lighting, inputs.lighting),
+    depthLayers: pickStr(frame.depthLayers, inputs.depth_layers),
+    action: pickStr(frame.action, inputs.shot_action),
+    characterNames: pickNames(frame.characterNames, inputs.character_names),
+    sceneName: pickStr(frame.sceneName, inputs.scene_name),
+    propNames: pickNames(frame.propNames, inputs.prop_names),
+    inheritPrevFrame,
+    motion,
+    durationWeight,
+  };
+}
+
+function collectFrameReferences({ ctx, workingFrames, frame, frameIdx, extraRefs = [], inheritPrevFrame = false, series = "" }) {
+  const contextText = [
+    frame.text || "",
+    frame.prompt || "",
+    frame.action || "",
+    frame.lighting || "",
+    frame.depthLayers || "",
+    ...(Array.isArray(frame.propNames) ? frame.propNames : []),
+  ].filter(Boolean).join("\n");
+
+  const prevFrame = inheritPrevFrame && frameIdx > 0 ? workingFrames[frameIdx - 1] : null;
+  const prevFrameRef = prevFrame ? toRuntimeMediaRef(getSelectedFrameImage(prevFrame)) : null;
   const manualRefs = normalizeMediaList(extraRefs).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const charRefs = filterAssetsForShot(ctx.character_assets, {
+    explicitNames: frame.characterNames,
+    matchByContext: false,
+    seriesName: series,
+  }).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const sceneRefs = filterAssetsForShot(ctx.scene_assets, {
+    explicitNames: frame.sceneName ? [frame.sceneName] : [],
+    matchByContext: false,
+    seriesName: series,
+  }).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const propRefs = filterAssetsForShot(ctx.prop_assets, {
+    explicitNames: frame.propNames,
+    contextText,
+    matchByContext: true,
+    seriesName: series,
+  }).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+
   const combined = [];
   const seen = new Set();
-  for (const ref of [...manualRefs, ...charRefs, ...sceneRefs]) {
+  const ordered = [
+    ...(prevFrameRef ? [prevFrameRef] : []),
+    ...manualRefs,
+    ...charRefs,
+    ...sceneRefs,
+    ...propRefs,
+  ];
+  for (const ref of ordered) {
     const id = assetRefIdentity(ref);
     if (!id || seen.has(id)) continue;
     seen.add(id);
@@ -37,15 +109,42 @@ function collectActiveReferences(ctx, storyDoc, extraRefs = []) {
     if (combined.length >= 16) break;
   }
   if (combined.length) {
-    return { refs: combined, hasCharacterRef: manualRefs.length > 0 || charRefs.length > 0 };
+    return {
+      refs: combined,
+      hasCharacterRef: manualRefs.length > 0 || charRefs.length > 0,
+      hasSceneRef: sceneRefs.length > 0,
+      hasPropRef: propRefs.length > 0,
+      hasPrevFrameRef: Boolean(prevFrameRef),
+      prevFrameSummary: prevFrame ? String(prevFrame.action || prevFrame.text || prevFrame.prompt || "").slice(0, 80) : "",
+      matchedPropCount: propRefs.length,
+      matchedCharCount: charRefs.length,
+    };
   }
-  const firstCompleted = (storyDoc.frames || [])
+  const firstCompleted = (workingFrames || [])
     .map((f) => toRuntimeMediaRef(getSelectedFrameImage(f)))
     .find(Boolean);
   if (firstCompleted) {
-    return { refs: [firstCompleted], hasCharacterRef: false };
+    return {
+      refs: [firstCompleted],
+      hasCharacterRef: false,
+      hasSceneRef: false,
+      hasPropRef: false,
+      hasPrevFrameRef: false,
+      prevFrameSummary: "",
+      matchedPropCount: 0,
+      matchedCharCount: 0,
+    };
   }
-  return { refs: [], hasCharacterRef: false };
+  return {
+    refs: [],
+    hasCharacterRef: false,
+    hasSceneRef: false,
+    hasPropRef: false,
+    hasPrevFrameRef: false,
+    prevFrameSummary: "",
+    matchedPropCount: 0,
+    matchedCharCount: 0,
+  };
 }
 
 export async function produceFrame({ framework, inputs = {}, log }) {
@@ -90,6 +189,17 @@ export async function produceFrame({ framework, inputs = {}, log }) {
         index: workingFrames.length + 1,
         text: String(inputs.frame_text || "").trim(),
         prompt: String(inputs.frame_prompt).trim(),
+        shotType: "",
+        cameraAngle: "",
+        lighting: "",
+        depthLayers: "",
+        action: "",
+        characterNames: [],
+        sceneName: "",
+        propNames: [],
+        inheritPrevFrame: null,
+        motion: "",
+        durationWeight: null,
         selectedTakeId: null,
         takes: [],
       });
@@ -99,16 +209,44 @@ export async function produceFrame({ framework, inputs = {}, log }) {
     }
   }
 
+  const isSingleTarget = targetIndices.length === 1;
   const generatedItems = [];
   for (const idx of targetIndices) {
     const frame = workingFrames[idx];
-    const overridePrompt = targetIndices.length === 1 && inputs.frame_prompt && String(inputs.frame_prompt).trim()
+    const overridePrompt = isSingleTarget && inputs.frame_prompt && String(inputs.frame_prompt).trim()
       ? String(inputs.frame_prompt).trim()
       : frame.prompt;
-    const { refs, hasCharacterRef } = collectActiveReferences(ctx, { frames: workingFrames }, inputs.reference_images);
+    const meta = resolveFrameMeta(frame, inputs, isSingleTarget);
+    const effectiveFrame = { ...frame, ...meta, prompt: overridePrompt };
+    const effectiveInheritPrev = meta.inheritPrevFrame !== null && meta.inheritPrevFrame !== undefined
+      ? Boolean(meta.inheritPrevFrame)
+      : Boolean(ctx.inherit_prev_frame);
+    const {
+      refs,
+      hasCharacterRef,
+      hasSceneRef,
+      hasPropRef,
+      hasPrevFrameRef,
+      prevFrameSummary,
+      matchedPropCount,
+      matchedCharCount,
+    } = collectFrameReferences({
+      ctx,
+      workingFrames,
+      frame: effectiveFrame,
+      frameIdx: idx,
+      extraRefs: inputs.reference_images,
+      inheritPrevFrame: effectiveInheritPrev,
+      series,
+    });
     const finalPrompt = buildAnchoredShotPrompt(overridePrompt, effectiveStyle, {
       hasCharacterRef,
       hasAnchorRef: refs.length > 0,
+      hasSceneRef,
+      hasPropRef,
+      hasPrevFrameRef,
+      prevFrameSummary,
+      storyboard: meta,
       stylePreset: ctx.style_preset,
       styleLock: ctx.style_lock,
       styleNegative: effectiveNegative,
@@ -139,13 +277,18 @@ export async function produceFrame({ framework, inputs = {}, log }) {
       frameId: frame.frameId,
       text: frame.text || "",
       overridePrompt,
+      meta,
       image,
       runId: res.runId,
       prompt: finalPrompt,
       refCount: refs.length,
+      propRefCount: matchedPropCount,
+      charRefCount: matchedCharCount,
+      hasPrevFrameAnchor: hasPrevFrameRef,
       createdAt,
     });
     // Update local working copy only so subsequent frames in the same "all" batch can anchor to it.
+    Object.assign(frame, meta);
     appendFrameTake(frame, {
       takeId: nextTakeId(frame.takes, "take"),
       image,
@@ -171,13 +314,16 @@ export async function produceFrame({ framework, inputs = {}, log }) {
             index: doc.frames.length + 1,
             text: item.text,
             prompt: item.overridePrompt,
+            ...item.meta,
             selectedTakeId: null,
             takes: [],
           };
           doc.frames.push(targetFrame);
+        } else {
+          if (item.overridePrompt) targetFrame.prompt = item.overridePrompt;
+          if (item.meta) Object.assign(targetFrame, item.meta);
         }
         const takeId = nextTakeId(targetFrame.takes, "take");
-        if (item.overridePrompt) targetFrame.prompt = item.overridePrompt;
         appendFrameTake(targetFrame, {
           takeId,
           image: item.image,
@@ -199,6 +345,10 @@ export async function produceFrame({ framework, inputs = {}, log }) {
     image: item.image,
     runId: item.runId,
     refCount: item.refCount,
+    propRefCount: item.propRefCount,
+    hasPrevFrameAnchor: item.hasPrevFrameAnchor,
+    ...(item.meta?.shotType ? { shotType: item.meta.shotType } : {}),
+    ...(item.meta?.cameraAngle ? { cameraAngle: item.meta.cameraAngle } : {}),
   }));
 
   const last = produced[produced.length - 1];
@@ -217,6 +367,10 @@ export async function produceFrame({ framework, inputs = {}, log }) {
         mode: "still_frame",
         frameCount: produced.length,
         refCount: last?.refCount ?? 0,
+        propRefCount: last?.propRefCount ?? 0,
+        hasPrevFrameAnchor: Boolean(last?.hasPrevFrameAnchor),
+        ...(last?.shotType ? { shotType: last.shotType } : {}),
+        ...(last?.cameraAngle ? { cameraAngle: last.cameraAngle } : {}),
         symbolicPropMode: Boolean(ctx.symbolic_prop_mode),
         visualVerified: false,
       },

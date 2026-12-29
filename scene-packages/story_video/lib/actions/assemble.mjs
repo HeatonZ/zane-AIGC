@@ -61,10 +61,19 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
     ));
   }
 
-  const images = (storyDoc.frames || []).map((f) => getSelectedFrameImage(f)).filter(Boolean);
+  const activeFrames = (storyDoc.frames || []).filter((f) => Boolean(getSelectedFrameImage(f)));
+  const images = activeFrames.map((f) => getSelectedFrameImage(f)).filter(Boolean);
   if (!images.length) {
     throw new Error("没有可用的静帧图片，请先通过 create_story 与 produce_frame 生成静帧");
   }
+  const hasPerFrameMotion = activeFrames.some((f) => Boolean(String(f.motion || "").trim()));
+  const imageMotions = hasPerFrameMotion
+    ? activeFrames.map((f) => String(f.motion || "").trim())
+    : null;
+  const hasPerFrameWeight = activeFrames.some((f) => Number(f.durationWeight) > 0);
+  const imageWeights = hasPerFrameWeight
+    ? activeFrames.map((f) => (Number(f.durationWeight) > 0 ? Number(f.durationWeight) : 1))
+    : null;
 
   // 3. 配乐：根据 bgm_mode 复用缓存或按需生成
   let bgmAudio = null;
@@ -100,6 +109,8 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
     images,
     narrationAudios: [storyDoc.narration.audio],
     ...(bgmAudio ? { bgmAudio, bgmVolume: ctx.bgm_volume } : {}),
+    ...(imageMotions ? { imageMotions } : {}),
+    ...(imageWeights ? { imageWeights } : {}),
     cues: splitSubtitleCues(storyLines).map((text) => ({ text })),
     subtitleBurn: autoSubtitles,
     ratio: ctx.ratio,
