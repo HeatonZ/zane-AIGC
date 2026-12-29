@@ -597,20 +597,6 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
     (segId) => resolveSegmentReviewStatus(target.segments?.[segId]) === "agent_passed",
   );
   const notFullyReviewedSegments = [...unreviewedSegments, ...pendingHumanAudioSegments];
-  const blockerSegments = segments.filter((segId) => {
-    const seg = target.segments?.[segId];
-    const activeTake = Array.isArray(seg?.takes) && seg?.activeTakeId
-      ? seg.takes.find((t) => t?.takeId === seg.activeTakeId)
-      : null;
-    const vr = activeTake?.visualReview || seg?.visualReview || seg?.visual_review;
-    const ar = activeTake?.audioReview || seg?.audioReview;
-    return Boolean((vr && vr.ok !== false && vr.passed === false) || (ar && ar.ok !== false && ar.passed === false));
-  });
-  if (blockerSegments.length > 0 && inputs.allow_blocker_segments !== true) {
-    throw new Error(
-      `合片拦截：分段 ${blockerSegments.join("、")} 的当前选片未通过自动视听审片（画面或声音存在 blocker）；请先重拍或切回通过的 take，若确需强行合片做粗剪预览，请显式传入 allow_blocker_segments: true。`,
-    );
-  }
   if (reviewGate === "full" && notFullyReviewedSegments.length > 0) {
     const gateLabel = inputs.require_reviewed === true ? "require_reviewed=true" : "review_gate=full";
     const details = [];

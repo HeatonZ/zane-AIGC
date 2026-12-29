@@ -156,7 +156,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
     async def publish(self, package_id, key, *, newer=False):
         entry = next(e for p, e in bindings() if p == package_id and e["key"] == key)
         scene_id = entry["sceneId"]
-        kind = "video" if package_id == "drama_studio" and key in ("video", "postproc") else "audio" if key in ("music", "tts") else "json" if key in ("visual_review", "audio_review", "story_review") else "image"
+        kind = "video" if package_id == "drama_studio" and key in ("video", "postproc") else "audio" if key in ("music", "tts") else "json" if key == "story_review" else "image"
         output_type = "json" if kind == "json" else kind + "_list"
         output_key = "review" if kind == "json" else "result"
         workflow = {
@@ -221,7 +221,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.snapshot["error"]["code"], "SCENE_HOST_UNAVAILABLE")
 
     async def test_missing_fixed_versions_fail_closed(self):
-        self.assertEqual(len(bindings()), 12)
+        self.assertEqual(len(bindings()), 10)
         for package_id, entry in bindings():
             with self.subTest(package=package_id, key=entry["key"]):
                 with self.assertRaises(ApiError) as caught:
