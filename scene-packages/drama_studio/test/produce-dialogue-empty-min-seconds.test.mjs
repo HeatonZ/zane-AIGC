@@ -167,7 +167,8 @@ describe("produce_segment 显式空 dialogue 与最短时长", () => {
       inputs: { ...explicitEmptyInputs, dialogue: undefined, dry_run: true },
     });
     expect(dryExternal.outputs.voiceBindings[0].line).toBe("归我，还是归族里？");
-    expect(dryExternal.outputs.sceneInputsPreview.prompt).not.toMatch(/<d\b/i);
+    expect(dryExternal.outputs.sceneInputsPreview.prompt).toMatch(/<d\b/i);
+    expect(dryExternal.outputs.sceneInputsPreview.audio).toBe("forced");
     const dryScript = await pkg.run({
       action: "produce_segment",
       inputs: { ...explicitEmptyInputs, dialogue: undefined, audio_mode: "script", dry_run: true },

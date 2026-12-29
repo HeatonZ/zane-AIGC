@@ -95,9 +95,11 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # refresh projected_actions/combined only.
     # auto_trim_voice_tail adds one optional boolean to assemble_episode / export_editing_plan;
     # refresh projected_actions/combined only.
-    "combined": "8f80c0935eb43355067d3b94aadacdb57ad079d732b2093fa7706f0b2a48d606",
+    # lip_sync_mode adds one optional select to produce_segment for H3 forced-audio lip-sync;
+    # refresh projected_actions/combined only.
+    "combined": "e09ebb2a4c9f3b628a281980709e53e5fa8e35a2efa87476478c5d47b64ed875",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "fbc004786c50d186a5ae371cf7323cf4203829d4cf066c2229366bcb4ef3f9c2",
+    "projected_actions": "135ae863ac9b0b8fdd1c87e9c9d53b164e9fe5465a913a322e2f8f1ec04802d1",
     "projected_resources": "7b93c39ed9eeeaff2c029b4c87574b7d4042fd208bd41e60d61bb64b47162fcd",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

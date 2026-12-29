@@ -1662,6 +1662,13 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
             if (!/^[（(]/.test(text)) text = `（${text}）`;
           } else if (effectiveSubStyle.speakerPrefix && spk && !/[：:]/.test(text)) {
             text = `${spk}：${text}`;
+          } else if (!effectiveSubStyle.speakerPrefix) {
+            if (spk) {
+              const escapedSpk = spk.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              text = text.replace(new RegExp(`^${escapedSpk}\\s*[：:]\\s*`), "").trim();
+            } else {
+              text = text.replace(/^[^\s：:，。！？；、“”"‘’()（）]{1,12}[：:]\s*/, "").trim();
+            }
           }
           overlays.push({
             type: isInner ? "inner_monologue" : "text",

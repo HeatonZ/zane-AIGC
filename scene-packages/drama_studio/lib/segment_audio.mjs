@@ -122,13 +122,16 @@ export async function probeDialogueTracks({ framework, tracks, trackGapSec = 0, 
   return result;
 }
 
-export function silentH3Prompt(prompt, { stripDialogue = false } = {}) {
+export function silentH3Prompt(prompt, { stripDialogue = false, forcedAudio = false } = {}) {
   let text = String(prompt)
     .replace(/<Audio\s*\d*\s*>/gi, "")
     .replace(/match reference audio voice timbres to speaking subjects[;.]?/gi, "")
     .replace(/character\/scene\/voice reference conditioning/gi, "character/scene reference conditioning")
     .replace(/^overall_soundscape:.*$/gm, "overall_soundscape: N/A; silent visual track, external audio.cpp dialogue added in post-production.")
     .replace(/^non_diegetic_music:.*$/gm, "non_diegetic_music: N/A");
+  if (forcedAudio) {
+    return text.trim() + "\n\n【声驱口型拍摄】本段已传入 audio.cpp 真实完整对白音轨（forced audio）；角色须严格随输入音轨的起止、重音与停顿自然开口吐字、停顿换气并在句末静音段自然闭合嘴唇，保持自然神态与肢体表演，不额外生成背景音乐或无关音效。";
+  }
   if (stripDialogue) {
     text = text
       .replace(/(?:<Subject\s+\d+>\s+|[^\s.,;!?()[\]]{1,24}\s+)?\(S\d+\)\s+says\b[^:<]*:\s*<d\b[^>]*>[\s\S]*?<\/d>/gi, "")

@@ -701,6 +701,19 @@
         ]
       },
       {
+        "key": "lip_sync_mode",
+        "type": "select",
+        "label": "外轨口型驱动模式：auto=有开口台词默认走 H3 forced 声驱口型、纯内心OS/无台词走闭嘴无声；forced=强制走声驱口型；speak=仅传 <d> 口型表演不传音频；closed=强制闭嘴无声",
+        "required": false,
+        "defaultValue": "auto",
+        "options": [
+          "auto",
+          "forced",
+          "speak",
+          "closed"
+        ]
+      },
+      {
         "key": "long_audio_policy",
         "type": "select",
         "label": "长对白处理：reject（H3前拒绝）或显式 atempo（记录压缩因子）",
@@ -2132,6 +2145,7 @@
             "beats",
             "dialogue",
             "audio_mode",
+            "lip_sync_mode",
             "long_audio_policy",
             "pre_recorded_dialogue",
             "auto_duration_from_voice",

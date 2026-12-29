@@ -1632,9 +1632,10 @@ describe("drama_studio full pipeline", () => {
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
     expect(vCall.inputValues.audio_references).toBeUndefined();
     expect(vCall.inputValues.audio).toBe("none");
-    expect(vCall.inputValues.prompt).not.toMatch(/<d\b/i);
-    expect(vCall.inputValues.prompt).not.toContain("房子是我儿子的，你净身出户！");
-    expect(vCall.inputValues.prompt).not.toContain("看清楚，这栋楼写的是我的名字。");
+    expect(vCall.inputValues.prompt).toMatch(/<d\b/i);
+    expect(vCall.inputValues.prompt).toContain("房子是我儿子的，你净身出户！");
+    expect(vCall.inputValues.prompt).toContain("看清楚，这栋楼写的是我的名字。");
+    expect(vCall.inputValues.prompt).toContain("声驱口型拍摄");
     expect(mock.sceneCalls.filter(c => c.scene === "voice")).toHaveLength(2);
     expect(segRes.outputs.receipt.dialogueLineCount).toBe(2);
     expect(segRes.outputs.receipt.audioRefCount).toBe(0);
@@ -1799,9 +1800,9 @@ describe("drama_studio full pipeline", () => {
 
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
     const prompt = vCall.inputValues.prompt;
-    // 1. 第三人称旁白条目被拦截；external 外轨模式不把 <d> / 对白正文泄漏给 H3
+    // 1. 第三人称旁白条目被拦截；external 声驱模式保留 <d> 用于口型对齐，绝不泄漏 <Audio N>
     expect(prompt).not.toContain("婚礼进行到一半，新娘先掀了桌");
-    expect(prompt).not.toMatch(/<d\b/i);
+    expect(prompt).toMatch(/<d\b/i);
     expect(prompt).not.toMatch(/<Audio\s+\d+>/);
     expect(segRes.outputs.receipt.narrationViolations?.length).toBe(1);
     // 2. script 口型参考模式下仍完整保留说话人防错位、闭嘴硬约束与内心戏 (OS) 提示词块
@@ -3465,7 +3466,8 @@ describe("drama_studio full pipeline", () => {
     expect(vCall1.inputValues.prompt).toContain("non_diegetic_music: N/A");
     expect(vCall1.inputValues.prompt).toContain("[Shot 1]");
     expect(vCall1.inputValues.prompt).toContain("[Shot 2] At 00:04.000,");
-    expect(vCall1.inputValues.prompt).not.toMatch(/<d\b/i);
+    expect(vCall1.inputValues.prompt).toMatch(/<d\b/i);
+    expect(vCall1.inputValues.prompt).toContain("声驱口型拍摄");
     expect(vCall1.inputValues.audio).toBe("none");
     expect(vCall1.inputValues.prompt).not.toMatch(/<Audio\s+\d+>/);
     // native 路线下仍保留完整 MiniMax-H3 <d>[Chinese] ...</d> 对白与 OS voiceover 协议格式
