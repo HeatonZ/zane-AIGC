@@ -2,68 +2,36 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { usePackageReceipts } from "../hooks/usePackageReceipts";
 import { packageReceiptStore, receiptStatus } from "../lib/packageSubmission";
-import { LogOut, Settings2, X } from "lucide-react";
-import UserMediaInput, { type UserMediaKind } from "../components/UserMediaInput";
+import { LogOut, Settings2 } from "lucide-react";
 import { AccessApiError, accessApi, jsonBody, type Account } from "../lib/accessApi";
 import { mediaKindByType, mediaKindLabel, type ServiceDirectoryPage, uploadedBatchNotice, uploadedInput, uploadFailureMessage } from "../lib/userPortal";
 import type { ReusableInputs } from "../lib/packageRunInputs";
 import { reusableInputs } from "../lib/packageRunInputs";
-import { ServiceJsonField, type ServiceJsonFieldShape } from "../components/ServiceJsonField";
 import { stateSummaryNode } from "../components/ServiceStateSummary";
 import PackageReviewWorkbench from "../components/PackageReviewWorkbench";
 import { MultiTurnWorkspace, segmentScopeValues } from "../components/MultiTurnWorkspace";
 import { episodeActionIdentity, groupCreateFields, groupEpisodesBySeries, groupSeriesFields, inheritedItems, latestPackageState, nextEpisodeNumber, withEpisodeIdentity, type PackageStateSnapshot } from "../lib/multiTurnLayout";
-import { RecentShot } from "../components/RecentShot";
-import { ServicePage, ServiceQuickStarts, ServiceActionBar, serviceThemeStyle, useBlockAnchor, type ServicePresentation, type ServicePageAction } from "../components/ServicePage";
+import { ServicePage, ServiceQuickStarts, ServiceActionBar, serviceThemeStyle, useBlockAnchor, type ServicePageAction } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
 import { formatPoints } from "../lib/contracts/creditUnits";
 import type { MultiTurnStageAction } from "../lib/contracts/domainTypes";
+import { AccountModal } from "./user-portal/AccountModal";
+import { PackageFieldControl } from "./user-portal/PackageFieldControl";
+import { ServiceResultGallery } from "./user-portal/ServiceResultGallery";
+import {
+  serviceStageLabel,
+  type ActivePackage,
+  type CreditsSummary,
+  type HistoryFilter,
+  type LedgerEntry,
+  type PendingUpload,
+  type ServicePackage,
+  type ServiceRunDetail,
+  type ServiceRunSummary,
+} from "./user-portal/types";
+import { WorkspaceHistoryRail, WorkspaceHistoryStrip } from "./user-portal/WorkspaceHistory";
 import "../styles/client.css";
 import "../styles/service-page.css";
-
-type PendingUpload = { id: string; key: string; type: string };
-/**
- * 用户面的服务运行视图：只包含「做到哪一步、要不要确认、出了什么结果」。
- * 组件名、步骤名、子运行ID、内部错误原文属于实现细节，服务端不会下发，这里也不预留字段。
- */
-type ServiceRunSummary = {
-  packageRunId: string; title: string; status: string; stage?: "running" | "waiting_confirm" | "completed" | "failed" | "cancelled";
-  createdAt: string; progress?: { total: number; completed: number; current: number };
-  /** 列表投影可能不带；详情一定带，用于「再做一次」回到同一服务。 */
-  packageId?: string;
-};
-type ServiceRunDetail = ServiceRunSummary & {
-  packageId?: string;
-  confirmation?: { step: number; total: number; itemId: string; actions: string[] };
-  retry?: { step: number; total: number; itemId: string; action: "retry" };
-  credit?: { total: number; settlement?: { charged: number; refunded: number } };
-};
-type ServicePackage = {
-  /** 配置型包固定发布版本ID；代码子工程没有版本ID（版本由包自身声明），所以是可选的。 */
-  packageId: string; versionId?: string; version: string; title: string; summary?: string;
-  /** 目录来源：code=磁盘代码子工程，config=历史配置型包。用户面不区分，仅用于诊断与埋点。 */
-  source?: "code" | "config";
-  itemCount: number; headline?: string; accent?: string; showcase?: Array<{ url: string; caption?: string }>;
-};
-type ActivePackage = ServicePackage & {
-  description?: string;
-  fields: Array<{ key: string; label: string; type: string; required: boolean; hidden: boolean; options?: string[]; defaultValue?: unknown; minimum?: number; maximum?: number; inputMode?: "object_array"; itemFields?: Array<{ key: string; label: string; type: "text" | "number" | "boolean" | "select"; required: boolean; minimum?: number; maximum?: number; placeholder?: string; options?: string[] }> }>;
-  inputDefaults: Record<string, unknown>;
-  steps: Array<{ itemId: string; name: string; confirmAfter?: boolean }>;
-  presentation?: ServicePresentation;
-};
-/** 历史侧栏的本地筛选：只改展示，不重新请求接口。 */
-type HistoryFilter = "all" | "active" | "completed" | "failed";
-type Shot = { key: string; label: string; kind: "image" | "video"; url: string };
-
-/** 用户面状态只说人话：不出现 queued/running 这类内部词。 */
-function serviceStageLabel(stage?: string) {
-  if (stage === "waiting_confirm") return "等你确认";
-  if (stage === "completed") return "已完成";
-  if (stage === "failed") return "没成功";
-  if (stage === "cancelled") return "已取消";
-  return "进行中";
-}
 /**
  * 场景包独立运行核心：不提供全局导航栏，也不提供「全部服务」目录或返回入口。
  * 每张卡密对应唯一一个服务，登录后直接以完整独立项目的形态进入该场景包。
@@ -98,11 +66,11 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   const [estimatedCost, setEstimatedCost] = useState<number | null>(null);
   const [packageRuns, setPackageRuns] = useState<ServiceRunSummary[]>([]);
   const [packageRun, setPackageRun] = useState<ServiceRunDetail>();
-  const [credits, setCredits] = useState<{ balance: number; reserved: number; available: number; unlimited?: boolean } | null>(null);
+  const [credits, setCredits] = useState<CreditsSummary | null>(null);
   const [uploadUnknown, setUploadUnknown] = useState<PendingUpload[]>([]);
   const [uploadingKey, setUploadingKey] = useState("");
   const [uploadProgress, setUploadProgress] = useState<{ completed: number; total: number }>();
-  const [ledger, setLedger] = useState<Array<{ entryId: string; delta: number; balanceAfter: number; kind: string; note?: string; createdAt: string }>>([]);
+  const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [pageAction, setPageAction] = useState<ServicePageAction>();
   /** 历史侧栏当前筛选；只影响本地列表，不触发额外请求。 */
   const [historyFilter, setHistoryFilter] = useState<HistoryFilter>("all");
@@ -1071,44 +1039,14 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
           </div>}
     </main>
 
-    {accountOpen && <div className="zclient-modal-backdrop" role="dialog" aria-modal="true" aria-label="账户与积分" onClick={() => setAccountOpen(false)}>
-      <div className="zclient-modal" onClick={event => event.stopPropagation()}>
-        <div className="zclient-row" style={{ justifyContent: "space-between" }}>
-          <div>
-            <h2 style={{ margin: 0 }}>{user.displayName}</h2>
-            <small>{user.username}</small>
-          </div>
-          <button type="button" className="zclient-icon-button" aria-label="关闭" onClick={() => setAccountOpen(false)}><X size={18} /></button>
-        </div>
-
-        <section className="zclient-section">
-          <h3>积分</h3>
-          {credits?.unlimited ? <div className="zclient-metrics">
-            <div className="zclient-metric"><strong>无限</strong><small>管理员额度</small></div>
-          </div> : <div className="zclient-metrics">
-            <div className="zclient-metric"><strong>{credits ? formatPoints(credits.balance) : "—"}</strong><small>总余额</small></div>
-            <div className="zclient-metric"><strong>{credits ? formatPoints(credits.reserved) : "—"}</strong><small>进行中占用</small></div>
-          </div>}
-          <p className="zclient-muted">{credits?.unlimited ? "管理员账号享有无限额度，运行场景与场景包不扣除积分。" : "按上限预扣、按成功产出结算；失败、跳过与取消的部分自动退回，不会事后补扣。"}</p>
-        </section>
-
-        {ledger.length > 0 && <section className="zclient-section">
-          <h3>积分记录</h3>
-          <ul className="zclient-list">{ledger.map(entry => <li key={entry.entryId} className="zclient-list-item" style={{ cursor: "default" }}>
-            <span className="zclient-list-main">
-              <strong className="zclient-list-title">{entry.note || ledgerKindLabel(entry.kind)}</strong>
-              <small>{new Date(entry.createdAt).toLocaleString("zh-CN")}</small>
-            </span>
-            <span className="zclient-pill" data-tone={entry.delta >= 0 ? "good" : undefined}>{entry.delta >= 0 ? "+" : ""}{formatPoints(entry.delta)}</span>
-          </li>)}</ul>
-        </section>}
-
-        <div className="zclient-row" style={{ justifyContent: "flex-end" }}>
-          {onAdmin && <button type="button" className="zclient-btn zclient-btn-ghost" onClick={() => { setAccountOpen(false); returnToAdmin(); }}>返回管理后台</button>}
-          <button type="button" className="zclient-btn" onClick={() => { setAccountOpen(false); logout(); }}><LogOut size={15} />退出登录</button>
-        </div>
-      </div>
-    </div>}
+    {accountOpen && <AccountModal
+      user={user}
+      credits={credits}
+      ledger={ledger}
+      onClose={() => setAccountOpen(false)}
+      onLogout={() => logout()}
+      onAdmin={onAdmin ? () => returnToAdmin() : undefined}
+    />}
 
     {confirmDialog}
   </div>;
@@ -1181,86 +1119,33 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     return latestResult();
   }
 
-  /**
-   * 工作台底部历史条：出图工具的历史要能一眼看到图，所以用缩略图而不是文字列表。
-   * 点一张切到那次的结果，「套用」则把那次的参数填回左侧表单。
-   */
   function workspaceHistory() {
-    const completed = packageRuns.filter(item => item.packageId === activePackage?.packageId && item.stage === "completed").slice(0, 8);
-    if (!completed.length) return <p className="sws-history-empty">还没有历史；生成过的图片会按时间排在这里。</p>;
-    return <ul className="sws-history-strip">{completed.map(item => <li key={item.packageRunId}>
-      <button type="button" className={`sws-history-item${packageRun?.packageRunId === item.packageRunId ? " is-active" : ""}`}
-        onClick={() => setPackageRun(item)}
-        title={new Date(item.createdAt).toLocaleString("zh-CN")}>
-        <HistoryThumb packageRunId={item.packageRunId} label={item.title} />
-        <span>{new Date(item.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</span>
-      </button>
-      <button type="button" className="sws-history-reuse" disabled={Boolean(reuseBusy)}
-        onClick={() => void applyRunInputs(item.packageRunId)}
-        title="把这一组的参数填回左侧表单">
-        {reuseBusy === item.packageRunId ? "读取中…" : "套用"}
-      </button>
-    </li>)}</ul>;
+    return (
+      <WorkspaceHistoryStrip
+        packageRuns={packageRuns}
+        activePackageId={activePackage?.packageId}
+        selectedRunId={packageRun?.packageRunId}
+        reuseBusy={reuseBusy}
+        onSelectRun={item => setPackageRun(item)}
+        onApplyRunInputs={packageRunId => void applyRunInputs(packageRunId)}
+      />
+    );
   }
 
-  /**
-   * 历史侧栏：包含进行中、已完成、失败与取消的任务，默认全部展示。
-   * 选中一行把右侧结果区切到那一次；行尾「↺」直接套用那次的输入。
-   * 数据只取当前服务：packageRuns 是账号级列表，不能把别的服务混进来。
-   */
   function workspaceHistoryRail() {
     if (!activePackage) return null;
-    const runs = packageRuns.filter(item => item.packageId === activePackage.packageId);
-    const filtered = runs.filter(item => {
-      if (historyFilter === "active") return ["queued", "running", "waiting_confirm"].includes(item.status);
-      if (historyFilter === "completed") return item.stage === "completed";
-      if (historyFilter === "failed") return item.stage === "failed" || item.stage === "cancelled";
-      return true;
-    });
-    const filters: Array<[HistoryFilter, string]> = [["all", "全部"], ["active", "进行中"], ["completed", "已完成"], ["failed", "失败"]];
-    return <>
-      <div className="sws-history-filter" role="group" aria-label="筛选任务">
-        {filters.map(([value, label]) => <button key={value} type="button" className={historyFilter === value ? "is-active" : ""}
-          aria-pressed={historyFilter === value} onClick={() => setHistoryFilter(value)}>{label}</button>)}
-      </div>
-      {filtered.length
-        ? <ul className="sws-history-rail-list">{filtered.slice(0, 30).map(item => {
-          const active = ["queued", "running", "waiting_confirm"].includes(item.status);
-          const completed = item.stage === "completed";
-          const tone = completed ? "done" : item.stage === "failed" || item.stage === "cancelled" ? "fail" : active ? "active" : "muted";
-          const progress = item.progress && item.progress.total > 0 ? Math.round(item.progress.completed / item.progress.total * 100) : undefined;
-          const selected = packageRun?.packageRunId === item.packageRunId;
-          const select = () => { setPackageRun(item); setSelectedTakeId(""); };
-          return <li key={item.packageRunId}>
-            <div className={`sws-history-row${selected ? " is-selected" : ""}`}
-              role="button" tabIndex={0} aria-pressed={selected}
-              onClick={select}
-              onKeyDown={event => {
-                if (event.target !== event.currentTarget) return;
-                if (event.key === "Enter" || event.key === " ") { event.preventDefault(); select(); }
-              }}
-              title={new Date(item.createdAt).toLocaleString("zh-CN")}>
-              {completed
-                ? <span className="sws-history-thumb"><HistoryThumb packageRunId={item.packageRunId} label={item.title} /></span>
-                : <span className="sws-history-state" aria-hidden="true">{active ? "◌" : "!"}</span>}
-              <span className="sws-history-main">
-                <span className="sws-history-title">{item.title || "图片任务"}</span>
-                <span className="sws-history-meta">
-                  <span className="sws-history-status" data-tone={tone}>{serviceStageLabel(item.stage)}</span>
-                  {active && progress !== undefined && <span className="sws-history-progress" aria-hidden="true"><span style={{ width: progress + "%" }} /></span>}
-                  <span>{new Date(item.createdAt).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</span>
-                </span>
-              </span>
-              <button type="button" className="sws-history-quick-apply" disabled={Boolean(reuseBusy)}
-                onClick={event => { event.stopPropagation(); void applyRunInputs(item.packageRunId); }}
-                aria-label={`套用「${item.title || "这次任务"}」的输入`} title="套用这次输入">
-                {reuseBusy === item.packageRunId ? "…" : "↺"}
-              </button>
-            </div>
-          </li>;
-        })}</ul>
-        : <p className="sws-history-empty">{historyFilter === "all" ? "这个服务还没有任务；生成后进度会出现在这里。" : "没有符合筛选的任务。"}</p>}
-    </>;
+    return (
+      <WorkspaceHistoryRail
+        packageRuns={packageRuns}
+        activePackageId={activePackage.packageId}
+        selectedRunId={packageRun?.packageRunId}
+        historyFilter={historyFilter}
+        reuseBusy={reuseBusy}
+        onFilterChange={setHistoryFilter}
+        onSelectRun={item => { setPackageRun(item); setSelectedTakeId(""); }}
+        onApplyRunInputs={packageRunId => void applyRunInputs(packageRunId)}
+      />
+    );
   }
 
   /** 结果区右上角：就地套用这次（或当前查看的这次）运行的参数，不用跳页重开服务。 */
@@ -1296,144 +1181,19 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   }
 
   function renderMultiTurnField(field: ActivePackage["fields"][number], options?: { readOnly?: boolean }) {
-      const isReadOnly = Boolean(options?.readOnly);
-      return <label className="zclient-field" key={field.key} data-field-key={field.key} data-field-type={field.type}>
-        {!/image|video|audio/.test(field.type) && <span className="zclient-field-label">{field.label}</span>}
-        {/image|video|audio/.test(field.type) ? <UserMediaInput
-          label={field.label}
-          kind={(/audio/.test(field.type) ? "audio" : /video/.test(field.type) ? "video" : "image") as UserMediaKind}
-          multiple={/\[\]|_list|images|videos|audios/.test(field.type)}
-          value={packageValues[field.key]}
-          userId={user.id}
-          disabled={busy}
-          uploading={uploadingKey === field.key}
-          uploadProgress={uploadingKey === field.key ? uploadProgress : undefined}
-          onUpload={files => void upload(field.key, field.type, files)}
-          onMove={(index, offset) => {
-            const current = packageValues[field.key];
-            const items = Array.isArray(current) ? [...current] : current === undefined || current === null || current === "" ? [] : [current];
-            const target = index + offset;
-            if (index < 0 || index >= items.length || target < 0 || target >= items.length) return;
-            [items[index], items[target]] = [items[target], items[index]];
-            updatePackageValue(field.key, items);
-          }}
-          onRemove={index => {
-            const current = packageValues[field.key];
-            const items = Array.isArray(current) ? current : current === undefined || current === null || current === "" ? [] : [current];
-            updatePackageValue(field.key, /\[\]|_list|images|videos|audios/.test(field.type) ? items.filter((_item, position) => position !== index) : "");
-          }}
-          onClear={() => updatePackageValue(field.key, "")}
-        />
-        : field.type === "select" ? <select className="zclient-input" value={String(packageValues[field.key] ?? "")} onChange={event => updatePackageValue(field.key, event.target.value)}>
-          <option value="">请选择</option>{field.options?.map(option => <option key={option}>{option}</option>)}
-        </select> : field.type === "boolean" ? <input type="checkbox" disabled={busy || isReadOnly} checked={(packageValues[field.key] ?? field.defaultValue) === true} onChange={event => updatePackageValue(field.key, event.target.checked)} />
-          : field.type === "number" ? <input className="zclient-input" type="number" step="any" value={packageValues[field.key] === undefined ? "" : String(packageValues[field.key])} onChange={event => updatePackageValue(field.key, event.target.value)} />
-            : field.type === "textarea" || field.type === "json"
-              ? <ServiceJsonField
-                  field={field as unknown as ServiceJsonFieldShape}
-                  value={packageValues[field.key]}
-                  disabled={busy}
-                  onChange={value => updatePackageValue(field.key, value)}
-                />
-              : <input className="zclient-input" type="text" readOnly={isReadOnly} disabled={busy || isReadOnly} placeholder={String((field as { placeholder?: string }).placeholder ?? "")} value={typeof packageValues[field.key] === "string" ? packageValues[field.key] as string : packageValues[field.key] === undefined ? "" : String(packageValues[field.key])} onChange={event => updatePackageValue(field.key, event.target.value)} />}
-      </label>;
-  }
-}
-
-function ledgerKindLabel(kind: string) {
-  if (kind === "cdk_redeem") return "卡密兑换";
-  if (kind === "admin_grant") return "管理员赠送";
-  if (kind === "admin_adjust") return "积分调整";
-  if (kind === "run_reserve") return "任务预扣";
-  if (kind === "run_settle") return "任务结算";
-  if (kind === "run_refund") return "任务退款";
-  if (kind === "cdk_refund") return "卡密退回";
-  return "积分变动";
-}
-
-/**
- * 历史缩略图：只取该次运行的第一张图，用于底部历史条。
- * 复用结果接口但不整页渲染，避免历史条把每次运行的产出全拉一遍。
- */
-function HistoryThumb({ packageRunId, label }: { packageRunId: string; label: string }) {
-  const [url, setUrl] = useState("");
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    let stopped = false;
-    setUrl("");
-    setFailed(false);
-    void (async () => {
-      try {
-        const data = await accessApi<{ items?: Array<{ media: Array<{ url: string; kind: string }> }> }>(
-          "/api/v1/self/package-runs/" + encodeURIComponent(packageRunId) + "/outputs",
-        );
-        const first = (data.items ?? []).flatMap(item => item.media).find(media => media.kind === "image" || media.kind === "video");
-        if (!stopped) { if (first) setUrl(first.url); else setFailed(true); }
-      } catch { if (!stopped) setFailed(true); }
-    })();
-    return () => { stopped = true; };
-  }, [packageRunId]);
-  if (failed) return <span className="sws-history-placeholder" aria-hidden="true">·</span>;
-  if (!url) return <span className="sws-history-placeholder is-loading" role="status" aria-label="正在加载缩略图"><span className="zclient-spinner is-sm" aria-hidden="true" /></span>;
-  return <RecentShot url={url} kind="image" label={label} className="zclient-shot" zoomable />;
-}
-
-/**
- * 结果画廊：读服务级产出（服务端已按包内顺序聚合各步媒体，不暴露子运行）。
- * 与「作品」页共用同一份读取逻辑，避免两处渲染不一致。
- */
-function ServiceResultGallery({ packageRunId, emptyHint, live, videoControls }: { packageRunId: string; emptyHint?: string; live?: boolean; videoControls?: boolean }) {
-  const [shots, setShots] = useState<Shot[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const loaded = useRef("");
-  useEffect(() => {
-    // 结果还在跑时不能只读一次：首次读到空就上锁，会把「稍后出来的图」永久挡在门外。
-    // 只有拿到非空产出才停止轮询；运行中按短间隔重试。
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const pull = async () => {
-      try {
-        const data = await accessApi<{ items?: Array<{ index: number; media: Array<{ url: string; kind: "image" | "video" | "audio" }> }> }>(
-          "/api/v1/self/package-runs/" + encodeURIComponent(packageRunId) + "/outputs",
-        );
-        const next = (data.items ?? []).flatMap(item => item.media.filter(media => media.kind !== "audio").map((media, index) => ({
-          key: item.index + ":" + index, url: media.url, kind: media.kind as "image" | "video", label: "产出",
-        })));
-        if (cancelled) return;
-        setShots(next);
-        setError("");
-        setLoading(false);
-        if (!next.length && live) timer = setTimeout(pull, 3000);
-      } catch {
-        if (!cancelled) { setError("结果暂时读取不到"); setLoading(false); }
-      }
-    };
-    if (loaded.current !== packageRunId) {
-      loaded.current = packageRunId;
-      setShots([]);
-      setError("");
-      setLoading(true);
-    }
-    void pull();
-    return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, [packageRunId, live]);
-  if (error) return <div className="zclient-empty"><div>{error}</div></div>;
-  if (loading && !shots.length) {
     return (
-      <div className="zclient-empty zclient-empty-loading" role="status" aria-live="polite">
-        <span className="zclient-spinner" aria-hidden="true" />
-        <div>正在加载结果…</div>
-      </div>
+      <PackageFieldControl
+        key={field.key}
+        field={field}
+        value={packageValues[field.key]}
+        userId={user.id}
+        busy={busy}
+        readOnly={options?.readOnly}
+        uploadingKey={uploadingKey}
+        uploadProgress={uploadProgress}
+        onChange={value => updatePackageValue(field.key, value)}
+        onUpload={files => void upload(field.key, field.type, files)}
+      />
     );
   }
-  if (!shots.length) {
-    return (
-      <div className={live ? "zclient-empty zclient-empty-loading" : "zclient-empty"} role={live ? "status" : undefined} aria-live={live ? "polite" : undefined}>
-        {live && <span className="zclient-spinner" aria-hidden="true" />}
-        <div>{emptyHint ?? "还在生成中，稍后刷新"}</div>
-      </div>
-    );
-  }
-  return <div className="zclient-gallery">{shots.map(shot => <RecentShot key={shot.key} url={shot.url} kind={shot.kind} label={shot.label} className="zclient-shot" zoomable videoControls={videoControls} />)}</div>;
 }
