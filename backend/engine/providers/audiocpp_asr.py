@@ -18,6 +18,14 @@ from .video_postproc import run_process
 
 _FAMILY_RE = re.compile(r"[A-Za-z0-9_.-]+")
 _LANG_TAG_RE = re.compile(r"[A-Za-z_-]{1,16}")
+def _has_media_input(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, list):
+        return any(item is not None and (not isinstance(item, str) or bool(item.strip())) for item in value)
+    return True
 
 
 def _parse_ming3_audio_asr(raw_text: str) -> tuple[str | None, str]:
@@ -92,7 +100,7 @@ class AudioCppAsrProvider:
             if not family or not _FAMILY_RE.fullmatch(family):
                 raise ApiError(409, "AUDIOCPP_ASR_INVALID_CONFIG", "必须在步骤 config.family 或系统设置 defaultFamily 中指定有效的 ASR 模型家族")
             raw_language = ctx.inputs.get("language")
-            if raw_language is not None and (not isinstance(raw_language, str) or not raw_language.strip()):
+            if raw_language is not None and (not isinstance(raw_language, str) or (raw_language != "" and not raw_language.strip())):
                 raise ApiError(400, "AUDIOCPP_ASR_INVALID_INPUT", "language 必须为非空字符串")
             language = str(raw_language or ctx.config.get("language") or "").strip()
             raw_prompt = ctx.inputs.get("prompt")
@@ -101,13 +109,15 @@ class AudioCppAsrProvider:
             prompt = str(raw_prompt if raw_prompt is not None else (ctx.config.get("prompt") or "")).strip()
             raw_audio = ctx.inputs.get("audio")
             raw_video = ctx.inputs.get("video")
-            if (raw_audio is None) == (raw_video is None):
+            has_audio = _has_media_input(raw_audio)
+            has_video = _has_media_input(raw_video)
+            if has_audio == has_video:
                 raise ApiError(400, "AUDIOCPP_ASR_INVALID_INPUT", "必须提供 audio 或 video 中恰好一项输入")
             if self._artifacts_root is None:
                 raise ApiError(503, "AUDIOCPP_ASR_NOT_CONFIGURED", "audio.cpp ASR 归档目录未装配")
             run_dir = (self._artifacts_root / str(ctx.run_id)).resolve()
             try:
-                if raw_audio is not None:
+                if has_audio:
                     sources = resolve_media_files(raw_audio, kind="audio", run_dir=run_dir, max_items=1)
                 else:
                     sources = resolve_media_files(raw_video, kind="video", run_dir=run_dir, max_items=1)
@@ -132,7 +142,7 @@ class AudioCppAsrProvider:
             with tempfile.TemporaryDirectory(prefix="audiocpp-asr-", dir=str(media_dir)) as scratch:
                 scratch_dir = Path(scratch)
                 wav_path = sources[0]
-                if raw_video is not None or wav_path.suffix.lower() != ".wav":
+                if has_video or wav_path.suffix.lower() != ".wav":
                     wav_bytes = await asyncio.to_thread(DirectLlmProvider._extract_audio_track, sources[0])
                     wav_path = (scratch_dir / "input.wav").resolve()
                     wav_path.write_bytes(wav_bytes)

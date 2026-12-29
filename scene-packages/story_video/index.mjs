@@ -19,7 +19,6 @@ import { produceFrame, selectFrameTake } from "./lib/actions/frames.mjs";
 import { createSeries, deleteSeries, updateSeries } from "./lib/actions/series.mjs";
 import { createStory, deleteStory, reviewStory, updateStory } from "./lib/actions/story.mjs";
 import { presentStoryAdminRun } from "./lib/adminRuns.mjs";
-import { mergeLogicReviewIntoAudit, normalizeLogicReview } from "./lib/storyReview.mjs";
 import { createStoryVideo } from "./lib/compose.mjs";
 import {
   buildCoverPrompt,
@@ -86,7 +85,4 @@ export const __test = {
   extractStoryPatternProfile,
   buildAntiRepetitionBlock,
   findAiCliches,
-  findAiCliches,
-  normalizeLogicReview,
-  mergeLogicReviewIntoAudit,
 };
