@@ -139,7 +139,40 @@
         "key": "shots",
         "type": "json",
         "label": "批量出片镜头表（render_episode 必填 JSON 数组；格式 [{segment, brief?, beats?, dialogue?, storyboard_image?, target_seconds?, ...produce_segment 输入}]）",
-        "required": false
+        "required": false,
+        "items": {
+          "type": "object",
+          "required": [
+            "segment"
+          ],
+          "properties": {
+            "segment": {
+              "type": "string",
+              "minLength": 1
+            },
+            "brief": {
+              "type": "string"
+            },
+            "target_seconds": {
+              "type": "number"
+            },
+            "beats": {
+              "type": "array"
+            },
+            "dialogue": {
+              "type": "array"
+            },
+            "storyboard_image": {
+              "description": "单格分镜图引用（字符串 URL 或数组）"
+            },
+            "director_notes": {
+              "type": "string"
+            },
+            "raw_prompt": {
+              "type": "string"
+            }
+          }
+        }
       },
       {
         "key": "batch_size",
@@ -237,7 +270,32 @@
         "key": "voice_tracks",
         "type": "json",
         "label": "按角色整轨 TTS 清单（可选；格式 [{speaker,text?,mode?,reference_audio?,voice_description?}]，不传则从本集分段台词自动汇总）",
-        "required": false
+        "required": false,
+        "items": {
+          "type": "object",
+          "properties": {
+            "speaker": {
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            },
+            "mode": {
+              "type": "string",
+              "enum": [
+                "voice_clone",
+                "voice_design",
+                "custom_voice"
+              ]
+            },
+            "reference_audio": {
+              "description": "参考音色音频引用（URL、对象或数组）"
+            },
+            "voice_description": {
+              "type": "string"
+            }
+          }
+        }
       },
       {
         "key": "ratio",
@@ -417,7 +475,25 @@
         "key": "asset_ref",
         "type": "json",
         "label": "单条资产引用对象（manage_assets upsert 用，如 {assetId, assetVersion, assetName, url}）",
-        "required": false
+        "required": false,
+        "properties": {
+          "assetId": {
+            "type": "string"
+          },
+          "assetVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "assetName": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "previewUrl": {
+            "type": "string"
+          }
+        }
       },
       {
         "key": "asset_version",
@@ -443,9 +519,10 @@
       {
         "key": "format_preset",
         "type": "select",
-        "label": "内容制作标准（统一配置驱动，默认优先 3D 漫剧；全覆盖竖屏爽剧、2D 漫剧、动态漫与悬疑奇观精品短片）",
+        "label": "内容制作标准（支持 neutral 中性生产工具模式，不注入内置爽剧套路/禁BGM/禁旁白约束，完全听从外部 Agent 编排；默认兼容 3d_manju）",
         "required": false,
         "options": [
+          "neutral",
           "3d_manju",
           "vertical_shuangju",
           "2d_manju",
@@ -458,7 +535,42 @@
         "key": "format_overrides",
         "type": "json",
         "label": "自定义体裁标准覆盖（可选 JSON 对象；可覆盖 recommendedSegmentSeconds/maxRecommendedSegmentSeconds/minDialogueRatio/minDialogueLinesPer10s/minStoryDialogueRatio/styleLockNegative/auditWeights/subtitleStyle，全链路继承）",
-        "required": false
+        "required": false,
+        "properties": {
+          "recommendedSegmentSeconds": {
+            "type": "number"
+          },
+          "maxRecommendedSegmentSeconds": {
+            "type": "number"
+          },
+          "minDialogueRatio": {
+            "type": "number"
+          },
+          "minDialogueLinesPer10s": {
+            "type": "number"
+          },
+          "minStoryDialogueRatio": {
+            "type": "number"
+          },
+          "allowNarration": {
+            "type": "boolean"
+          },
+          "allowInnerMonologue": {
+            "type": "boolean"
+          },
+          "allowBackgroundMusic": {
+            "type": "boolean"
+          },
+          "styleLockNegative": {
+            "type": "string"
+          },
+          "auditWeights": {
+            "type": "object"
+          },
+          "subtitleStyle": {
+            "type": "object"
+          }
+        }
       },
       {
         "key": "strict_content_gate",
@@ -538,7 +650,30 @@
         "key": "beats",
         "type": "json",
         "label": "有序时序节拍列表（可选；每段建议 1–3 个，格式 [{action, duration_sec, camera, emotion, sound, transition}]）",
-        "required": false
+        "required": false,
+        "items": {
+          "type": "object",
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "duration_sec": {
+              "type": "number"
+            },
+            "camera": {
+              "type": "string"
+            },
+            "emotion": {
+              "type": "string"
+            },
+            "sound": {
+              "type": "string"
+            },
+            "transition": {
+              "type": "string"
+            }
+          }
+        }
       },
       {
         "key": "audio_mode",
@@ -573,13 +708,71 @@
         "key": "dub_tracks",
         "type": "json",
         "label": "整集独立对白轨：[{audio, segment, start_sec, volume, replace_mode}]；完整台词不可截断，已混对白段禁止重复叠轨",
-        "required": false
+        "required": false,
+        "items": {
+          "type": "object",
+          "properties": {
+            "audio": {
+              "description": "独立对白音轨素材引用（URL 或资产对象）"
+            },
+            "segment": {
+              "type": "string"
+            },
+            "start_sec": {
+              "type": "number",
+              "minimum": 0
+            },
+            "volume": {
+              "type": "number",
+              "minimum": 0
+            },
+            "replace_mode": {
+              "type": "string"
+            }
+          }
+        }
       },
       {
         "key": "dialogue",
         "type": "json",
         "label": "本段角色原声台词与内心戏列表（可选；单段最多支持 3 名说话人/声音；格式 [{speaker, line, emotion, mode: \"dialogue\"|\"inner_monologue\", audio_index, voice_desc}] 或文本数组如「林晚（内心）：...」；自动按说话人绑定 <Picture M> 与 <Audio N> 防错位/对齐音色；严禁第三人称旁白，允许第一人称内心戏 OS）",
-        "required": false
+        "required": false,
+        "items": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "speaker": {
+                  "type": "string"
+                },
+                "line": {
+                  "type": "string"
+                },
+                "emotion": {
+                  "type": "string"
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "dialogue",
+                    "inner_monologue"
+                  ]
+                },
+                "audio_index": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3
+                },
+                "voice_desc": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        }
       },
       {
         "key": "prev_frame_mode",
@@ -638,7 +831,39 @@
         "key": "storyboard_shots",
         "type": "json",
         "label": "显式分镜镜头表（可选 JSON 数组；格式 [{segment, summary, shot_type, camera_move, action, dialogue, speaker, duration_sec, image_prompt}]；传入后直接逐段渲染全画幅分镜图）",
-        "required": false
+        "required": false,
+        "items": {
+          "type": "object",
+          "properties": {
+            "segment": {
+              "type": "string"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "shot_type": {
+              "type": "string"
+            },
+            "camera_move": {
+              "type": "string"
+            },
+            "action": {
+              "type": "string"
+            },
+            "dialogue": {
+              "type": "string"
+            },
+            "speaker": {
+              "type": "string"
+            },
+            "duration_sec": {
+              "type": "number"
+            },
+            "image_prompt": {
+              "type": "string"
+            }
+          }
+        }
       },
       {
         "key": "max_sheets",
@@ -713,19 +938,100 @@
         "key": "clips",
         "type": "json",
         "label": "剪辑单（可选，assemble_episode 使用；格式 [{segment, trim_start, trim_end, duration_sec}]，支持精确到帧裁切与节奏重排）",
-        "required": false
+        "required": false,
+        "items": {
+          "type": "object",
+          "required": [
+            "segment"
+          ],
+          "properties": {
+            "segment": {
+              "type": "string",
+              "minLength": 1
+            },
+            "trim_start": {
+              "type": "number",
+              "minimum": 0
+            },
+            "trim_end": {
+              "type": "number",
+              "minimum": 0
+            },
+            "duration_sec": {
+              "type": "number",
+              "minimum": 0
+            },
+            "j_cut_sec": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2
+            },
+            "l_cut_sec": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 2
+            }
+          }
+        }
       },
       {
         "key": "editing_plan",
         "type": "json",
         "label": "导入 zane.editing_plan/v1 编辑计划（assemble_episode 可选）：导入 emit_editing_plan 导出的 zane.editing_plan/v1，仅支持同一集已登记分段，clips 按 media 路径映射回本集 segment；audio/title 非空暂不支持",
-        "required": false
+        "required": false,
+        "properties": {
+          "schemaVersion": {
+            "type": "string"
+          },
+          "origin": {
+            "type": "object"
+          },
+          "clips": {
+            "type": "array"
+          },
+          "captions": {
+            "type": "object"
+          }
+        }
       },
       {
         "key": "overlays",
         "type": "json",
         "label": "后期叠加层（可选，assemble_episode 使用；格式 [{type: text|number|stamp, text, start_sec, end_sec, position, font_size, color}]，用于精准中文/金额/红章叠加）",
-        "required": false
+        "required": false,
+        "items": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "text",
+                "number",
+                "stamp"
+              ]
+            },
+            "text": {
+              "type": "string"
+            },
+            "start_sec": {
+              "type": "number",
+              "minimum": 0
+            },
+            "end_sec": {
+              "type": "number",
+              "minimum": 0
+            },
+            "position": {
+              "type": "string"
+            },
+            "font_size": {
+              "type": "number"
+            },
+            "color": {
+              "type": "string"
+            }
+          }
+        }
       },
       {
         "key": "keep_original_audio",
@@ -756,7 +1062,36 @@
         "key": "sfx_tracks",
         "type": "json",
         "label": "用户提供的音效轨（produce_segment / assemble_episode；格式 [{audio, start_sec, volume}]；无自动 SFX provider）",
-        "required": false
+        "required": false,
+        "items": {
+          "type": "object",
+          "properties": {
+            "audio": {
+              "description": "音效素材引用（URL 或资产对象）"
+            },
+            "start_sec": {
+              "type": "number",
+              "minimum": 0
+            },
+            "volume": {
+              "type": "number",
+              "minimum": 0
+            },
+            "segment": {
+              "type": "string"
+            },
+            "anchor": {
+              "type": "string",
+              "enum": [
+                "start",
+                "end"
+              ]
+            },
+            "at_sec": {
+              "type": "number"
+            }
+          }
+        }
       },
       {
         "key": "auto_j_cut_sec",
@@ -807,7 +1142,21 @@
         "key": "subtitle_style",
         "type": "json",
         "label": "自动压屏字幕样式覆盖（assemble_episode 可选 JSON；支持 {position, fontSize, color, speakerPrefix}）",
-        "required": false
+        "required": false,
+        "properties": {
+          "position": {
+            "type": "string"
+          },
+          "fontSize": {
+            "type": "number"
+          },
+          "color": {
+            "type": "string"
+          },
+          "speakerPrefix": {
+            "type": "boolean"
+          }
+        }
       },
       {
         "key": "cast",

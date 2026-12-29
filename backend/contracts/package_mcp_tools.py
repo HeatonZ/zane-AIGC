@@ -12,6 +12,50 @@ if TYPE_CHECKING:
 _MEDIA_INPUT_TYPES = frozenset({"image_list", "audio_list", "video_list"})
 
 
+def _project_nested_schema(spec: dict[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    raw_type = spec.get("type")
+    if isinstance(raw_type, str) and raw_type.strip():
+        out["type"] = raw_type.strip()
+    elif isinstance(raw_type, list) and raw_type and all(isinstance(t, str) and t.strip() for t in raw_type):
+        out["type"] = [t.strip() for t in raw_type]
+    if isinstance(spec.get("description"), str) and spec["description"].strip():
+        out["description"] = spec["description"].strip()
+    if isinstance(spec.get("enum"), list):
+        out["enum"] = list(spec["enum"])
+    if "default" in spec and spec["default"] is not None:
+        out["default"] = spec["default"]
+    for bound_key in ("minimum", "maximum"):
+        val = spec.get(bound_key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            out[bound_key] = val
+    for int_key in ("minLength", "maxLength", "minItems", "maxItems"):
+        val = spec.get(int_key)
+        if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+            out[int_key] = val
+    if isinstance(spec.get("additionalProperties"), bool):
+        out["additionalProperties"] = spec["additionalProperties"]
+    if isinstance(spec.get("properties"), dict):
+        props = {
+            k: _project_nested_schema(v)
+            for k, v in spec["properties"].items()
+            if isinstance(k, str) and isinstance(v, dict)
+        }
+        if props:
+            out["properties"] = props
+    if isinstance(spec.get("required"), list):
+        req = [k for k in spec["required"] if isinstance(k, str) and k.strip()]
+        if req:
+            out["required"] = req
+    if isinstance(spec.get("items"), dict):
+        out["items"] = _project_nested_schema(spec["items"])
+    if isinstance(spec.get("anyOf"), list):
+        branches = [_project_nested_schema(b) for b in spec["anyOf"] if isinstance(b, dict)]
+        if branches:
+            out["anyOf"] = branches
+    return out
+
+
 def _planned_credits_float(pricing: dict[str, Any]) -> float:
     if not isinstance(pricing, dict) or not pricing:
         return 0.0
@@ -61,7 +105,32 @@ def _field_to_json_schema(field: dict[str, Any]) -> dict[str, Any]:
         if isinstance(maximum, int) and not isinstance(maximum, bool) and maximum > 0:
             schema["maxItems"] = maximum
     elif ftype == "json":
-        schema["type"] = ["object", "array"]
+        has_items = isinstance(field.get("items"), dict)
+        has_props = isinstance(field.get("properties"), dict)
+        if has_items and not has_props:
+            schema["type"] = "array"
+            schema["items"] = _project_nested_schema(field["items"])
+            for int_key in ("minItems", "maxItems"):
+                val = field.get(int_key)
+                if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                    schema[int_key] = val
+        elif has_props and not has_items:
+            schema["type"] = "object"
+            schema["properties"] = {
+                k: _project_nested_schema(v)
+                for k, v in field["properties"].items()
+                if isinstance(k, str) and isinstance(v, dict)
+            }
+            if isinstance(field.get("required"), list):
+                req = [k for k in field["required"] if isinstance(k, str) and k.strip()]
+                if req:
+                    schema["required"] = req
+            if isinstance(field.get("additionalProperties"), bool):
+                schema["additionalProperties"] = field["additionalProperties"]
+        elif isinstance(field.get("anyOf"), list):
+            schema["anyOf"] = [_project_nested_schema(b) for b in field["anyOf"] if isinstance(b, dict)]
+        else:
+            schema["type"] = ["object", "array"]
     else:
         schema["type"] = "string"
 

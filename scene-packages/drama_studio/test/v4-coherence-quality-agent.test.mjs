@@ -2983,4 +2983,89 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(retakePrompt).toContain("<d>[Chinese] 账本我早抄完了。</d>");
     expect(retakePrompt).not.toContain("叔父的手，压得挺稳");
   });
+
+  test("Phase 3: format_preset='neutral' skips drama rules, allows narration/BGM, and passes strict_content_gate", async () => {
+    const { formatStandardPromptBlock, auditEpisodeContent, assertContentGate, resolveFormatPreset } = await import("../lib/format_standards.mjs");
+    expect(resolveFormatPreset("neutral").neutral).toBe(true);
+    expect(resolveFormatPreset("tool_only").key).toBe("neutral");
+    expect(formatStandardPromptBlock("neutral", "storyboard")).toBe("");
+    expect(formatStandardPromptBlock("neutral", "segment", null, { customPrompt: "慢镜记录雨夜" })).toBe("【外部自定义提示词】\n慢镜记录雨夜");
+
+    const audit = auditEpisodeContent({
+      formatPreset: "neutral",
+      storyText: "旁白：平淡的早晨，背景音乐缓缓响起。",
+    });
+    expect(audit.neutralSkipped).toBe(true);
+    expect(audit.level).toBe("neutral_skipped");
+    expect(audit.checks).toEqual([]);
+    expect(() => assertContentGate(audit, true)).not.toThrow();
+
+    const mock = createMockFramework({
+      storyboard: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [
+          { key: "storyboard", type: "text", value: "中性分镜" },
+          { key: "boards", type: "json", value: [{ sheet_index: 1, duration_sec: 10, summary: "雨夜长镜", panels: [{ visual: "街景", dialogue: "" }] }] },
+          { key: "images", type: "image_list", value: [{ assetId: "n-sb-1", assetVersion: 1 }] },
+        ],
+      }),
+      video: ({ runId }) => ({
+        runId,
+        status: "completed",
+        outputs: [{ key: "video", type: "video_list", value: [{ url: `/api/v1/self/runs/${runId}/media/out.mp4`, kind: "video" }] }],
+      }),
+    });
+    const origWritePlan = mock.framework.localExport.writePlan;
+    let capturedExport = null;
+    mock.framework.localExport.writePlan = async (plan) => {
+      if (plan.kind === "episode-video") {
+        capturedExport = plan;
+        return { url: "/export/neutral.mp4", mode: "nle_master", hasBgm: true };
+      }
+      return origWritePlan(plan);
+    };
+    const pkg = createPackage(mock.framework);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "中性工具剧", series_bible: "记录城市晨昏", format_preset: "neutral" },
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "中性工具剧", episode_no: "1", script: "旁白：清晨起雾，轻柔配乐响起。" },
+    });
+
+    const rv = await pkg.run({
+      action: "review_story",
+      inputs: { series: "中性工具剧", episode_no: "1", review_verdict: "pass", strict_content_gate: true },
+    });
+    expect(rv.outputs.passed).toBe(true);
+    expect(rv.outputs.contentAudit.level).toBe("neutral_skipped");
+
+    await pkg.run({ action: "generate_storyboard", inputs: { series: "中性工具剧", episode_no: "1" } });
+    const sbCall = mock.sceneCalls.find((c) => c.scene === "storyboard");
+    expect(sbCall.inputValues.story).not.toContain("【内容制作标准");
+    expect(sbCall.inputValues.story).not.toContain("【导演阐述与视听语言");
+    expect(sbCall.inputValues.story).not.toContain("分镜对白保留与对白驱动硬约束");
+
+    const prod = await pkg.run({
+      action: "produce_segment",
+      inputs: { series: "中性工具剧", episode_no: "1", segment: "s01", brief: "旁白叙述晨雾", audio_mode: "silent", dry_run: true },
+    });
+    expect(prod.outputs.sceneInputsPreview.prompt).not.toContain("【声音轨硬约束");
+    expect(prod.outputs.sceneInputsPreview.prompt).not.toContain("【导演阐述与视听语言");
+    expect(prod.outputs.sceneInputsPreview.prompt).not.toContain("严禁第三人称旁白");
+
+    await pkg.run({
+      action: "produce_segment",
+      inputs: { series: "中性工具剧", episode_no: "1", segment: "s01", brief: "雨夜长镜", audio_mode: "silent" },
+    });
+    const asm = await pkg.run({
+      action: "assemble_episode",
+      inputs: { series: "中性工具剧", episode_no: "1", bgm_audio: [{ assetId: "bgm-1", assetVersion: 1 }] },
+    });
+    expect(asm.outputs.file).toBe("/export/neutral.mp4");
+    expect(capturedExport.bgmAudio).toBeTruthy();
+  });
 });

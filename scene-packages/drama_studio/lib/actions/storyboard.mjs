@@ -307,12 +307,13 @@ export async function generateStoryboard({ framework, inputs, log }) {
     throw new Error("请提供本集剧本/剧情内容或 storyboard_shots，或先调用 create_episode / update_episode 写入本集剧本");
   }
   const isReplacePromptMode = inherited.prompt_mode === "replace";
-  const useDefaultDirector = !isReplacePromptMode
+  const useDefaultDirector = (!isReplacePromptMode && formatPreset.neutral !== true)
     || Boolean(typeof inputs.director_style === "string" && inputs.director_style.trim())
-    || Boolean(typeof inputs.director_treatment === "string" && inputs.director_treatment.trim());
+    || Boolean(typeof inputs.director_treatment === "string" && inputs.director_treatment.trim())
+    || Boolean(formatPreset.neutral === true && (inherited.director_style || inherited.director_treatment));
   const directorBlock = useDefaultDirector
     ? formatDirectorTreatmentBlock({
-        directorStyle: inherited.director_style || (isReplacePromptMode ? "" : formatPreset.defaultDirectorStyle),
+        directorStyle: inherited.director_style || (isReplacePromptMode || formatPreset.neutral === true ? "" : formatPreset.defaultDirectorStyle),
         directorTreatment: inherited.director_treatment,
       })
     : "";

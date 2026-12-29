@@ -75,9 +75,10 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # drama_studio v3.8.4 exposes require_reviewed/raw_prompt/custom_prompt/prompt_mode,
     # marks generate_storyboard billable, clarifies review_segment audio boundaries, and
     # sets idempotentHint=not billable on projected actions.
-    "combined": "784ca529f9e61e0a0340ccdda04400d19b274d59b2bd319c79526be94cc3e7cb",
+    # Phase 3 adds neutral format_preset and nested JSON schemas on drama_studio json inputs.
+    "combined": "8989fdca1f5f213fc5d666d03abda181986e7b6b787eea19bd2803801d9a8ac4",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "03197775d45cf3c6775ff72307980d5fdf60a2337ad9ee113ddbd279e35d8519",
+    "projected_actions": "3e9b50c62010b3458627d8de498ea5b18a9305d6ddd7914f9ce04f77ed3de866",
     "projected_resources": "721941bcf67f72ee11e776c6b973ddc51c8b92f243739287cd422b17b06df327",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
