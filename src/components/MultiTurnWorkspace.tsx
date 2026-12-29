@@ -1,121 +1,34 @@
 import { type ReactNode } from "react";
 import {
-  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Check,
-  CheckCircle2,
   ChevronRight,
-  Clock3,
   Film,
-  History,
   Layers,
   LoaderCircle,
-  Play,
   Plus,
   SlidersHorizontal,
   Sparkles,
 } from "lucide-react";
-import { formatPoints } from "../lib/contracts/creditUnits";
 import type { MultiTurnStageAction } from "../lib/contracts/domainTypes";
 import { groupEpisodesBySeries } from "../lib/multiTurnLayout";
+import { EpisodeOverviewStage } from "./multi-turn/EpisodeOverviewStage";
+import {
+  episodeStageBlockReason,
+  readStatePath,
+  segmentScopeValues,
+  segmentStatusLabel,
+  type Episode,
+  type MultiTurnCreateGroup,
+  type MultiTurnInheritedItem,
+} from "./multi-turn/helpers";
+import { SegmentStage } from "./multi-turn/SegmentStage";
+import { SeriesOverviewStage } from "./multi-turn/SeriesOverviewStage";
+import { InheritedSpecList, StatusDot } from "./multi-turn/shared";
 
-type Take = { takeId: string; at?: string; status?: string; error?: string; packageRunId?: string; files?: string[] };
-type Segment = { status?: string; packageRunId?: string; error?: string; takes?: Take[]; activeTakeId?: string | null; [key: string]: unknown };
-type Episode = Record<string, unknown> & { segments?: Record<string, Segment> };
-
-/** 建剧/建集向导里的一块：剧集与画面、全局设定、资产素材各成一块。 */
-export type MultiTurnCreateGroup = { id: string; title: string; hint?: string; fields: ReactNode };
-
-/** 段/集工作区里只读展示的一条继承设定。 */
-export type MultiTurnInheritedItem = { label: string; value: string };
-
-/**
- * 段级输入的作用域计算：只取本包声明的段级字段。
- * 切集时没有 record → 段号清空、其余回到默认值，绝不沿用上一集的段号/画面/简述；
- * 选中某段时用该段已记下的值回填，段号固定为所选的段。
- */
-export function segmentScopeValues({ defaults, segmentFields, keyField, record }: {
-  defaults: Record<string, unknown>;
-  segmentFields: string[];
-  keyField: string;
-  record?: Record<string, unknown>;
-}): Record<string, unknown> {
-  const base = Object.fromEntries(segmentFields.filter(field => defaults[field] !== undefined).map(field => [field, defaults[field]]));
-  const scopedRecord = Object.fromEntries(segmentFields
-    .filter(field => record?.[field] !== undefined)
-    .map(field => [field, record![field]]));
-  return { ...base, ...scopedRecord, [keyField]: String(record?.[keyField ?? ""] ?? "") };
-}
-
-/** 段状态只说人话：不出现 running/failed 这类内部词。 */
-function segmentStatusLabel(status?: string) {
-  if (status === "completed") return "已出片";
-  if (status === "running") return "生成中";
-  if (status === "failed") return "没成功";
-  return "待出片";
-}
-
-/** Whole-episode assembly without an explicit clip list needs every registered clip. */
-export function episodeStageBlockReason(stage: MultiTurnStageAction, clips: readonly Segment[]): string | undefined {
-  if (!stage.requiresCompletedSegment) return undefined;
-  if (stage.action === "assemble_episode" && !stage.inputFields?.includes("clips")) {
-    if (clips.length === 0) return "先出片，再合片";
-    const ready = clips.filter(clip => clip.status === "completed" && clip.sceneRunId).length;
-    if (stage.inputFields?.includes("allow_partial")) {
-      return ready > 0 ? undefined : "需至少 1 段已完成才可合片";
-    }
-    return ready === clips.length ? undefined : `全部分段出片后才可合片（${ready}/${clips.length} 可合片）`;
-  }
-  return clips.some(clip => clip.status === "completed") ? undefined : "需已出片分段";
-}
-
-/** 读取点分状态路径（如 "stages.plan"），用于声明式流水线卡片的完成态判断。 */
-export function readStatePath(record: Record<string, unknown> | undefined, path: string | undefined): unknown {
-  if (!record || !path) return undefined;
-  let cur: unknown = record;
-  for (const part of path.split(".")) {
-    if (!cur || typeof cur !== "object") return undefined;
-    cur = (cur as Record<string, unknown>)[part];
-  }
-  return cur;
-}
-
-/** 将继承设定拆分为紧凑规格胶囊（画幅/像素/题材/资产数）与长文本区块（世界观/画风）。 */
-function InheritedSpecList({ items }: { items: MultiTurnInheritedItem[] }) {
-  const pills = items.filter(item => item.value.length <= 34 && !item.value.includes("\n"));
-  const blocks = items.filter(item => item.value.length > 34 || item.value.includes("\n"));
-  return (
-    <div className="mtw-spec-wrap">
-      {pills.length > 0 && (
-        <div className="mtw-spec-pills">
-          {pills.map(item => (
-            <div key={item.label} className="mtw-spec-pill">
-              <span className="mtw-spec-label">{item.label}</span>
-              <strong className="mtw-spec-val">{item.value}</strong>
-            </div>
-          ))}
-        </div>
-      )}
-      {blocks.length > 0 && (
-        <dl className="mtw-spec-blocks">
-          {blocks.map(item => (
-            <div key={item.label} className="mtw-spec-block">
-              <dt>{item.label}</dt>
-              <dd>{item.value}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-    </div>
-  );
-}
-
-function StatusDot({ status }: { status?: string }) {
-  const tone = status === "completed" ? "done" : status === "running" ? "running" : status === "failed" ? "failed" : "pending";
-  return <span className={`mtw-dot is-${tone}`} aria-hidden="true" />;
-}
-
+export { episodeStageBlockReason, readStatePath, segmentScopeValues };
+export type { MultiTurnCreateGroup, MultiTurnInheritedItem };
 /**
  * 多轮（短剧）导演台工作区：剧目与分集 → 本集分段时间线 → 情境化主舞台。
  */
@@ -712,92 +625,18 @@ export function MultiTurnWorkspace({
                 <span className="mtw-hint">点「创建剧集」只建档案；也可直接点 AI 起稿按钮生成故事或改编拆集。</span>
               </div>
             </div>
-
           ) : !activeEpisode && seriesMode && activeSeriesGroup ? (
-            <div className="mtw-overview" data-mtw-stage="series" data-series={activeSeries}>
-              <header className="mtw-hero-banner is-split">
-                <div className="mtw-hero-main">
-                  <div className="mtw-hero-icon" aria-hidden="true">
-                    <Film size={20} />
-                  </div>
-                  <div className="mtw-hero-copy">
-                    <span className="mtw-eyebrow">剧目总览</span>
-                    <h2>{activeSeries}</h2>
-                    <div className="mtw-kpi-row">
-                      <span className="mtw-kpi-pill">共 {activeSeriesGroup.episodes.length} 集</span>
-                      <span className="mtw-kpi-pill is-good">已出片 {seriesDoneSegments}/{seriesTotalSegments} 段</span>
-                    </div>
-                  </div>
-                </div>
-                <div className="mtw-head-btns">
-                  <button type="button" className="mtw-ghost" disabled={busy} onClick={() => onEditSeries?.(activeSeries)}>
-                    <SlidersHorizontal size={14} aria-hidden="true" />
-                    <span>编辑全局设定</span>
-                  </button>
-                  <button type="button" className="mtw-primary" disabled={busy} onClick={() => onNewEpisodeForSeries?.(activeSeries)}>
-                    <Plus size={15} aria-hidden="true" />
-                    <span>新建一集</span>
-                  </button>
-                </div>
-              </header>
-
-              <section className="mtw-section" aria-label="分集列表">
-                <div className="mtw-section-head">
-                  <h3>分集列表</h3>
-                  <span className="mtw-hint">点击任意一集进入单集流水线与分段出片</span>
-                </div>
-                {activeSeriesGroup.episodes.length ? (
-                  <ul className="mtw-ep-grid">
-                    {activeSeriesGroup.episodes.map(ep => {
-                      const list = Object.values((ep.record as Episode)?.segments ?? {});
-                      const done = list.filter(item => item?.status === "completed").length;
-                      const pct = list.length ? Math.round((done / list.length) * 100) : 0;
-                      return (
-                        <li key={ep.key}>
-                          <button type="button" className="mtw-ep-card" disabled={busy} onClick={() => onSelectEpisode(ep.key)}>
-                            <div className="mtw-ep-card-top">
-                              <strong>第 {ep.episodeNo} 集</strong>
-                              <span className={`mtw-status-pill${done > 0 && done === list.length ? " is-done" : ""}`}>
-                                {list.length ? `${done}/${list.length} 段已出片` : "待建分段"}
-                              </span>
-                            </div>
-                            <div className="mtw-progress-track" aria-hidden="true">
-                              <div className="mtw-progress-fill" style={{ width: `${pct}%` }} />
-                            </div>
-                            <span className="mtw-ep-card-cta">
-                              <span>进入制作</span>
-                              <ArrowRight size={13} aria-hidden="true" />
-                            </span>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : (
-                  <div className="mtw-empty-card">
-                    <Layers size={20} className="mtw-empty-icon" aria-hidden="true" />
-                    <strong>这部剧还没有集</strong>
-                    <p>点右上角「+ 新建一集」开始第 1 集，全局设定会自动继承。</p>
-                  </div>
-                )}
-              </section>
-
-              {seriesInherited && seriesInherited.length > 0 && (
-                <section className="mtw-inherit" aria-label="本剧全局设定">
-                  <div className="mtw-inherit-head">
-                    <div>
-                      <h3>本剧全局设定</h3>
-                      <p className="mtw-hint">全剧各集与分段自动继承，只需维护一份。</p>
-                    </div>
-                    <button type="button" className="mtw-mini-btn" disabled={busy} onClick={() => onEditSeries?.(activeSeries)}>
-                      <SlidersHorizontal size={11} aria-hidden="true" />
-                      <span>编辑</span>
-                    </button>
-                  </div>
-                  <InheritedSpecList items={seriesInherited} />
-                </section>
-              )}
-            </div>
+            <SeriesOverviewStage
+              activeSeries={activeSeries}
+              episodes={activeSeriesGroup.episodes}
+              seriesDoneSegments={seriesDoneSegments}
+              seriesTotalSegments={seriesTotalSegments}
+              seriesInherited={seriesInherited}
+              busy={busy}
+              onEditSeries={onEditSeries}
+              onNewEpisodeForSeries={onNewEpisodeForSeries}
+              onSelectEpisode={onSelectEpisode}
+            />
 
           ) : !activeEpisode ? (
             <div className="mtw-overview" data-mtw-stage="pick-episode">
@@ -812,281 +651,44 @@ export function MultiTurnWorkspace({
             </div>
 
           ) : !selectedSegment ? (
-            <div className="mtw-overview" data-mtw-stage="episode" data-episode={activeEpisode}>
-              <header className="mtw-stage-head mtw-episode-head">
-                <div>
-                  <div className="mtw-title-inline">
-                    <h2>{activeEpisode}</h2>
-                    <span className={`mtw-status-pill${completedCount > 0 && completedCount === segments.length ? " is-done" : ""}`}>
-                      {segments.length ? `已完成 ${completedCount}/${segments.length} 段` : "尚未拆段"}
-                    </span>
-                  </div>
-                  <p>按流水线完成策划、定妆与分镜拆段，或直接选中下方任意分段开始逐段出片。</p>
-                </div>
-                <div className="mtw-head-btns">
-                  <button type="button" className="mtw-primary" disabled={busy} onClick={onNewSegment}>
-                    <Plus size={15} aria-hidden="true" />
-                    <span>新建分段</span>
-                  </button>
-                </div>
-              </header>
-
-              {stateSummary && <div className="mtw-state">{stateSummary}</div>}
-
-              {episodeStages.length > 0 && (
-                <section className="mtw-pipeline" aria-label="本集流水线" data-mtw-pipeline>
-                  <div className="mtw-section-head">
-                    <h3>本集制作流水线</h3>
-                    <span className="mtw-hint">从策划到合片按顺序推进，支持单步重跑</span>
-                  </div>
-                  <div className="mtw-pipeline-grid">
-                    {episodeStages.map((stage, idx) => {
-                      const done = Boolean(readStatePath(activeEpisodeRecord, stage.stateField));
-                      const isRunning = runningStage === stage.action;
-                      const blockedReason = episodeStageBlockReason(stage, segments.map(([, clip]) => clip));
-                      const blocked = blockedReason !== undefined;
-                      return (
-                        <article
-                          key={stage.action}
-                          className={`mtw-pipeline-card${isRunning ? " is-running" : ""}${blocked ? " is-blocked" : ""}`}
-                          data-stage-action={stage.action}
-                          data-done={done ? "true" : "false"}
-                        >
-                          <div className="mtw-pipeline-top">
-                            <span className={`mtw-step-badge${done ? " is-done" : ""}`}>
-                              {done ? <Check size={12} aria-hidden="true" /> : idx + 1}
-                            </span>
-                            <span className={`mtw-pipeline-badge${isRunning ? " is-running" : ""}`}>
-                              {isRunning ? "执行中" : blockedReason ?? (done ? "已完成" : "待执行")}
-                            </span>
-                          </div>
-                          <div className="mtw-pipeline-body">
-                            <strong>{stage.label.replace(/^\d+\.\s*/, "")}</strong>
-                            {stage.description && <p className="mtw-hint">{stage.description}</p>}
-                          </div>
-                          {stage.showInputFields && renderStageFields?.(stage)}
-                          <button
-                            type="button"
-                            className={done ? "mtw-ghost is-sm" : "mtw-step-cta"}
-                            disabled={busy || blocked}
-                            title={blockedReason}
-                            onClick={() => onRunStage?.(stage)}
-                          >
-                            {isRunning
-                              ? <><LoaderCircle size={13} className="mtw-spin" aria-hidden="true" /><span>执行中…</span></>
-                              : done ? "重新执行" : "运行此步"}
-                          </button>
-                        </article>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
-
-              <section className="mtw-section" aria-label="本集分段">
-                <div className="mtw-section-head">
-                  <h3>本集分段</h3>
-                  <span className="mtw-hint">点击任意分段卡片进入出片台</span>
-                </div>
-                {segments.length ? (
-                  <ul className="mtw-segment-states">
-                    {segments.map(([key, value]) => {
-                      const takesCount = Math.max(1, value.takes?.length ?? 0);
-                      return (
-                        <li key={key} data-status={value.status ?? "pending"}>
-                          <button type="button" className="mtw-seg-card-btn" disabled={busy} onClick={() => onSelectSegment(key)}>
-                            <div className="mtw-seg-card-top">
-                              <span className="mtw-item-title-with-dot">
-                                <StatusDot status={value.status} />
-                                <strong>{key}</strong>
-                              </span>
-                              <span className="mtw-ver-pill">v{takesCount}</span>
-                            </div>
-                            <div className="mtw-seg-card-foot">
-                              <span className="mtw-seg-status-text">{segmentStatusLabel(value.status)}</span>
-                              <ArrowRight size={13} className="mtw-seg-arrow" aria-hidden="true" />
-                            </div>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : (
-                  <div className="mtw-empty-card is-compact">
-                    <Layers size={18} className="mtw-empty-icon" aria-hidden="true" />
-                    <strong>本集还没有分段</strong>
-                    <p>可运行上方「分镜拆段」自动生成分段队列，或点「+ 新建分段」手动开拍第一段。</p>
-                  </div>
-                )}
-              </section>
-
-              {stageResult && (
-                <section className="mtw-output" aria-label="阶段产出">
-                  <div className="mtw-section-head">
-                    <h3>最近阶段产出</h3>
-                  </div>
-                  <div className="mtw-result mtw-stage-result-box">{stageResult}</div>
-                </section>
-              )}
-
-              {inherited.length > 0 && (
-                <details className="mtw-inherit-drawer">
-                  <summary>
-                    <span>本集继承设定（全集各段自动沿用 · {inherited.length} 项）</span>
-                    <ChevronRight size={14} className="mtw-drawer-chevron" aria-hidden="true" />
-                  </summary>
-                  <div className="mtw-inherit-drawer-body">
-                    <InheritedSpecList items={inherited} />
-                  </div>
-                </details>
-              )}
-            </div>
-
-          ) : (
-            <div className="mtw-segment" data-mtw-stage="segment" data-selected-segment={selectedSegment}>
-              <header className="mtw-stage-head mtw-segment-head">
-                <div>
-                  <div className="mtw-title-inline">
-                    <h2>{draft ? "新的一段" : `第 ${selectedSegment} 段`}</h2>
-                    <span className={`mtw-status-pill is-${segmentStatus ?? "pending"}`}>
-                      <StatusDot status={segmentStatus} />
-                      <span>{segmentStatusLabel(segmentStatus)}</span>
-                    </span>
-                  </div>
-                  <p>{activeEpisode} · 填写本段画面动作与衔接说明后即可提交出片</p>
-                </div>
-                <div className="mtw-cost-badge">
-                  {unlimited ? (
-                    <span className="mtw-unlimited-pill">管理员无限额度</span>
-                  ) : cost === null || cost === undefined ? (
-                    <div className="mtw-cost"><strong>按量计费</strong></div>
-                  ) : (
-                    <div className="mtw-cost"><strong>{formatPoints(cost)}</strong><span>积分 / 次</span></div>
-                  )}
-                </div>
-              </header>
-
-              {stateSummary && <div className="mtw-state">{stateSummary}</div>}
-
-              <div className="mtw-segment-body">
-                <div className="mtw-segment-main">
-                  <section className="mtw-card mtw-segment-form-card">
-                    <header className="mtw-card-head">
-                      <span className="mtw-step-num">SHOT</span>
-                      <div>
-                        <h3>本段拍摄参数</h3>
-                        <p className="mtw-hint">描述镜头动作、情绪与对白；若已跑分镜，简述留空可自动读取分镜稿。</p>
-                      </div>
-                    </header>
-                    <div className="mtw-segment-fields">{segmentFields}</div>
-                  </section>
-
-                  <section className="mtw-output mtw-monitor-card" aria-label="这一段产出">
-                    <div className="mtw-monitor-head">
-                      <h3>这一段产出</h3>
-                      <span className="mtw-hint">归属当前分段，不混入其他分段历史</span>
-                    </div>
-                    <div className="mtw-result mtw-monitor-screen">{result}</div>
-                  </section>
-                </div>
-
-                <aside className="mtw-inspector" aria-label="本段参考与版本">
-                  {showTakeHistory && (
-                    <section className="mtw-takes-card" aria-label="历史版本">
-                      <div className="mtw-takes-head">
-                        <History size={14} aria-hidden="true" />
-                        <h3>历史版本抽卡</h3>
-                        <span className="mtw-count-pill">{currentTakes.length}</span>
-                      </div>
-                      <ol className="mtw-takes-list">
-                        {currentTakes.map((take, idx) => {
-                          const isCurrent = take.takeId === activeTakeId;
-                          return (
-                            <li key={take.takeId} className={`mtw-take-item${isCurrent ? " is-active" : ""}`}>
-                              <div className="mtw-take-top">
-                                <span className="mtw-item-title-with-dot">
-                                  <StatusDot status={take.status} />
-                                  <strong>第 {idx + 1} 版</strong>
-                                  {isCurrent && <span className="mtw-active-tag">当前采用</span>}
-                                </span>
-                                <span className="mtw-take-status">{segmentStatusLabel(take.status)}</span>
-                              </div>
-                              <div className="mtw-take-time">
-                                <Clock3 size={11} aria-hidden="true" />
-                                <time>{take.at ?? "时间未知"}</time>
-                              </div>
-                              {take.status === "failed" && take.error && (
-                                <p className="mtw-take-err">
-                                  <AlertCircle size={12} aria-hidden="true" />
-                                  <span>{String(take.error).slice(0, 100)}</span>
-                                </p>
-                              )}
-                              <div className="mtw-take-actions">
-                                <button type="button" className="mtw-mini-btn" disabled={busy} onClick={() => onSelectTake?.(take.takeId, false)}>
-                                  查看
-                                </button>
-                                {!isCurrent && take.status === "completed" && (
-                                  <button type="button" className="mtw-mini-btn is-accent" disabled={busy} onClick={() => onSelectTake?.(take.takeId, true)}>
-                                    <CheckCircle2 size={11} aria-hidden="true" />
-                                    <span>设为当前</span>
-                                  </button>
-                                )}
-                              </div>
-                            </li>
-                          );
-                        })}
-                      </ol>
-                    </section>
-                  )}
-
-                  {inherited.length > 0 && (
-                    <section className="mtw-inherit" aria-label="本段继承本集设定">
-                      <div className="mtw-inherit-head">
-                        <div>
-                          <h3>本段继承设定</h3>
-                          <p className="mtw-hint">取自本剧/本集档案，无需重复上传或重填。</p>
-                        </div>
-                      </div>
-                      <InheritedSpecList items={inherited} />
-                    </section>
-                  )}
-                </aside>
-              </div>
-
-              {/* 出片按钮贴底常驻 */}
-              <div className="mtw-stage-actions is-sticky">
-                <button type="button" className="mtw-primary" disabled={busy} onClick={onSubmit}>
-                  {busy && !runningStage
-                    ? <><LoaderCircle size={15} className="mtw-spin" aria-hidden="true" /><span>提交中…</span></>
-                    : <><Play size={14} aria-hidden="true" /><span>出这一段</span></>}
-                </button>
-                {!draft && segmentStages.map(stage => {
-                  const blocked = Boolean(stage.requiresCompletedSegment && segmentStatus !== "completed");
-                  const isRunning = runningStage === stage.action;
-                  return (
-                    <button
-                      key={stage.action}
-                      type="button"
-                      className="mtw-ghost"
-                      data-stage-action={stage.action}
-                      disabled={busy || blocked}
-                      title={stage.description}
-                      onClick={() => onRunStage?.(stage)}
-                    >
-                      {isRunning ? "执行中…" : stage.label}
-                    </button>
-                  );
-                })}
-                <span className="mtw-hint">
-                  {unlimited
-                    ? "管理员无限额度，运行不扣积分。"
-                    : short
-                      ? "余额不足，请先充值或兑换。"
-                      : "按上限预扣，按成功项结算并退还差额；未生成的部分自动退回。"}
-                </span>
-              </div>
-            </div>
-          )}
+            <EpisodeOverviewStage
+              activeEpisode={activeEpisode}
+              activeEpisodeRecord={activeEpisodeRecord}
+              segments={segments}
+              completedCount={completedCount}
+              stateSummary={stateSummary}
+              episodeStages={episodeStages}
+              runningStage={runningStage}
+              busy={busy}
+              stageResult={stageResult}
+              inherited={inherited}
+              onNewSegment={onNewSegment}
+              onSelectSegment={onSelectSegment}
+              renderStageFields={renderStageFields}
+              onRunStage={onRunStage}
+            />
+          ) : SegmentStage({
+              activeEpisode,
+              selectedSegment,
+              draft,
+              segmentStatus,
+              unlimited,
+              cost,
+              short,
+              stateSummary,
+              segmentFields,
+              result,
+              showTakeHistory,
+              currentTakes,
+              activeTakeId,
+              inherited,
+              busy,
+              runningStage,
+              segmentStages,
+              onSubmit,
+              onSelectTake,
+              onRunStage,
+            })}
         </section>
       </div>
     </div>
