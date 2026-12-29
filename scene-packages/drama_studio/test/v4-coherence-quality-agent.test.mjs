@@ -2503,15 +2503,18 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     });
     const pkg = createPackage(mock.framework);
 
-    const storyRes = await pkg.run({
-      action: "create_story",
-      inputs: { series: "对白主导剧", episode_no: "1", idea: "退婚立赌当场反杀" },
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "对白主导剧", series_bible: "现代豪门退婚冲突" },
     });
-    const storyCall = mock.sceneCalls.find((c) => c.scene === "story");
-    expect(storyCall.inputValues.premise).toContain("对白驱动对手戏剧本");
-    expect(storyCall.inputValues.style_tone).toContain("对白驱动对手戏剧本");
-    expect(storyCall.inputValues.style_tone).toContain("以对白为主导推进剧情");
-    expect(storyRes.outputs.contentAudit.checks.some((c) => c.dimension === "对白与情绪密度" && !c.passed)).toBe(true);
+    await pkg.run({
+      action: "create_episode",
+      inputs: {
+        series: "对白主导剧",
+        episode_no: "1",
+        script: "清晨寒风吹过广场，石阶结满白霜，少年缓缓抬头望向天际，袖口被冷风吹得猎猎作响。他停步深吸一口气，目光扫过众人，脚下的青石板发出轻微脆响。远处旗杆在雾气中摇晃，全场一片寂静，没有人开口说话，只有靴底踏过碎冰的声响。",
+      },
+    });
 
     // review_story 应把纯散文剧本拦截在第 4 项（数组总长保持 6）
     const rvStory = await pkg.run({
@@ -2521,29 +2524,6 @@ describe("drama_studio v3.3.0: coherence, quality & agent usability", () => {
     expect(rvStory.outputs.storyChecklist).toHaveLength(6);
     expect(rvStory.outputs.storyChecklist[3].dimension).toContain("对白主导");
     expect(rvStory.outputs.storyChecklist[3].passed).toBe(false);
-
-    // adapt_source 注入 keep_requirements
-    await pkg.run({
-      action: "adapt_source",
-      inputs: { series: "对白主导剧", episode_no: "2", idea: "原著长文正文内容" },
-    });
-    const adaptCall = mock.sceneCalls.find((c) => c.scene === "adapt");
-    expect(adaptCall.inputValues.keep_requirements).toContain("改编对白主导硬要求");
-
-    // design_plan 单批与多幕分批均注入对白主导硬要求
-    await pkg.run({
-      action: "design_plan",
-      inputs: { series: "对白主导剧", episode_no: "1", target_seconds: 60 },
-    });
-    const singlePlanCall = mock.sceneCalls.filter((c) => c.scene === "plan").pop();
-    expect(singlePlanCall.inputValues.constraints).toContain("策划对白主导与逐字保留硬要求");
-
-    await pkg.run({
-      action: "design_plan",
-      inputs: { series: "对白主导剧", episode_no: "1", episode_seconds: 240 },
-    });
-    const batchPlanCall = mock.sceneCalls.filter((c) => c.scene === "plan").pop();
-    expect(batchPlanCall.inputValues.constraints).toContain("本幕对白密度硬锁");
 
     // generate_storyboard 注入分镜对白保留硬约束
     await pkg.run({

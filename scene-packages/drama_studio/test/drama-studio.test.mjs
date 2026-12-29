@@ -119,26 +119,20 @@ function makeStandardHandlers() {
 }
 
 describe("drama_studio full pipeline", () => {
-  test("runs end-to-end: ideate -> story -> plan -> assets -> storyboard -> segments -> upscale -> assemble", async () => {
+  test("runs end-to-end: series -> episode -> assets -> storyboard -> segments -> upscale -> assemble", async () => {
     const mock = createMockFramework(makeStandardHandlers());
     const pkg = createPackage(mock.framework);
 
-    const topics = await pkg.run({ action: "ideate_topics", inputs: { idea: "赛博悬疑短剧" }, runId: "p-1" });
-    expect(topics.outputs.top_idea).toContain("雨夜外卖员");
-
-    const story = await pkg.run({
-      action: "create_story",
-      inputs: { series: "雨夜来件", episode_no: "1", idea: topics.outputs.top_idea },
+    await pkg.run({
+      action: "create_series",
+      inputs: { series: "雨夜来件", series_bible: "主角林深穿旧黄雨衣，手腕银表。" },
+      runId: "p-1",
+    });
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "雨夜来件", episode_no: "1", script: "雨夜外卖员接到来自明天的订单。", target_beats: 2 },
       runId: "p-2",
     });
-    expect(story.outputs.series_bible).toContain("林深");
-
-    const plan = await pkg.run({
-      action: "design_plan",
-      inputs: { series: "雨夜来件", episode_no: "1" },
-      runId: "p-3",
-    });
-    expect(plan.outputs.storyboard_story).toContain("前3秒钩子");
 
     const assets = await pkg.run({
       action: "generate_assets",
@@ -268,18 +262,21 @@ describe("drama_studio full pipeline", () => {
     expect(summary.value.episodes["古风短剧 #1"].segments["2"].status).toBe("failed");
   });
 
-  test("supports long text adaptation into episode 1", async () => {
+  test("rejects retired text-planning actions explicitly", async () => {
     const mock = createMockFramework(makeStandardHandlers());
     const pkg = createPackage(mock.framework);
-
-    const res = await pkg.run({
-      action: "adapt_source",
-      inputs: { series: "小说漫剧", episode_no: "1", idea: "这是一段很长的悬疑小说正文……", target_episodes: 3 },
-      runId: "a-1",
-    });
-    expect(res.outputs.episode_1_ready).toContain("旧手机倒计时");
-    const ep1 = await mock.framework.store.get(episodeStoreKey("小说漫剧", "1"));
-    expect(ep1.value.story.downstream_story).toContain("旧手机倒计时");
+    for (const removed of [
+      "ideate_topics",
+      "create_story",
+      "adapt_source",
+      "adapt_long_text",
+      "design_plan",
+      "design_short_video",
+    ]) {
+      await expect(
+        pkg.run({ action: removed, inputs: { series: "退役测试", episode_no: "1", idea: "测试" }, runId: `rem-${removed}` }),
+      ).rejects.toThrow("不支持的短剧工坊操作");
+    }
   });
   test("supports series-first workflow: create_series once, then create episodes inheriting global settings, and update_series", async () => {
     const mock = createMockFramework(makeStandardHandlers());
@@ -348,17 +345,6 @@ describe("drama_studio full pipeline", () => {
     });
     const ep3Doc = await mock.framework.store.get(episodeStoreKey("我家猫有点大", "3"));
     expect(ep3Doc.value.series_bible).toContain("学会了开冰箱");
-
-    // design_short_video reads ep.idea saved during create_episode and inherits series genre
-    const planned = await pkg.run({
-      action: "design_short_video",
-      inputs: { series: "我家猫有点大", episode_no: "1", target_seconds: 20 },
-      runId: "s-6",
-    });
-    expect(planned.outputs.action).toBe("design_plan");
-    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
-    expect(planCall.inputValues.idea).toContain("橘猫卡在房门口");
-    expect(planCall.inputValues.genre).toBe("强反转短剧 / 漫剧");
   });
 
   test("deduplicates duplicate segment video URLs and filters skill docs from script", async () => {
@@ -510,15 +496,6 @@ describe("drama_studio full pipeline", () => {
     expect(mock.logs.some(l => l.message === "分集档案已创建")).toBe(true);
 
     await pkg.run({
-      action: "design_plan",
-      inputs: { series: "血色账本测试", episode_no: "1", constraints: "前3秒强钩子" },
-      runId: "a-3",
-    });
-    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
-    expect(planCall.inputValues.constraints).toContain("沈知微右手腕旧烫疤");
-    expect(planCall.inputValues.constraints).toContain("前3秒强钩子");
-
-    await pkg.run({
       action: "generate_assets",
       inputs: { series: "血色账本测试", episode_no: "1" },
       runId: "a-4",
@@ -580,20 +557,11 @@ describe("drama_studio full pipeline", () => {
     });
   });
 
-  test("create_story 与 generate_storyboard 失败返回降级路径，symbolic_prop_mode 跨步骤继承生效", async () => {
+  test("generate_storyboard 失败返回降级路径，symbolic_prop_mode 跨步骤继承生效", async () => {
     const handlers = makeStandardHandlers();
-    handlers.story = ({ runId }) => ({ runId, status: "failed", error: "ReadTimeout", outputs: [] });
     handlers.storyboard = ({ runId }) => ({ runId, status: "failed", error: "LLM_OUTPUT_PARSE_FAILED", outputs: [] });
     const mock = createMockFramework(handlers);
     const pkg = createPackage(mock.framework);
-
-    await expect(
-      pkg.run({
-        action: "create_story",
-        inputs: { series: "降级与符号测试", episode_no: "1", idea: "三亿拆迁款纠纷" },
-        runId: "fb-1",
-      }),
-    ).rejects.toThrow("create_episode");
 
     await pkg.run({
       action: "create_series",
@@ -608,11 +576,6 @@ describe("drama_studio full pipeline", () => {
       action: "create_episode",
       inputs: { series: "降级与符号测试", episode_no: "1", idea: "亮出拆迁红章文件" },
       runId: "fb-3",
-    });
-    await pkg.run({
-      action: "design_plan",
-      inputs: { series: "降级与符号测试", episode_no: "1" },
-      runId: "fb-4",
     });
 
     await pkg.run({
@@ -629,7 +592,7 @@ describe("drama_studio full pipeline", () => {
         inputs: { series: "降级与符号测试", episode_no: "1" },
         runId: "fb-6",
       }),
-    ).rejects.toThrow("run_segment");
+    ).rejects.toThrow("produce_segment");
 
     const seg = await pkg.run({
       action: "run_segment",
@@ -949,17 +912,9 @@ describe("drama_studio full pipeline", () => {
     });
     await pkg.run({
       action: "create_episode",
-      inputs: { series: "导演流测试剧", episode_no: "1", idea: "雨夜断刀复仇" },
+      inputs: { series: "导演流测试剧", episode_no: "1", idea: "雨夜断刀复仇", director_treatment: "固定低机位冷峻开场" },
       runId: "dir-2",
     });
-    const planRes = await pkg.run({
-      action: "design_plan",
-      inputs: { series: "导演流测试剧", episode_no: "1" },
-      runId: "dir-3",
-    });
-    expect(planRes.outputs.director_treatment).toContain("固定低机位冷峻开场");
-    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
-    expect(planCall.inputValues.constraints).toContain("东方武侠电影感");
 
     await pkg.run({
       action: "generate_storyboard",
@@ -1412,22 +1367,14 @@ describe("drama_studio full pipeline", () => {
       inputs: { series: "剑帝归来", episode_no: "1", idea: "退婚现场反杀" },
       runId: "mj-2",
     });
-    const planRes = await pkg.run({
-      action: "design_plan",
-      inputs: { series: "剑帝归来", episode_no: "1" },
-      runId: "mj-3",
-    });
-    expect(planRes.outputs.formatPreset).toBe("3d_manju");
-    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
-    expect(planCall.inputValues.constraints).toContain("3D 漫剧（国漫竖屏爽燃标准）");
-    expect(planCall.inputValues.constraints).toContain("0–3秒必杀入戏");
-    expect(planCall.inputValues.target_beats).toBe(5);
 
     const sbRes = await pkg.run({
       action: "generate_storyboard",
       inputs: { series: "剑帝归来", episode_no: "1" },
       runId: "mj-4",
     });
+    const sbCallMj = mock.sceneCalls.find(c => c.scene === "storyboard");
+    expect(sbCallMj.inputValues.story).toContain("3D 漫剧（国漫竖屏爽燃标准）");
     expect(sbRes.outputs.formatPreset).toBe("3d_manju");
     expect(sbRes.outputs.contentAudit.level).toBe("commercial_ready");
     expect(sbRes.outputs.contentAudit.score).toBe(100);
@@ -1538,15 +1485,20 @@ describe("drama_studio full pipeline", () => {
     });
     await pkg.run({
       action: "create_episode",
-      inputs: { series: "豪门动态漫", episode_no: "1", idea: "退婚亮黑卡" },
+      inputs: {
+        series: "豪门动态漫",
+        episode_no: "1",
+        idea: "退婚亮黑卡",
+        script: "平淡的早晨，主角慢慢散步喝茶，然后回家休息。",
+      },
       runId: "uni-2",
     });
 
-    // 2. strict_content_gate=true 在平淡策划稿时直接拦截
+    // 2. strict_content_gate=true 在平淡剧本审查时直接拦截
     await expect(
       pkg.run({
-        action: "design_short_video",
-        inputs: { series: "豪门动态漫", episode_no: "1", strict_content_gate: true },
+        action: "review_story",
+        inputs: { series: "豪门动态漫", episode_no: "1", review_verdict: "pass", strict_content_gate: true },
         runId: "uni-3",
       }),
     ).rejects.toThrow("内容质量门禁拦截");
@@ -1641,20 +1593,25 @@ describe("drama_studio full pipeline", () => {
     });
     await pkg.run({
       action: "create_episode",
-      inputs: { series: "退婚宴原声版", episode_no: "1", idea: "林晚当场手撕退婚书" },
+      inputs: {
+        series: "退婚宴原声版",
+        episode_no: "1",
+        idea: "林晚当场手撕退婚书",
+        script: "旁白：婚礼进行到一半，新娘扯下头纱，婆婆冷笑。尾声悬念卡点。",
+      },
       runId: "an-2",
     });
 
-    // 1. 策划含旁白写法时，contentAudit 必须标红扣分并告警
-    const planRes = await pkg.run({
-      action: "design_short_video",
+    // 1. 剧本含旁白写法时，review_story contentAudit 必须标红扣分并告警
+    const rvRes = await pkg.run({
+      action: "review_story",
       inputs: { series: "退婚宴原声版", episode_no: "1" },
       runId: "an-3",
     });
-    const narrCheck = planRes.outputs.contentAudit.checks.find(c => c.dimension.includes("禁旁白腔"));
+    const narrCheck = rvRes.outputs.contentAudit.failedChecks.find(c => c.dimension.includes("禁旁白腔"));
     expect(narrCheck.passed).toBe(false);
-    expect(planRes.outputs.contentAudit.score).toBeLessThanOrEqual(80);
-    expect(planRes.outputs.contentAudit.warnings.some(w => w.includes("旁白"))).toBe(true);
+    expect(rvRes.outputs.contentAudit.score).toBeLessThanOrEqual(80);
+    expect(rvRes.outputs.contentAudit.warnings.some(w => w.includes("旁白"))).toBe(true);
 
     // 2. 台词由 audio.cpp 完整外轨生成；H3 无音色注入，但原对白仍保留在无声口型提示词中
     const segRes = await pkg.run({
@@ -1710,21 +1667,24 @@ describe("drama_studio full pipeline", () => {
     });
     await pkg.run({
       action: "create_episode",
-      inputs: { series: "无配乐纯对白剧", episode_no: "1", idea: "当场掀翻酒桌退婚" },
+      inputs: {
+        series: "无配乐纯对白剧",
+        episode_no: "1",
+        idea: "当场掀翻酒桌退婚",
+        script: "退婚冲突爆发，背景音乐响起，激昂交响乐把气氛推向高潮，尾声悬念卡点。",
+      },
       runId: "nbgm-2",
     });
 
-    // 1. 策划含背景音乐/配乐写法时，contentAudit 必须扣分并告警，同时输入给上游的 constraints 带禁配乐规则
-    const planRes = await pkg.run({
-      action: "design_short_video",
+    // 1. 剧本含背景音乐/配乐写法时，review_story contentAudit 必须扣分并告警
+    const rvRes = await pkg.run({
+      action: "review_story",
       inputs: { series: "无配乐纯对白剧", episode_no: "1" },
       runId: "nbgm-3",
     });
-    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
-    expect(planCall.inputValues.constraints).toContain("严禁背景音乐/配乐");
-    const musicCheck = planRes.outputs.contentAudit.checks.find(c => c.dimension.includes("禁背景音乐"));
+    const musicCheck = rvRes.outputs.contentAudit.failedChecks.find(c => c.dimension.includes("禁背景音乐"));
     expect(musicCheck.passed).toBe(false);
-    expect(planRes.outputs.contentAudit.warnings.some(w => w.includes("配乐"))).toBe(true);
+    expect(rvRes.outputs.contentAudit.warnings.some(w => w.includes("配乐"))).toBe(true);
 
     // 2. run_segment 强制注入中英双语禁配乐声音轨硬约束
     await pkg.run({
@@ -2459,19 +2419,11 @@ describe("drama_studio full pipeline", () => {
       runId: "pq-1",
     });
 
-    // 1. design_plan 注入反口号化与具体可拍/1-4镜硬切约束
-    await pkg.run({
-      action: "design_plan",
-      inputs: {
-        series: "提示词前置与多镜硬切测试",
-        episode_no: "1",
-        idea: "测灵石觉醒反杀",
-      },
-      runId: "pq-2",
-    });
-    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
-    expect(planCall.inputValues.constraints).toContain("反口号化、强戏剧潜台词");
-    expect(planCall.inputValues.constraints).toContain("单段 1–4 镜硬切结构");
+    // 1. formatStandardPromptBlock 注入反口号化与单段 1–4 镜硬切约束
+    const { formatStandardPromptBlock } = await import("../lib/format_standards.mjs");
+    const stdBlock = formatStandardPromptBlock("3d_manju", "plan");
+    expect(stdBlock).toContain("反口号化、强戏剧潜台词");
+    expect(stdBlock).toContain("单段 1–4 镜硬切结构");
 
     // 2. run_segment（standard 模式）将核心画面前置到全局设定之前，并注入 1-4 镜硬切结构
     await pkg.run({
@@ -2726,18 +2678,11 @@ describe("drama_studio full pipeline", () => {
     });
     await pkg.run({
       action: "create_episode",
-      inputs: { series: "五分钟拆碎测试", episode_no: "1", idea: "一场验资风波拆成六轮拉扯" },
+      inputs: { series: "五分钟拆碎测试", episode_no: "1", idea: "一场验资风波拆成六轮拉扯", episode_seconds: 300, target_beats: 28 },
       runId: "ma-2",
     });
-    await pkg.run({
-      action: "design_plan",
-      inputs: { series: "五分钟拆碎测试", episode_no: "1", target_seconds: 300, target_beats: 28, allow_chunk_retry: false },
-      runId: "ma-3",
-    });
-    const planCall = mock.sceneCalls.find(c => c.scene === "plan");
-    expect(planCall.inputValues.target_seconds).toBe(300);
-    expect(planCall.inputValues.target_beats).toBe(28);
-    expect(planCall.inputValues.constraints).toContain("单核事件拆碎与微回合呼吸感");
+    const { formatStandardPromptBlock } = await import("../lib/format_standards.mjs");
+    expect(formatStandardPromptBlock("3d_manju", "plan")).toContain("单核事件拆碎与微回合呼吸感");
 
     const sbRes = await pkg.run({
       action: "generate_storyboard",
@@ -2761,22 +2706,16 @@ describe("drama_studio full pipeline", () => {
       runId: "ext-1",
     });
     await pkg.run({
-      action: "create_story",
+      action: "create_episode",
       inputs: { series: "外部接管测试", episode_no: "1", idea: "雨夜调查旧案" },
       runId: "ext-2",
     });
-    const storyCall = mock.sceneCalls.find(c => c.scene === "story");
-    expect(storyCall.inputValues.premise).toContain("只用慢节奏悬疑长镜头");
-    expect(storyCall.inputValues.premise).not.toContain("【内容制作标准（默认）");
-
-    await pkg.run({
-      action: "design_plan",
-      inputs: { series: "外部接管测试", episode_no: "1" },
-      runId: "ext-3",
+    const replacedBlock = formatStandardPromptBlock("3d_manju", "plan", null, {
+      customPrompt: "只用慢节奏悬疑长镜头，禁止一切爽剧套路",
+      promptMode: "replace",
     });
-    const extPlanCall = mock.sceneCalls.filter(c => c.scene === "plan").pop();
-    expect(extPlanCall.inputValues.constraints).toContain("只用慢节奏悬疑长镜头");
-    expect(extPlanCall.inputValues.constraints).not.toContain("【内容制作标准（默认）");
+    expect(replacedBlock).toContain("只用慢节奏悬疑长镜头");
+    expect(replacedBlock).not.toContain("【内容制作标准（默认）");
 
     await pkg.run({
       action: "run_segment",
@@ -3365,18 +3304,22 @@ describe("drama_studio full pipeline", () => {
 
     // 1. 默认 3d_manju（未指定 payoff_styles）：自动注入密集钩子 + 多元爽点轮换 + 预期违背
     await pkg.run({
-      action: "create_story",
+      action: "create_series",
+      inputs: {
+        series: "反套路密集爽剧",
+        series_bible: "玄幻退婚反套路 3D 漫剧",
+      },
+      runId: "pv-0",
+    });
+    await pkg.run({
+      action: "create_episode",
       inputs: {
         series: "反套路密集爽剧",
         episode_no: "1",
-        idea: "废柴被当众退婚，反手亮出神秘契约",
+        script: "废柴被当众退婚，反手亮出神秘契约。",
       },
       runId: "pv-1",
     });
-    const storyCall1 = mock.sceneCalls.filter(c => c.scene === "story").pop();
-    expect(storyCall1.inputValues.premise).toContain("密集钩子 + 多元爽点轮换");
-    expect(storyCall1.inputValues.premise).toContain("预期违背");
-    expect(storyCall1.inputValues.premise).toContain("每 10 秒");
 
     await pkg.run({
       action: "generate_storyboard",
@@ -4398,43 +4341,17 @@ describe("drama_studio full pipeline", () => {
     const longPreset = resolveFormatPreset("3d_manju", { recommendedEpisodeSeconds: 600 });
     expect(longPreset.recommendedBeatsCount).toBe(50);
 
-    // 3) 建剧建集（600 秒），验证 create_story 篇幅指引 & design_plan 自动拆 4 幕（50 拍）
+    // 3) 建剧建集（600 秒，50 拍），验证分镜自动分批按每批 3 张续接与 inspect_episode 回读
     await pkg.run({
       action: "create_series",
       inputs: { series: "十分钟测试剧", series_bible: "玄幻大殿多幕反转", episode_seconds: 600 },
       runId: "ten-1",
     });
-    const storyRes = await pkg.run({
-      action: "create_story",
-      inputs: { series: "十分钟测试剧", episode_no: "1", idea: "宗门大比多幕逆袭", episode_seconds: 600 },
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series: "十分钟测试剧", episode_no: "1", script: "宗门大比多幕逆袭", episode_seconds: 600, target_beats: 50 },
       runId: "ten-2",
     });
-    expect(storyRes.outputs.targetEpisodeSeconds).toBe(600);
-    const storyCall = mock.sceneCalls.find((c) => c.scene === "story");
-    expect(storyCall.inputValues.premise).toContain("600 秒");
-    expect(storyCall.inputValues.premise).toContain("10 分钟");
-
-    const planRes = await pkg.run({
-      action: "design_plan",
-      inputs: { series: "十分钟测试剧", episode_no: "1", episode_seconds: 600 },
-      runId: "ten-3",
-    });
-    expect(planRes.outputs.batched).toBe(true);
-    expect(planRes.outputs.actCount).toBe(4);
-    expect(planRes.outputs.targetSeconds).toBe(600);
-    expect(planRes.outputs.targetBeats).toBe(50);
-    expect(planRes.outputs.plannedBeats).toBe(50);
-    expect(planRes.outputs.plannedSeconds).toBe(600);
-    expect(planRes.outputs.plan_json.beats).toHaveLength(50);
-    expect(planRes.outputs.plan_json.beats[0].beat_index).toBe(1);
-    expect(planRes.outputs.plan_json.beats[49].beat_index).toBe(50);
-    expect(planRes.outputs.plan_json.recommended_max_sheets).toBe(50);
-    expect(planRes.outputs.plan_json.assets).toHaveLength(1);
-    // 第 2 幕应平移 visual_impacts beat_index，且每幕 <= 180s / <= 15 拍
-    expect(planCalls.map((c) => c.target_beats)).toEqual([13, 13, 12, 12]);
-    expect(planCalls.every((c) => c.target_seconds <= 180 && c.target_beats <= 15)).toBe(true);
-    expect(planRes.outputs.plan_json.visual_impacts[1].beat_index).toBe(15);
-    expect(planCalls[1].constraints).toContain("承接上一幕结尾");
 
     // 4) sheet 模式 max_sheets=50（>20）自动分批按每批 3 张续接，最终产出 50 段
     const sbRes = await pkg.run({
@@ -4457,18 +4374,5 @@ describe("drama_studio full pipeline", () => {
     expect(insp.outputs.episodeSeconds).toBe(600);
     expect(insp.outputs.targetBeats).toBe(50);
     expect(insp.outputs.plannedDurationSec).toBe(600);
-
-    // 6) adapt_source 传 600s 遇上游 120s 限制时自动降参数重试并保留 600s 要求
-    const adaptRes = await pkg.run({
-      action: "adapt_long_text",
-      inputs: { series: "十分钟改编剧", episode_no: "1", idea: "长篇小说第一章全文", episode_seconds: 600 },
-      runId: "ten-6",
-    });
-    expect(adaptCalls).toHaveLength(2);
-    expect(adaptCalls[0].episode_seconds).toBe(600);
-    expect(adaptCalls[1].episode_seconds).toBe(120);
-    expect(adaptCalls[1].keep_requirements).toContain("600 秒");
-    expect(adaptRes.outputs.targetEpisodeSeconds).toBe(600);
-    expect(adaptRes.outputs.sceneLimitNote).toContain("120");
   });
 });

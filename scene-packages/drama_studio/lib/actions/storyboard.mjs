@@ -304,7 +304,7 @@ export async function generateStoryboard({ framework, inputs, log }) {
       || "",
   ).trim();
   if (!baseStory && !explicitShots.length && storyboardMode !== "panel_keyframes") {
-    throw new Error("请提供本集剧本/剧情内容或 storyboard_shots，或先运行故事创作 / 长文改编");
+    throw new Error("请提供本集剧本/剧情内容或 storyboard_shots，或先调用 create_episode / update_episode 写入本集剧本");
   }
   const isReplacePromptMode = inherited.prompt_mode === "replace";
   const useDefaultDirector = !isReplacePromptMode

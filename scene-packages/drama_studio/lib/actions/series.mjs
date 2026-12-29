@@ -54,13 +54,13 @@ export async function createSeries({ framework, inputs, log }) {
       if (typeof inputs.director_treatment === "string") doc.director_treatment = inputs.director_treatment.trim();
       if (typeof inputs.custom_prompt === "string" && inputs.custom_prompt.trim()) doc.custom_prompt = inputs.custom_prompt.trim();
       if (typeof inputs.prompt_mode === "string" && inputs.prompt_mode.trim()) {
+        doc.prompt_mode = inputs.prompt_mode.trim().toLowerCase() === "replace" ? "replace" : "append";
+      }
       if (Array.isArray(inputs.payoff_styles)) {
         const joined = inputs.payoff_styles.map((s) => String(s || "").trim()).filter(Boolean).join(",");
         if (joined) doc.payoff_styles = joined;
       } else if (typeof inputs.payoff_styles === "string" && inputs.payoff_styles.trim()) {
         doc.payoff_styles = inputs.payoff_styles.trim();
-      }
-        doc.prompt_mode = inputs.prompt_mode.trim().toLowerCase() === "replace" ? "replace" : "append";
       }
       if (inputs.ratio) doc.ratio = normalizeRatioOption(inputs.ratio, preset.defaultRatio || "9:16 (Portrait Widescreen)");
       else if (inputs.format_preset && preset.defaultRatio) doc.ratio = normalizeRatioOption(preset.defaultRatio);
