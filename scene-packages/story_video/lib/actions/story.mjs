@@ -57,10 +57,7 @@ function applyStoryFields(doc, seriesDoc, inputs) {
     doc.story_track = resolveStoryTrack(inputs.story_track).id;
   }
   if (inputs.narrative_gate !== undefined && String(inputs.narrative_gate).trim()) {
-    const seriesGate = normalizeNarrativeGate(seriesDoc?.narrative_gate, "strict");
-    const requestedGate = normalizeNarrativeGate(inputs.narrative_gate, doc.narrative_gate || seriesGate);
-    // 若所属系列为 strict，单篇故事保持 strict 档位（仅记录配置，不再阻断落库）
-    doc.narrative_gate = seriesGate === "strict" ? "strict" : requestedGate;
+    doc.narrative_gate = normalizeNarrativeGate(inputs.narrative_gate, "off");
   }
   if (inputs.hook_line !== undefined) doc.hook_line = String(inputs.hook_line ?? "").trim();
   if (inputs.twist_or_insight !== undefined) doc.twist_or_insight = String(inputs.twist_or_insight ?? "").trim();
@@ -146,7 +143,7 @@ function applyStoryFields(doc, seriesDoc, inputs) {
   }
 
   if (hasNewStory || hasNewPrompts || !Array.isArray(doc.frames) || !doc.frames.length) {
-    const planned = buildFramePlan(inputs.image_prompts, doc.storyLines || [], effectiveStyle, ctx.story_track);
+    const planned = buildFramePlan(inputs.image_prompts, doc.storyLines || [], effectiveStyle);
     if (planned.length) {
       doc.frames = reconcileFrames(doc.frames, planned);
     }
@@ -168,16 +165,12 @@ function applyStoryFields(doc, seriesDoc, inputs) {
     });
   }
 
-  if (doc.story || doc.hook_line || doc.twist_or_insight || doc.takeaway || doc.payoff_line) {
+  if (doc.story) {
     const audit = evaluateStoryCraft({
       story: doc.story,
       storyLines: doc.storyLines || [],
-      hookLine: doc.hook_line,
-      twistOrInsight: doc.twist_or_insight,
-      takeaway: doc.takeaway,
-      payoffLine: doc.payoff_line,
       storyTrack: ctx.story_track,
-      frameCount: doc.frames?.length || 6,
+      frameCount: doc.frames?.length || 1,
     });
     doc.narrativeAudit = audit;
   }
@@ -189,9 +182,9 @@ function applyStoryFields(doc, seriesDoc, inputs) {
 
 function buildStoryWarnings({ audit }) {
   const warnings = [];
-  if (audit && !audit.passed) {
+  if (audit && Array.isArray(audit.issues) && audit.issues.length) {
     warnings.push(
-      `叙事质检未通过：${audit.grade} 级（${audit.score}/100，${audit.issues.length} 条改进建议），仅提示不阻断落库。`,
+      `口播与节奏体检提示（${audit.issues.length} 条，不阻断落库）：${audit.issues.map((it) => it.message).join("；")}`,
     );
   }
   return warnings;
@@ -255,8 +248,6 @@ export async function createStory({ framework, inputs = {}, log }) {
       frameCount: storyDoc.frames.length,
       frames: storyDoc.frames.map((f) => ({
         frameId: f.frameId,
-        beatRole: f.beatRole || "",
-        beatLabel: f.beatLabel || "",
         text: f.text,
         prompt: f.prompt,
         takeCount: f.takes.length,
@@ -350,10 +341,6 @@ export async function reviewStory({ framework, inputs = {}, log }) {
   const baseAudit = evaluateStoryCraft({
     story: effectiveStory,
     storyLines: effectiveLines,
-    hookLine,
-    twistOrInsight,
-    takeaway,
-    payoffLine,
     storyTrack: ctx.story_track,
     frameCount,
   });
@@ -390,7 +377,7 @@ export async function reviewStory({ framework, inputs = {}, log }) {
       storyTrack: baseAudit.track?.id || ctx.story_track || "freeform",
       narrativeAudit: baseAudit,
       logicReview: null,
-      message: `已完成「${label}」本地规则叙事质检：综合评级 ${baseAudit.grade}（${baseAudit.score}/100）${shouldPersist ? "（已写回审稿记录，未改动正文、静帧与旁白缓存）" : ""}。`,
+      message: `已完成「${label}」工程与口播体检：评级 ${baseAudit.grade}（${baseAudit.score}/100，${baseAudit.issues.length} 条提示）${shouldPersist ? "（已写回体检记录，未改动正文、静帧与旁白缓存）" : ""}。`,
     },
   };
 }
