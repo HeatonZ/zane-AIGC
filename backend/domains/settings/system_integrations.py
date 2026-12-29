@@ -5,6 +5,7 @@ import asyncio
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+import re
 import subprocess
 from typing import Any
 
@@ -16,6 +17,7 @@ from backend.engine.providers.blender import resolve_template_entry
 from backend.engine.tela_foundation import probe_tela_runtime
 
 from .models import (
+    AudioCppAsrUpdateRequest,
     AudioCppTtsUpdateRequest,
     BlenderUpdateRequest,
     MusicUpdateRequest,
@@ -38,17 +40,16 @@ class _SystemIntegrationsMixin:
 
     # ---- Tela H3 ----
 
-    # ---- audio.cpp TTS (IndexTTS2 / Ming3 CLI) ----
+    # ---- audio.cpp TTS (Ming3 CLI) ----
     def _project_audiocpp_tts(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:
         v = saved or {}
         exe = str(v.get("executablePath") or "")
-        index = str(v.get("indexTts2ModelPath") or "")
         ming = str(v.get("ming3TtsModelPath") or "")
         return {
             "id": "audiocpp-tts", "format": "zane-studio.audiocpp-tts/v1",
-            "configured": bool(exe and (index or ming)), "nextAction": "check_audiocpp_tts_settings",
+            "configured": bool(exe and ming), "nextAction": "check_audiocpp_tts_settings",
             "revision": revision, "enabled": bool(v.get("enabled", False)),
-            "executablePath": exe, "indexTts2ModelPath": index, "ming3TtsModelPath": ming,
+            "executablePath": exe, "ming3TtsModelPath": ming,
             "backend": str(v.get("backend") or "cuda").strip().lower(),
             "device": int(v.get("device") if v.get("device") is not None else 0),
             "timeoutSeconds": int(v.get("timeoutSeconds") or 900),
@@ -57,7 +58,6 @@ class _SystemIntegrationsMixin:
     async def _probe_audiocpp_tts(self, cfg: dict[str, Any]) -> dict[str, Any]:
         exe = Path(cfg["executablePath"]) if cfg["executablePath"] else None
         exe_ok = bool(exe and exe.is_file())
-        index_ok = bool(cfg["indexTts2ModelPath"] and Path(cfg["indexTts2ModelPath"]).is_file())
         ming_ok = bool(cfg["ming3TtsModelPath"] and Path(cfg["ming3TtsModelPath"]).is_file())
         backend_ok = cfg["backend"] in {"cuda", "cpu", "vulkan", "hip", "best"}
         version, version_ok = "", False
@@ -84,11 +84,10 @@ class _SystemIntegrationsMixin:
             {"code": "executable", "status": "pass" if exe_ok else "fail", "message": "CLI 存在" if exe_ok else "CLI 文件缺失"},
             {"code": "version", "status": "pass" if version_ok else "fail", "message": message},
             {"code": "backend", "status": "pass" if backend_ok else "fail", "message": "后端配置有效" if backend_ok else "后端配置无效"},
-            {"code": "index_tts2_model", "status": "pass" if index_ok else "fail", "message": "IndexTTS2 模型存在" if index_ok else "IndexTTS2 模型文件缺失"},
             {"code": "ming3_tts_model", "status": "pass" if ming_ok else "fail", "message": "Ming3 模型存在" if ming_ok else "Ming3 模型文件缺失"},
         ]
-        return {"ready": exe_ok and version_ok and backend_ok and (index_ok or ming_ok),
-                "executableExists": exe_ok, "indexTts2ModelExists": index_ok, "ming3TtsModelExists": ming_ok,
+        return {"ready": exe_ok and version_ok and backend_ok and ming_ok,
+                "executableExists": exe_ok, "ming3TtsModelExists": ming_ok,
                 "version": version, "checks": checks}
 
     async def get_audiocpp_tts(self) -> dict[str, Any]:
@@ -101,7 +100,7 @@ class _SystemIntegrationsMixin:
         if backend not in {"cuda", "cpu", "vulkan", "hip", "best"}:
             raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp backend 仅支持 cuda/cpu/vulkan/hip/best")
         payload = req.model_dump(exclude={"revision"})
-        for key in ("executablePath", "indexTts2ModelPath", "ming3TtsModelPath"):
+        for key in ("executablePath", "ming3TtsModelPath"):
             payload[key] = payload[key].strip()
         payload["backend"] = backend
         stored = await self._repo.put_checked("audiocpp-tts", req.revision, payload)
@@ -109,7 +108,81 @@ class _SystemIntegrationsMixin:
 
     async def check_audiocpp_tts(self) -> dict[str, Any]:
         cfg = await self.get_audiocpp_tts()
-        return {key: cfg[key] for key in ("revision", "configured", "enabled", "ready", "executableExists", "indexTts2ModelExists", "ming3TtsModelExists", "version", "checks")}
+        return {key: cfg[key] for key in ("revision", "configured", "enabled", "ready", "executableExists", "ming3TtsModelExists", "version", "checks")}
+
+    # ---- audio.cpp ASR (configurable family CLI) ----
+    def _project_audiocpp_asr(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:
+        v = saved or {}
+        exe = str(v.get("executablePath") or "")
+        model = str(v.get("modelPath") or "")
+        return {
+            "id": "audiocpp-asr", "format": "zane-studio.audiocpp-asr/v1",
+            "configured": bool(exe and model), "nextAction": "check_audiocpp_asr_settings",
+            "revision": revision, "enabled": bool(v.get("enabled", False)),
+            "executablePath": exe, "modelPath": model,
+            "defaultFamily": str(v.get("defaultFamily") or "").strip(),
+            "backend": str(v.get("backend") or "cuda").strip().lower(),
+            "device": int(v.get("device") if v.get("device") is not None else 0),
+            "timeoutSeconds": int(v.get("timeoutSeconds") or 600),
+        }
+
+    async def _probe_audiocpp_asr(self, cfg: dict[str, Any]) -> dict[str, Any]:
+        exe = Path(cfg["executablePath"]) if cfg["executablePath"] else None
+        exe_ok = bool(exe and exe.is_file())
+        model_ok = bool(cfg["modelPath"] and Path(cfg["modelPath"]).is_file())
+        backend_ok = cfg["backend"] in {"cuda", "cpu", "vulkan", "hip", "best"}
+        version, version_ok = "", False
+        message = "未找到 audio.cpp CLI，跳过版本探测"
+        if exe_ok and exe is not None:
+            try:
+                completed = await asyncio.to_thread(
+                    subprocess.run, [str(exe.resolve()), "--version"], cwd=str(exe.resolve().parent),
+                    capture_output=True, timeout=10.0,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+                )
+                text = (completed.stdout or b"").decode("utf-8", "replace").strip()
+                if completed.returncode == 0 and text:
+                    version = redact_error_text(text.splitlines()[0])[:200]
+                    version_ok = cfg["backend"] != "cuda" or "cuda" in text.lower()
+                    message = version if version_ok else "CLI 未报告 cuda 后端支持"
+                else:
+                    message = f"audio.cpp --version 返回码 {completed.returncode}"
+            except subprocess.TimeoutExpired:
+                message = "audio.cpp --version 执行超时"
+            except OSError:
+                message = "无法执行 audio.cpp CLI"
+        checks = [
+            {"code": "executable", "status": "pass" if exe_ok else "fail", "message": "CLI 存在" if exe_ok else "CLI 文件缺失"},
+            {"code": "version", "status": "pass" if version_ok else "fail", "message": message},
+            {"code": "backend", "status": "pass" if backend_ok else "fail", "message": "后端配置有效" if backend_ok else "后端配置无效"},
+            {"code": "model", "status": "pass" if model_ok else "fail", "message": "ASR 模型存在" if model_ok else "ASR 模型文件缺失"},
+        ]
+        return {"ready": exe_ok and version_ok and backend_ok and model_ok,
+                "executableExists": exe_ok, "modelExists": model_ok,
+                "version": version, "checks": checks}
+
+    async def get_audiocpp_asr(self) -> dict[str, Any]:
+        row = await self._repo.get("audiocpp-asr")
+        cfg = self._project_audiocpp_asr(row.value if row else None, row.revision if row else 0)
+        return {**cfg, **await self._probe_audiocpp_asr(cfg)}
+
+    async def update_audiocpp_asr(self, req: AudioCppAsrUpdateRequest) -> dict[str, Any]:
+        backend = req.backend.strip().lower()
+        if backend not in {"cuda", "cpu", "vulkan", "hip", "best"}:
+            raise ApiError(400, "AUDIOCPP_ASR_INVALID_CONFIG", "audio.cpp backend 仅支持 cuda/cpu/vulkan/hip/best")
+        family = req.defaultFamily.strip()
+        if family and not re.fullmatch(r"[A-Za-z0-9_.-]+", family):
+            raise ApiError(400, "AUDIOCPP_ASR_INVALID_CONFIG", "defaultFamily 仅支持字母、数字、下划线、点或连字符")
+        payload = req.model_dump(exclude={"revision"})
+        for key in ("executablePath", "modelPath", "defaultFamily"):
+            payload[key] = payload[key].strip()
+        payload["backend"] = backend
+        stored = await self._repo.put_checked("audiocpp-asr", req.revision, payload)
+        return self._project_audiocpp_asr(stored.value, stored.revision)
+
+    async def check_audiocpp_asr(self) -> dict[str, Any]:
+        cfg = await self.get_audiocpp_asr()
+        return {key: cfg[key] for key in ("revision", "configured", "enabled", "ready", "executableExists", "modelExists", "version", "checks")}
 
     # ---- Music (audio.cpp / ACE-Step 1.5 CLI) ----
     def _project_music(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:

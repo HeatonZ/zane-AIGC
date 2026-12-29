@@ -8,6 +8,7 @@ from typing import Any
 from backend.engine.contracts import ProviderRegistry
 from backend.engine.http_client import SafeHttpClient
 
+from .audiocpp_asr import AudioCppAsrProvider
 from .audiocpp_tts import AudioCppTtsProvider
 from .code_worker import CodeWorkerProvider
 from .comfyui import ComfyUiProvider
@@ -66,6 +67,7 @@ def build_default_provider_registry(
     reg.register(TelaProvider(settings_repo=settings_repo, artifacts_root=artifacts_root, serve_manager=tela_serve_manager))
     reg.register(MusicProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(AudioCppTtsProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
+    reg.register(AudioCppAsrProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     from backend.engine.providers.blender import BlenderProvider
     reg.register(BlenderProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(

@@ -240,9 +240,9 @@ export const builtinCapabilities: CapabilityDefinition[] = [
   },
   {
     id: "core.audiocpp_tts", version: "1",
-    usage: { whenToUse: "本机 audio.cpp Ming3 语音设计、内置音色 TTS 或 IndexTTS2/Ming3 语音克隆；使用独占 GPU 锁。" },
+    usage: { whenToUse: "本机 audio.cpp Ming3 语音设计、内置音色 TTS 或语音克隆；使用独占 GPU 锁。" },
     label: "audio.cpp TTS",
-    description: "通过本机 audio.cpp CLI 执行 voice_design、custom_voice 或单条参考音克隆，输出已归档 WAV。Ming3 内置 IP 声线只接受 US_Emma/US_James/UK_George/UK_Charlotte。",
+    description: "通过本机 audio.cpp CLI（Ming3）执行 voice_design、custom_voice 或单条参考音克隆，输出已归档 WAV。Ming3 内置 IP 声线只接受 US_Emma/US_James/UK_George/UK_Charlotte。",
     category: "模型", legacy: { kind: "capability" },
     inputs: [
       { key: "text", label: "文本", type: "text", required: true },
@@ -256,11 +256,35 @@ export const builtinCapabilities: CapabilityDefinition[] = [
     ],
     outputs: [{ key: "audio", label: "生成语音", type: "audio_list" }],
     config: [
-      { key: "family", label: "模型家族", type: "select", required: true, options: ["index_tts2", "ming3_tts"] },
+      { key: "family", label: "模型家族", type: "select", required: true, options: ["ming3_tts"], defaultValue: "ming3_tts" },
       { key: "language", label: "语言代码", type: "text", defaultValue: "zh" },
     ],
     editor: { inputs: "ports", outputs: "ports", editablePorts: true, editableInputs: true, editableOutputs: false },
     result: { renderer: "media" },
+  },
+  {
+    id: "core.audiocpp_asr", version: "1",
+    usage: { whenToUse: "本机 audio.cpp 语音转写与音频理解（推荐 ming3_audio，替代远程网关 ASR）；family 可选配置，使用独占 GPU 锁。" },
+    label: "audio.cpp 音频分析 / ASR",
+    description: "通过本机 audio.cpp CLI 执行 --task asr，支持音频或视频抽音轨后的对白转写与原生音频理解（如 ming3_audio 配合 prompt 分析情绪/BGM/杂音）。",
+    category: "模型", legacy: { kind: "capability" },
+    inputs: [
+      { key: "audio", label: "输入音频", type: "audio_list", description: "与 video 二选一，恰好一条本次运行已归档音频。" },
+      { key: "video", label: "输入视频", type: "video_list", description: "与 audio 二选一，自动提取音轨后分析/转写。" },
+      { key: "prompt", label: "音频理解提示词（可选）", type: "text", description: "留空做默认 ASR 转写；填写时透传 --request-option prompt=...（如 ming3_audio 听辨情绪/BGM/杂音）。" },
+      { key: "language", label: "语言代码（可选）", type: "text", description: "可选覆盖语言（如 zh / en）；ming3_audio 留空自动识别。" },
+    ],
+    outputs: [
+      { key: "text", label: "转写/分析文本", type: "text" },
+      { key: "transcript", label: "转写片段", type: "json" },
+    ],
+    config: [
+      { key: "family", label: "模型家族（可选）", type: "text", placeholder: "留空使用系统设置 defaultFamily（推荐 ming3_audio）" },
+      { key: "language", label: "语言代码（可选）", type: "text", placeholder: "留空自动识别（ming3_audio）或填 zh/en" },
+      { key: "prompt", label: "默认音频理解提示词（可选）", type: "text", placeholder: "留空默认做 ASR 转写" },
+    ],
+    editor: { inputs: "ports", outputs: "ports", editablePorts: true, editableInputs: true, editableOutputs: false },
+    result: { renderer: "text" },
   },
   {
     id: "core.blender", version: "1",

@@ -290,7 +290,37 @@ POST /api/v1/settings/audiocpp-tts/check
 - MCP：`check_audiocpp_tts_settings`
 - 幂等：`none`
 
-只读检查 audio.cpp CLI 版本与 IndexTTS2 / Ming3 模型文件（不加载模型）
+只读检查 audio.cpp CLI 版本与 Ming3 模型文件（不加载模型）
+
+## get_audiocpp_asr_settings
+
+GET /api/v1/settings/audiocpp-asr
+
+- 权限：`admin`
+- MCP：`get_audiocpp_asr_settings`
+- 幂等：`none`
+
+读取本机 audio.cpp ASR 设置并探测 CLI 版本（不加载模型）
+
+## patch_audiocpp_asr_settings
+
+PATCH /api/v1/settings/audiocpp-asr
+
+- 权限：`admin`
+- MCP：`update_audiocpp_asr_settings`
+- 幂等：`revision_cas`
+
+按 revision 乐观锁保存本机 audio.cpp ASR 配置
+
+## check_audiocpp_asr_settings
+
+POST /api/v1/settings/audiocpp-asr/check
+
+- 权限：`admin`
+- MCP：`check_audiocpp_asr_settings`
+- 幂等：`none`
+
+只读检查 audio.cpp CLI 版本与 ASR 模型文件（不加载模型）
 
 ## get_music_settings
 

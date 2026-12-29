@@ -39,8 +39,8 @@ class AudioCppTtsProvider:
 
     async def validate_config(self, config: dict[str, Any]) -> None:
         family = config.get("family")
-        if not isinstance(family, str) or family not in {"index_tts2", "ming3_tts"}:
-            raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "family 必须为 index_tts2 或 ming3_tts")
+        if not isinstance(family, str) or family != "ming3_tts":
+            raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "family 必须为 ming3_tts")
         language = config.get("language", "zh")
         if not isinstance(language, str) or not language.strip():
             raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "language 必须为非空字符串")
@@ -59,7 +59,7 @@ class AudioCppTtsProvider:
         if not enabled:
             raise ApiError(409, "AUDIOCPP_TTS_DISABLED", "audio.cpp TTS 未启用")
         value = {"enabled": True}
-        for key in ("executablePath", "indexTts2ModelPath", "ming3TtsModelPath", "backend"):
+        for key in ("executablePath", "ming3TtsModelPath", "backend"):
             text = raw.get(key, "")
             if not isinstance(text, str):
                 raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
@@ -127,14 +127,11 @@ class AudioCppTtsProvider:
                 raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "reference_audio 仅可用于 voice_clone")
             if mode == "voice_design" and not ((voice_description and voice_description.strip()) or (instruct and instruct.strip())):
                 raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "voice_design 必须提供 voice_description 或 instruct")
-            family = ctx.config["family"]
-            if mode == "voice_design" and family != "ming3_tts":
-                raise ApiError(409, "AUDIOCPP_TTS_UNSUPPORTED_MODE", f"audio.cpp {family} 不支持 voice_design")
-            if voice_id and (family != "ming3_tts" or voice_id.strip() not in self._MING3_IP_VOICE_IDS):
+            family = "ming3_tts"
+            if voice_id and voice_id.strip() not in self._MING3_IP_VOICE_IDS:
                 raise ApiError(400, "AUDIOCPP_TTS_UNKNOWN_VOICE_ID", "voice_id 仅支持 Ming3 IP 内置音色 US_Emma/US_James/UK_George/UK_Charlotte")
-            model_key = "indexTts2ModelPath" if family == "index_tts2" else "ming3TtsModelPath"
             exe_raw = settings["executablePath"].strip()
-            model_raw = settings[model_key].strip()
+            model_raw = settings["ming3TtsModelPath"].strip()
             if not exe_raw or not model_raw:
                 raise ApiError(409, "AUDIOCPP_TTS_NOT_CONFIGURED", "audio.cpp CLI 或所选 TTS 模型路径未配置")
             exe_path, model_path = Path(exe_raw).resolve(), Path(model_raw).resolve()
@@ -160,7 +157,7 @@ class AudioCppTtsProvider:
                 ]
                 if mode == "voice_clone":
                     argv.extend(["--voice-ref", str(refs[0])])
-                    if family == "ming3_tts" and reference_text:
+                    if reference_text:
                         argv.extend(["--reference-text", reference_text])
                 elif mode == "voice_design":
                     prompt = voice_description.strip() if voice_description and voice_description.strip() else instruct.strip()
@@ -172,7 +169,7 @@ class AudioCppTtsProvider:
                 argv.extend(["--out", str(temp_output), "--out-format", "pcm16", "--metrics"])
                 try:
                     core_mod = sys.modules.get("backend.engine.providers.core")
-                    runner = getattr(core_mod, "run_process", run_process) if core_mod is not None else run_process
+                    runner = run_process
                     returncode, _stdout, stderr = await runner(
                         argv, cwd=exe_path.parent, timeout_seconds=settings["timeoutSeconds"], cancel_event=ctx.cancel_event,
                     )

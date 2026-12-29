@@ -29,19 +29,20 @@ def _builtin_core_ids() -> tuple[str, ...]:
 
 class CapabilityCatalogConsistencyTest(unittest.TestCase):
     def test_core_execution_ids_metadata_and_frontend_builtin_agree(self) -> None:
-        self.assertEqual(len(CORE_CAPABILITY_IDS), 10)
-        self.assertEqual(len(set(CORE_CAPABILITY_IDS)), 10)
+        self.assertEqual(len(CORE_CAPABILITY_IDS), 11)
+        self.assertEqual(len(set(CORE_CAPABILITY_IDS)), 11)
         self.assertEqual(set(_CAPABILITY_METADATA), set(CORE_CAPABILITY_IDS))
         self.assertEqual(set(_builtin_core_ids()).intersection(CORE_CAPABILITY_IDS), set(CORE_CAPABILITY_IDS))
-
     def test_qwen_settings_operations_and_capability_ids_are_absent(self) -> None:
         with tempfile.TemporaryDirectory() as data_dir, patch("backend.contracts.ai_docs._external_data_dir", return_value=Path(data_dir)):
             app = _build_admin_app()
         operations = app.state.registry.operations
         self.assertTrue(any(op.op_id == "get_audiocpp_tts_settings" for op in operations))
+        self.assertTrue(any(op.op_id == "get_audiocpp_asr_settings" for op in operations))
         self.assertFalse(hasattr(core, "QwenTtsProvider"))
         registered_ids = core.build_default_provider_registry().registered_ids
         self.assertIn("core.audiocpp_tts", registered_ids)
+        self.assertIn("core.audiocpp_asr", registered_ids)
         for ids in (CORE_CAPABILITY_IDS, tuple(_CAPABILITY_METADATA), registered_ids, _builtin_core_ids()):
             self.assertNotIn("core.qwen_tts", ids)
         for op in operations:
