@@ -16,8 +16,9 @@ H3 支持两种声音模式：
 - `long_audio_policy=reject` 默认在 H3 调用前拒绝过长完整轨。显式 `atempo` 记录因子及真实前后时长；最多 8 倍，压缩后仍过长则报错，绝不截断。native 不经过 prepare，因此该策略只作用于 external/silent/script 的 audio.cpp 路径。
 - H3 参数为 `audio=none` 或 `audio=native`（legacy `generate` 归一 native）。缺省输入视为 `none`；`forced`、空串、布尔值及大小写变体一律 `H3_NATIVE_AUDIO_FORBIDDEN`。任何非空 `audio_reference` 仍拒绝。
 - native 提交给 Tela serve 时序列化为 `fields.audio="generate"`；none 仍为 `none`。native 渲染后 ffprobe 必须同时有 video 与 ≥1 audio 流，否则 `H3_NATIVE_AUDIO_MISSING`，不写完成回执、不交付。none 仍要求 0 音轨，否则 `H3_RAW_AUDIO_PRESENT`。
+- 生产 H3 checkpoint 可能不带 `minimax-h3` 名称（如 `10Eros_*_hybrid_nvfp4`）；native 不依赖名称识别，以 ffprobe 实测兜底。模型不支持原生音轨时返回 `H3_NATIVE_AUDIO_MISSING`，不会静默交付无声视频。
 - 产物 `.meta.json`：native 写 `audio:"native"` 与实测 `audioStreamCount`；none 写 `audio:"none"` 与 0。缓存重放要求请求模式与 meta 一致，并重跑对应 ffprobe；模式不符或篡改按失败处理，不重放。
-- 非 H3 模型显式传 `native`/`generate` 返回 `TELA_INVALID_INPUT`；非 H3 `none` 行为不变。
+- 显式 `audio:"native"` 对任意 video role 有效，不依赖 checkpoint 名称；非 H3 的旧 `generate`（尤其带 `audio_reference`）保持原生成语义，不做 native 探针。非 H3 `none` 行为不变。
 - localExport `segment-audio/prepare` 验证 audio.cpp 的后端字节/模型/文本回执，回存完整 WAV 与本段票据。`mix` 验证 child H3 raw 及后处理产物无音轨，完整轨补静音并限幅，存无损轨、raw 与 mixed 视频。native 不进入该链路。
 - `assemble_episode` 对 native 段输出 `audioMode:"native"`、`keepOriginalAudio:true`、`requiresDialogue:false`；后端 ffmpeg/concat 两条路径都要求该段 ffprobe 实测有声，缺失即 `H3_NATIVE_AUDIO_MISSING`，不静音、不回退。
 - `assemble_episode.dub_tracks` 传到真实 ffmpeg 混音，声明 duration 不得缩短真实台词；已混对白段不再展开历史 raw subClips 或重复叠段对白。
