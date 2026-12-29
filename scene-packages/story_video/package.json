@@ -2,8 +2,8 @@
   "zaneScenePackage": {
     "title": "故事视频",
     "version": "3.8.2",
-    "summary": "第三人称说书人连环画静帧工坊：剧情由调用方传入（create_story 的 story 参数），工坊只负责系列/资产、出图、配音与合片；三个内置创作动作 ideate_topics / write_story / adapt_source 已停用；提供分赛道叙事质检提示、显式语义逻辑复审（review_story）、系列继承、定妆资产库、逐镜抽卡选图、封面制作与 4× 防抖合片。",
-    "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 剧情由调用方传入：create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED），工坊只负责系列/资产、出图、配音与合片。ideate_topics / write_story / adapt_source 三个内置创作动作已停用，调用会返回 STORY_CREATION_RETIRED，故事工坊不再代写或改编剧情。\n2. 一键直出（create_story_video）：保留原有 strict 叙事门禁；粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n3. 系列与故事分片账本（create_series / create_story / update_story）：系列级赛道、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承；create_story / update_story 的叙事质检结果写入 narrativeAudit，未通过只进 warnings，不再硬拦截落库。\n4. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n5. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用。\n6. 默认参数与提示：默认说书人音色为中文声音描述预设；默认单集、目标成片约 2 分钟（360–460 字）/ 最高 3 分钟（≤576 字 / 180 秒）；默认 image_mp=1（走 auto 智能路由，2/4 走本地高清生图）；auto_story_review 已停用，语义审稿请显式调用 review_story；create_story / update_story 仍会计算叙事质检并附改进建议，但只预警不阻断。\n\n【验收提示】\n- 光影随剧情走：白天/日常/喜庆/温情戏用明亮通透的自然日光或暖光，仅在悬疑/怪谈/夜戏情节中使用暗调或冷光。\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
+    "summary": "第三人称说书人连环画静帧工坊：剧情由调用方传入（create_story 的 story 参数），工坊只负责系列/资产、出图、配音与合片；提供分赛道叙事质检提示、显式语义逻辑复审（review_story）、系列继承、定妆资产库、逐镜抽卡选图、封面制作与 4× 防抖合片。",
+    "description": "面向静帧短故事的双模工作坊（纯 Bun + ESM）：\n\n1. 剧情由调用方传入：create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED），工坊只负责系列/资产、出图、配音与合片，不再代写或改编剧情。\n2. 一键直出（create_story_video）：保留原有 strict 叙事门禁；粘贴文案（或配音）、上传或自动生成静帧与配乐，直接合成 MP4（可选 with_cover 同时出封面）。\n3. 系列与故事分片账本（create_series / create_story / update_story）：系列级赛道、画风锁、说书人音色与定妆参考图配置一次，全系列自动继承；create_story / update_story 的叙事质检结果写入 narrativeAudit，未通过只进 warnings，不再硬拦截落库。\n4. 定妆资产与版本回滚（generate_assets / manage_assets）：沉淀主角与场景基准图，支持增删改与历史版本回滚。\n5. 逐镜抽卡、封面制作与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：单张静帧与故事封面均可独立重抽并多版选片，旁白与配乐缓存复用。\n6. 默认参数与提示：默认说书人音色为中文声音描述预设；默认单集、目标成片约 2 分钟（360–460 字）/ 最高 3 分钟（≤576 字 / 180 秒）；默认 image_mp=1（走 auto 智能路由，2/4 走本地高清生图）；auto_story_review 已停用，语义审稿请显式调用 review_story；create_story / update_story 仍会计算叙事质检并附改进建议，但只预警不阻断。\n\n【验收提示】\n- 光影随剧情走：白天/日常/喜庆/温情戏用明亮通透的自然日光或暖光，仅在悬疑/怪谈/夜戏情节中使用暗调或冷光。\n- 招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
     "adminRuns": {
       "enabled": true,
       "label": "故事视频",
@@ -40,9 +40,6 @@
         "required": false,
         "options": [
           "create_story_video",
-          "ideate_topics",
-          "write_story",
-          "adapt_source",
           "create_series",
           "update_series",
           "delete_series",
@@ -532,58 +529,9 @@
         "defaultValue": false
       },
       {
-        "key": "idea",
-        "type": "textarea",
-        "label": "选题方向 / 故事灵感 / 梗概（已停用：ideate_topics、write_story、adapt_source 不再执行）",
-        "required": false,
-        "placeholder": "输入赛道关键词、一句话脑洞或本集核心冲突梗概。"
-      },
-      {
-        "key": "source_text",
-        "type": "textarea",
-        "label": "待改编长文或小说原文（已停用：adapt_source 不再执行）",
-        "required": false,
-        "placeholder": "粘贴原始长文、小说片段或真实故事素材。"
-      },
-      {
-        "key": "rewrite_instructions",
-        "type": "textarea",
-        "label": "定向改稿要求（已停用：write_story 不再执行）",
-        "required": false,
-        "placeholder": "例如：把中段改成三次羞辱加码，结尾补上公证处铁证拍脸。"
-      },
-      {
-        "key": "episode_count",
-        "type": "number",
-        "label": "规划集数（已停用：write_story 不再执行；字段保留兼容，默认 1）",
-        "required": false,
-        "defaultValue": 1
-      },
-      {
-        "key": "target_episodes",
-        "type": "number",
-        "label": "改编拆集数（已停用：adapt_source 不再执行；字段保留兼容，默认 1）",
-        "required": false,
-        "defaultValue": 1
-      },
-      {
-        "key": "audience",
-        "type": "text",
-        "label": "目标受众（已停用：ideate_topics / write_story / adapt_source 不再执行）",
-        "required": false,
-        "maximum": 60
-      },
-      {
-        "key": "count",
-        "type": "number",
-        "label": "选题数量（已停用：ideate_topics 不再执行；字段保留兼容，默认 6）",
-        "required": false,
-        "defaultValue": 6
-      },
-      {
         "key": "constraints",
         "type": "textarea",
-        "label": "额外创作约束（可选；review_story 使用；三个内置创作动作已停用）",
+        "label": "额外创作约束（可选；create_story / update_story / review_story 使用）",
         "required": false
       },
       {
@@ -637,7 +585,7 @@
     },
     "mcp": {
       "enabled": true,
-      "description": "静帧故事视频全链路工具集（v3.8.0）：剧情由调用方传入——create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED），工坊只负责系列/资产、出图、配音与合片；ideate_topics / write_story / adapt_source 三个内置创作动作已停用（调用返回 STORY_CREATION_RETIRED，不再代写或改编剧情）。create_story / update_story 的叙事质检结果写入 narrativeAudit，未通过只进 warnings 不再硬拦截落库；auto_story_review 已停用，语义审稿请显式调用 review_story（对存量/新稿做独立逻辑常识体检，不改动正文与静帧）；一键直出 create_story_video 保留原 strict 叙事门禁行为。默认 image_mp=1（auto 智能路由）、默认 1 集单篇完整讲完、目标约 2 分钟（360–460 字）/ 最高 3 分钟（≤180 秒）；默认 audio.cpp voice_design 中文声音描述（偏温情纪实请选 story_track=warm_chronicle）。光影随剧情自然变化，文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
+      "description": "静帧故事视频全链路工具集（v3.8.0）：剧情由调用方传入——create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED），工坊只负责系列/资产、出图、配音与合片，不再代写或改编剧情。create_story / update_story 的叙事质检结果写入 narrativeAudit，未通过只进 warnings 不再硬拦截落库；auto_story_review 已停用，语义审稿请显式调用 review_story（对存量/新稿做独立逻辑常识体检，不改动正文与静帧）；一键直出 create_story_video 保留原 strict 叙事门禁行为。默认 image_mp=1（auto 智能路由）、默认 1 集单篇完整讲完、目标约 2 分钟（360–460 字）/ 最高 3 分钟（≤180 秒）；默认 audio.cpp voice_design 中文声音描述（偏温情纪实请选 story_track=warm_chronicle）。光影随剧情自然变化，文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需人工看图/看片验收。",
       "resources": [
         {
           "key": "story-state",
@@ -689,76 +637,6 @@
           ],
           "requiredFields": [],
           "billable": true
-        },
-        {
-          "action": "ideate_topics",
-          "retired": true,
-          "toolName": "ideate_topics",
-          "description": "【已停用】该能力已停用：剧情由调用方传入（create_story 的 story 参数），故事工坊只负责角色资产、出图、配音与合片。",
-          "inputFields": [
-            "idea",
-            "story_track",
-            "audience",
-            "count",
-            "constraints"
-          ],
-          "requiredFields": [
-            "idea"
-          ],
-          "billable": false
-        },
-        {
-          "action": "write_story",
-          "retired": true,
-          "toolName": "write_story",
-          "description": "【已停用】该能力已停用：剧情由调用方传入（create_story 的 story 参数），故事工坊只负责角色资产、出图、配音与合片。",
-          "inputFields": [
-            "series",
-            "episode_no",
-            "idea",
-            "title",
-            "story_track",
-            "series_bible",
-            "story",
-            "audience",
-            "constraints",
-            "rewrite_instructions",
-            "auto_story_review",
-            "episode_count",
-            "hook_line",
-            "twist_or_insight",
-            "takeaway",
-            "payoff_line",
-            "style_preset",
-            "image_style",
-            "style_lock"
-          ],
-          "requiredFields": [
-            "series"
-          ],
-          "billable": false
-        },
-        {
-          "action": "adapt_source",
-          "retired": true,
-          "toolName": "adapt_source",
-          "description": "【已停用】该能力已停用：剧情由调用方传入（create_story 的 story 参数），故事工坊只负责角色资产、出图、配音与合片。",
-          "inputFields": [
-            "series",
-            "episode_no",
-            "source_text",
-            "idea",
-            "story_track",
-            "target_episodes",
-            "audience",
-            "rewrite_instructions",
-            "constraints",
-            "auto_story_review"
-          ],
-          "requiredFields": [
-            "series"
-          ],
-          "billable": false
         },
         {
           "action": "create_series",

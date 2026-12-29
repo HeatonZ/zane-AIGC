@@ -996,17 +996,17 @@ describe("story_video v3.4.1 — locked strict gate metadata and MCP stripping",
   });
 });
 
-describe("story_video v3.5.0 — retired built-in writing actions", () => {
-  test("ideate_topics, write_story and adapt_source are retired at dispatch and retired executor bindings are removed", async () => {
+describe("story_video v3.5.0 — removed built-in writing actions", () => {
+  test("ideate_topics, write_story and adapt_source are completely removed from dispatch, manifest, and executors", async () => {
     for (const action of ["ideate_topics", "write_story", "adapt_source"]) {
       const fw = createMockFramework();
       const pkg = createPackage(fw);
       const err = await pkg.run({
         action,
-        inputs: { series: "内置编剧测试", episode_no: "1", idea: "测试", source_text: "原始长文" },
+        inputs: { series: "内置编剧测试", episode_no: "1" },
       }).then(() => null, (e) => e);
       expect(err).toBeInstanceOf(Error);
-      expect(err.code).toBe("STORY_CREATION_RETIRED");
+      expect(err.message).toContain("不支持的故事视频操作");
       expect(fw.sceneCalls).toHaveLength(0);
     }
 
@@ -1022,9 +1022,9 @@ describe("story_video v3.5.0 — retired built-in writing actions", () => {
     expect(execKeys).not.toContain("story_writer");
     expect(execKeys).not.toContain("adapt");
     const mcpNames = pkgJson.zaneScenePackage.mcp.actions.map((a) => a.action);
-    expect(mcpNames).toContain("ideate_topics");
-    expect(mcpNames).toContain("write_story");
-    expect(mcpNames).toContain("adapt_source");
+    expect(mcpNames).not.toContain("ideate_topics");
+    expect(mcpNames).not.toContain("write_story");
+    expect(mcpNames).not.toContain("adapt_source");
     for (const act of pkgJson.zaneScenePackage.mcp.actions) {
       expect(act.inputFields || []).not.toContain("narrative_gate");
     }
@@ -1345,8 +1345,6 @@ describe("story_video v3.5.4 — default mp=1 (auto), single episode, target 2m 
       fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"),
     );
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "image_mp").defaultValue).toBe("1");
-    expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "target_episodes").defaultValue).toBe(1);
-    expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "episode_count").defaultValue).toBe(1);
   });
 
   test("evaluateStoryCraft blocks stories over 3 minutes with STORY_TOO_LONG", () => {
@@ -1534,14 +1532,13 @@ describe("story_video v3.6.0 — logic review gate, constraints forwarding & rev
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     expect(pkgJson.zaneScenePackage.version).toBe("3.8.2");
     expect(pkgJson.zaneScenePackage.description).toContain("剧情由调用方传入");
-    expect(pkgJson.zaneScenePackage.description).toContain("三个内置创作动作已停用");
     expect(pkgJson.zaneScenePackage.description).not.toContain("内置编剧起稿与自动改稿");
     expect(pkgJson.zaneScenePackage.executors.some((e) => e.key === "story_review" && e.sceneId === "story_logic_review")).toBe(true);
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "action").options).toContain("review_story");
-    const wsAction = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "write_story");
-    expect(wsAction.inputFields).toContain("constraints");
-    expect(wsAction.inputFields).toContain("audience");
-    expect(wsAction.inputFields).toContain("auto_story_review");
+    expect(pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "write_story")).toBeUndefined();
+    const csAction = pkgJson.zaneScenePackage.mcp.actions.find((a) => a.action === "create_story");
+    expect(csAction.inputFields).toContain("constraints");
+    expect(csAction.inputFields).toContain("auto_story_review");
     expect(pkgJson.zaneScenePackage.mcp.actions.some((a) => a.action === "review_story")).toBe(true);
   });
 

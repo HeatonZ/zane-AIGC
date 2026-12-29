@@ -4,7 +4,6 @@ import path from "node:path";
 import createPackage from "../index.mjs";
 
 const RETIRED_ACTIONS = ["ideate_topics", "write_story", "adapt_source"];
-const RETIRED_MESSAGE = "该能力已停用：剧情由调用方传入（create_story 的 story 参数），故事工坊只负责角色资产、出图、配音与合片。";
 const STORY_REQUIRED_MESSAGE = "create_story 需要调用方传入 story（逐句旁白），工坊不再代写剧情。";
 const AUTO_REVIEW_WARNING = "auto_story_review 已停用：语义审稿请显式调用 review_story。";
 
@@ -104,17 +103,16 @@ async function captureRejection(promise) {
 }
 
 describe("story_video v3.8.0 — retired built-in story creation", () => {
-  test("ideate_topics / write_story / adapt_source reject with STORY_CREATION_RETIRED without running child scenes", async () => {
+  test("ideate_topics / write_story / adapt_source are removed and rejected as unsupported actions", async () => {
     for (const action of RETIRED_ACTIONS) {
       const fw = createMockFramework();
       const pkg = createPackage(fw);
       const err = await captureRejection(pkg.run({
         action,
-        inputs: { series: "停用动作测试", episode_no: "1", idea: "测试选题", source_text: "原始长文" },
+        inputs: { series: "停用动作测试", episode_no: "1" },
       }));
       expect(err, action).toBeInstanceOf(Error);
-      expect(err.code, action).toBe("STORY_CREATION_RETIRED");
-      expect(err.message, action).toBe(RETIRED_MESSAGE);
+      expect(err.message, action).toContain("不支持的故事视频操作");
       expect(fw.sceneCalls, action).toHaveLength(0);
     }
   });
@@ -245,26 +243,23 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     expect(fw.sceneCalls.filter((c) => c.scene === "story_review")).toHaveLength(1);
   });
 
-  test("v3.8.2 manifest keeps retired MCP actions routable for admission and marks them for tools/list omission", () => {
+  test("v3.8.2 manifest completely removes retired text-planning actions, dead inputs, and retired executor bindings", () => {
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     const spec = pkgJson.zaneScenePackage;
     expect(spec.version).toBe("3.8.2");
-    for (const text of [spec.summary, spec.description]) {
-      expect(text).not.toMatch(/内置编剧|topic_ideation|story_creation|long_text_adaptation|story_logic_review/);
+    for (const text of [spec.summary, spec.description, spec.mcp.description]) {
+      expect(text).not.toMatch(/内置编剧|topic_ideation|story_creation|long_text_adaptation|story_logic_review|STORY_CREATION_RETIRED/);
     }
-    expect(spec.summary).toContain("已停用");
-    expect(spec.mcp.description).toContain("已停用");
     expect(spec.mcp.description).toContain("调用方传入");
-    expect(spec.mcp.description).not.toContain("内置编剧");
 
     const actionOptions = spec.inputs.find((i) => i.key === "action").options;
+    const inputKeys = spec.inputs.map((i) => i.key);
     for (const action of RETIRED_ACTIONS) {
-      expect(actionOptions).toContain(action);
-      const entry = spec.mcp.actions.find((a) => a.action === action);
-      expect(entry, action).toBeTruthy();
-      expect(entry.retired, action).toBe(true);
-      expect(entry.description.startsWith("【已停用】"), action).toBe(true);
-      expect(entry.billable, action).toBe(false);
+      expect(actionOptions).not.toContain(action);
+      expect(spec.mcp.actions.find((a) => a.action === action), action).toBeUndefined();
+    }
+    for (const deadKey of ["idea", "source_text", "rewrite_instructions", "episode_count", "target_episodes", "audience", "count"]) {
+      expect(inputKeys).not.toContain(deadKey);
     }
     expect(spec.mcp.actions.find((a) => a.action === "review_story").billable).toBe(true);
     const executorKeys = spec.executors.map((e) => e.key);
