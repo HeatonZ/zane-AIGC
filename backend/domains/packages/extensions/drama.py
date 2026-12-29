@@ -12,7 +12,7 @@ from ..operator_episode import (
     register_episode_operator,
     resolve_scope,
 )
-from ..runtime import _EPISODE_FILENAME
+from ..episode_video_export import _EPISODE_FILENAME, compose_episode_video_export
 from ..segment_audio import export_segment_audio
 from .contract import AdminMcpContribution, ExtensionContract, InputCompatibilityPolicy, OutcomeEvidence
 
@@ -146,7 +146,7 @@ CONTRACTS: tuple[ExtensionContract, ...] = (
         asset_save=True,
         creation_fence=True,
         export_kinds=("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips", "segment-audio"),
-        export_handlers={"segment-audio": export_segment_audio},
+        export_handlers={"episode-video": compose_episode_video_export, "segment-audio": export_segment_audio},
         export_video_filename=_EPISODE_FILENAME,
         export_strict_video=True,
         presentation_repair=_repair_drama_presentation,
@@ -161,6 +161,7 @@ CONTRACTS: tuple[ExtensionContract, ...] = (
         asset_save=True,
         creation_fence=False,
         export_kinds=("episode-video", "video-keyframes", "split-storyboard-panels", "concat-segment-clips"),
+        export_handlers={"episode-video": compose_episode_video_export},
         export_video_filename=_EPISODE_FILENAME,
         export_strict_video=True,
         presentation_repair=None,
