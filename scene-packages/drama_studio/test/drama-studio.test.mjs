@@ -4376,18 +4376,22 @@ describe("drama_studio full pipeline", () => {
     expect(insp.outputs.plannedDurationSec).toBe(600);
   });
 
-  test("v3.11.0 manifest aligns to composable Agent production tool copy without legacy 全链路 framing", async () => {
+  test("v3.11.1 manifest strictly describes real dynamic video, voice-lock, postproc, and .otio features without Remotion overlap", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     const spec = pkgJson.zaneScenePackage;
-    expect(spec.version).toBe("3.11.0");
+    expect(spec.version).toBe("3.11.1");
     expect(spec.title).toBe("短剧工坊");
-    expect(spec.summary).not.toContain("全链路");
-    expect(spec.mcp.description).not.toContain("全链路工具集");
-    expect(spec.presentation.hero.headline).not.toContain("四阶段短剧工作台");
+    for (const text of [spec.summary, spec.description, spec.mcp.description]) {
+      expect(text).not.toContain("Remotion");
+      expect(text).not.toContain("全链路工具集");
+    }
+    expect(spec.summary).toContain("Ref2VA/I2V");
+    expect(spec.description).toContain("render_voice_tracks");
+    expect(spec.description).toContain("upscale_segment");
     expect(spec.description).toContain("export_editing_plan");
-    expect(spec.mcp.description).toContain("export_editing_plan");
+    expect(spec.mcp.description).toContain(".otio");
     expect(spec.mcp.description).toContain("neutral");
   });
 });
