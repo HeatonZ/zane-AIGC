@@ -7,7 +7,65 @@ import logging
 import re
 from typing import Any
 
+from backend.core.errors import ApiError
+
 from .contracts import ExternalReceiptState, ProviderOutcome
+
+MAX_FOR_EACH_CONCURRENCY = 32
+
+
+def _parse_concurrency_int(raw: Any, *, allow_empty: bool = False) -> int | None:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None if allow_empty else 1
+    if isinstance(raw, bool):
+        raise ApiError(400, "INVALID_ITERATION_CONCURRENCY", "for_each 并发数必须为 1–32 的整数")
+    if isinstance(raw, int):
+        val = raw
+    elif isinstance(raw, float):
+        if not raw.is_integer():
+            raise ApiError(400, "INVALID_ITERATION_CONCURRENCY", "for_each 并发数必须为 1–32 的整数")
+        val = int(raw)
+    elif isinstance(raw, str):
+        text = raw.strip()
+        try:
+            parsed = float(text)
+        except ValueError as exc:
+            raise ApiError(400, "INVALID_ITERATION_CONCURRENCY", "for_each 并发数必须为 1–32 的整数") from exc
+        if not parsed.is_integer():
+            raise ApiError(400, "INVALID_ITERATION_CONCURRENCY", "for_each 并发数必须为 1–32 的整数")
+        val = int(parsed)
+    else:
+        raise ApiError(400, "INVALID_ITERATION_CONCURRENCY", "for_each 并发数必须为 1–32 的整数")
+    if val < 1 or val > MAX_FOR_EACH_CONCURRENCY:
+        raise ApiError(400, "INVALID_ITERATION_CONCURRENCY", "for_each 并发数必须为 1–32 的整数")
+    return val
+
+
+def _resolve_for_each_concurrency(
+    exec_cfg: dict[str, Any],
+    inputs_map: dict[str, Any],
+    step_outputs: dict[str, dict[str, Any]],
+    *,
+    item_count: int,
+    has_carry: bool,
+) -> int:
+    """Resolve effective for_each concurrency across maxConcurrencyRef, maxConcurrency, and itemConcurrency."""
+    if has_carry:
+        return 1  # Sequential carry propagation preserves deterministic ordering
+    ref = exec_cfg.get("maxConcurrencyRef")
+    if isinstance(ref, str) and ref.strip():
+        resolved = _resolve_ref(ref, inputs_map, step_outputs, None, None)
+        parsed = _parse_concurrency_int(resolved, allow_empty=True)
+        concurrency = MAX_FOR_EACH_CONCURRENCY if parsed is None else parsed
+    elif exec_cfg.get("maxConcurrency") is not None:
+        concurrency = _parse_concurrency_int(exec_cfg.get("maxConcurrency")) or 1
+    elif exec_cfg.get("itemConcurrency") is not None:
+        concurrency = max(1, min(MAX_FOR_EACH_CONCURRENCY, int(exec_cfg.get("itemConcurrency") or 1)))
+    else:
+        concurrency = 1
+    if item_count > 0:
+        return min(concurrency, item_count)
+    return concurrency
 
 
 def _cancelled_wait_outcome() -> ProviderOutcome:
