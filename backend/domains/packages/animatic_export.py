@@ -277,7 +277,8 @@ async def compose_animatic_export(
 
             video_map = "[vraw]"
             if include_subtitles and cues:
-                ass_text = build_story_ass(cues, width=width, height=height, subtitle_cfg=subtitle_style)
+                effective_sub_cfg = {"position": "bottom", "size": "medium", "margin_v_ratio": 0.14, **subtitle_style}
+                ass_text = build_story_ass(cues, width=width, height=height, subtitle_cfg=effective_sub_cfg)
                 if ass_text:
                     (work_dir / "animatic_subtitles.ass").write_text(ass_text, encoding="utf-8")
                     filter_lines.append("[vraw]ass=animatic_subtitles.ass[vout]")
@@ -316,7 +317,7 @@ async def compose_animatic_export(
             if audio_count < 1:
                 raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "静态预演输出缺少音轨")
 
-            qc = await runtime._run_video_qc(temp, work_dir)
+            qc = await runtime._run_video_qc(temp, work_dir, skip_freeze_detect=True)
             ref = await attempt.upload_path(temp, str(plan.get("title") or "静态预演"), "video")
             check_execution_cancel(execution, cancel)
             os.replace(temp, target)

@@ -155,6 +155,43 @@ def _char_display_width(ch: str) -> float:
     return 1.0
 
 
+_NO_LINE_START_PUNCT = frozenset("。，、！？；：”’》）】…,.!?;:)]}")
+_WRAP_BREAK_CHARS = frozenset("，。！？；：、,.!?;: ）】》」』")
+
+
+def _balanced_two_line_split(para: str, max_units: float) -> tuple[str, str] | None:
+    """When a paragraph fits comfortably on two lines, split near the visual midpoint at punctuation/space."""
+    total_units = sum(_char_display_width(c) for c in para)
+    if total_units <= max_units or total_units > max_units * 1.95:
+        return None
+    half = total_units / 2.0
+    best_idx = -1
+    best_dist = float("inf")
+    running = 0.0
+    for idx, ch in enumerate(para):
+        running += _char_display_width(ch)
+        if ch not in _WRAP_BREAK_CHARS:
+            continue
+        split_at = idx + 1
+        left = para[:split_at].strip()
+        right = para[split_at:].strip()
+        if not left or not right:
+            continue
+        left_u = sum(_char_display_width(c) for c in left)
+        right_u = sum(_char_display_width(c) for c in right)
+        if left_u > max_units or right_u > max_units:
+            continue
+        if len(right) <= 2 or right[0] in _NO_LINE_START_PUNCT:
+            continue
+        dist = abs(running - half)
+        if dist < best_dist:
+            best_dist = dist
+            best_idx = split_at
+    if best_idx > 0:
+        return para[:best_idx].strip(), para[best_idx:].strip()
+    return None
+
+
 def _wrap_overlay_text(raw: str, font_size: int, video_width: int | None, kind: str) -> tuple[str, int]:
     """Auto-wrap long subtitle lines and adaptively cap font size so text never clips off-screen."""
     normalized = str(raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
@@ -171,24 +208,34 @@ def _wrap_overlay_text(raw: str, font_size: int, video_width: int | None, kind: 
 
     max_line_px = max(120.0, float(video_width) * 0.84)
     max_units = max(6.0, max_line_px / max(12.0, float(effective_size) * 1.04))
-    break_chars = set("，。！？；：、,.!?;: ）】》」』")
 
     wrapped_lines: list[str] = []
     for paragraph in normalized.split("\n"):
         para = paragraph.strip()
         if not para:
             continue
+        balanced = _balanced_two_line_split(para, max_units)
+        if balanced is not None:
+            wrapped_lines.extend(balanced)
+            continue
         cur = ""
         cur_w = 0.0
         for ch in para:
             w = _char_display_width(ch)
             if cur and cur_w + w > max_units:
+                # Never push closing/comma punctuation onto the start of the next line.
+                if ch in _NO_LINE_START_PUNCT:
+                    cur += ch
+                    cur_w += w
+                    continue
                 # Prefer breaking after the last natural punctuation mark in the second half of the line
                 split_idx = -1
                 for i in range(len(cur) - 1, max(0, len(cur) // 2) - 1, -1):
-                    if cur[i] in break_chars:
-                        split_idx = i + 1
-                        break
+                    if cur[i] in _WRAP_BREAK_CHARS:
+                        rem_candidate = cur[i + 1:].lstrip()
+                        if not rem_candidate or rem_candidate[0] not in _NO_LINE_START_PUNCT:
+                            split_idx = i + 1
+                            break
                 if split_idx > 0 and split_idx < len(cur):
                     wrapped_lines.append(cur[:split_idx].strip())
                     rem = cur[split_idx:].lstrip()
@@ -257,12 +304,10 @@ def build_drawtext_filter(
         extra = "borderw=2:bordercolor=#000000:box=1:boxcolor=" + box_color + ":boxborderw=14:line_spacing=6"
     elif kind == "inner_monologue":
         font_color = overlay.color or "#D8ECFF"
-        box_color = "#000000@0.54"
-        extra = "borderw=2:bordercolor=#102030:box=1:boxcolor=" + box_color + ":boxborderw=10:line_spacing=8"
+        extra = "borderw=3:bordercolor=#102030@0.92:shadowcolor=#000000@0.65:shadowx=0:shadowy=2:line_spacing=8"
     else:
         font_color = overlay.color or "#FFFFFF"
-        box_color = "#000000@0.58"
-        extra = "borderw=2:bordercolor=#000000:box=1:boxcolor=" + box_color + ":boxborderw=10:line_spacing=8"
+        extra = "borderw=3:bordercolor=#000000@0.92:shadowcolor=#000000@0.68:shadowx=0:shadowy=2:line_spacing=8"
 
     parts = [
         f"text='{_escape_drawtext_value(wrapped_text)}'",

@@ -122,14 +122,23 @@ export async function probeDialogueTracks({ framework, tracks, trackGapSec = 0, 
   return result;
 }
 
-export function silentH3Prompt(prompt) {
-  return String(prompt)
+export function silentH3Prompt(prompt, { stripDialogue = false } = {}) {
+  let text = String(prompt)
     .replace(/<Audio\s*\d*\s*>/gi, "")
     .replace(/match reference audio voice timbres to speaking subjects[;.]?/gi, "")
     .replace(/character\/scene\/voice reference conditioning/gi, "character/scene reference conditioning")
     .replace(/^overall_soundscape:.*$/gm, "overall_soundscape: N/A; silent visual track, external audio.cpp dialogue added in post-production.")
-    .replace(/^non_diegetic_music:.*$/gm, "non_diegetic_music: N/A")
-    + "\n\n【外轨无声拍摄】H3 只生成无声画面与对白口型表演，不生成对白、音乐或音效；完整对白由 audio.cpp 后期外轨提供。";
+    .replace(/^non_diegetic_music:.*$/gm, "non_diegetic_music: N/A");
+  if (stripDialogue) {
+    text = text
+      .replace(/(?:<Subject\s+\d+>\s+|[^\s.,;!?()[\]]{1,24}\s+)?\(S\d+\)\s+says\b[^:<]*:\s*<d\b[^>]*>[\s\S]*?<\/d>/gi, "")
+      .replace(/<d\b[^>]*>[\s\S]*?<\/d>/gi, "")
+      .replace(/[ \t]{2,}/g, " ")
+      .replace(/\s+\./g, ".")
+      .trim();
+    return text + "\n\n【外轨无声拍摄】H3 只生成无声画面与自然神态/肢体表演，严禁输出对白标签或台词文本，严禁让角色刻意大张嘴念台词；完整对白由 audio.cpp 后期外轨提供。";
+  }
+  return text + "\n\n【外轨无声拍摄】H3 只生成无声画面与对白口型表演，不生成对白、音乐或音效；完整对白由 audio.cpp 后期外轨提供。";
 }
 
 function checkAbort(signal) {

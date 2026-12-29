@@ -1114,6 +1114,13 @@
         "defaultValue": 0
       },
       {
+        "key": "auto_trim_voice_tail",
+        "type": "boolean",
+        "label": "自动裁掉锁定配音后的静音尾帧（assemble_episode 默认 true；仅对已锁定 voice_duration_sec 且未手工 trim 的外轨分段生效，保留 pad 余量，不截断对白）",
+        "required": false,
+        "defaultValue": true
+      },
+      {
         "key": "audio_limiter",
         "type": "boolean",
         "label": "音频防削波限幅（assemble_episode 可选；开启后限制峰值在 -1.0 dB 以下防止 0.0 dB 破音）",
@@ -2354,6 +2361,7 @@
             "dub_tracks",
             "generate_sfx",
             "auto_j_cut_sec",
+            "auto_trim_voice_tail",
             "audio_limiter",
             "emit_editing_plan",
             "emit_otio",
@@ -2389,6 +2397,7 @@
             "dub_tracks",
             "generate_sfx",
             "auto_j_cut_sec",
+            "auto_trim_voice_tail",
             "audio_limiter",
             "emit_otio"
           ],

@@ -93,9 +93,11 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # drama_studio v3.13.0 adds Audio-First render_voice_tracks (granularity='segment') /
     # produce_segment locked voice reuse inputs and zero-GPU render_animatic;
     # refresh projected_actions/combined only.
-    "combined": "4ee83e815c5c8965ed61e54dfdd5f80a4b9d9fce7f87b41af570fca11bddfb4b",
+    # auto_trim_voice_tail adds one optional boolean to assemble_episode / export_editing_plan;
+    # refresh projected_actions/combined only.
+    "combined": "8f80c0935eb43355067d3b94aadacdb57ad079d732b2093fa7706f0b2a48d606",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "ebd52b3239326b2bd98e8dc64e1732b80b6c52ae153db87885680551b67436b1",
+    "projected_actions": "fbc004786c50d186a5ae371cf7323cf4203829d4cf066c2229366bcb4ef3f9c2",
     "projected_resources": "7b93c39ed9eeeaff2c029b4c87574b7d4042fd208bd41e60d61bb64b47162fcd",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

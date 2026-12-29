@@ -274,3 +274,54 @@ class DramaAudioFirstAndAnimaticTests(unittest.IsolatedAsyncioTestCase):
                 self.execution,
             )
         self.assertEqual(err.exception.code, "ANIMATIC_AUDIO_TOO_LONG")
+
+    async def test_animatic_defaults_bottom_subtitles_and_skips_freeze_detect(self) -> None:
+        from unittest.mock import patch
+        from backend.domains.packages import animatic_export as animatic_mod
+
+        img1 = self._make_image_asset("royalblue")
+        url1 = self._make_audio_run("anim-sub-1", line="先看预演。", seconds=1.5)
+        captured_ass: list[str] = []
+        orig_build_ass = animatic_mod.build_story_ass
+
+        def spy_build_ass(cues, *, width, height, subtitle_cfg=None):
+            text = orig_build_ass(cues, width=width, height=height, subtitle_cfg=subtitle_cfg)
+            captured_ass.append(text)
+            return text
+
+        with patch.object(animatic_mod, "build_story_ass", side_effect=spy_build_ass):
+            res = await self.runtime.write_export(
+                {
+                    "kind": "animatic-video",
+                    "ratio": "9:16",
+                    "fps": 24,
+                    "includeSubtitles": True,
+                    "shots": [
+                        {"segment": "s01", "image": img1, "audios": [url1], "subtitles": ["甲：先看预演。"]},
+                    ],
+                },
+                self.execution,
+            )
+        self.assertEqual(len(captured_ass), 1)
+        # ASS alignment 2 = bottom-center (default changed from center=5)
+        self.assertIn(",2,65,65,", captured_ass[0])
+        self.assertIsNotNone(res["qc"])
+        self.assertEqual(res["qc"]["freezeFrames"], [])
+        self.assertEqual(res["qc"]["blackFrames"], [])
+        self.assertTrue(res["qc"]["passed"])
+
+    async def test_save_asset_supports_audio_list_outputs(self) -> None:
+        url1 = self._make_audio_run("save-aud-1", line="角色音色。", seconds=0.8)
+        saved = await self.runtime.save_asset(
+            {
+                "name": "林默-音色参考",
+                "source": {"runId": "save-aud-1", "outputKey": "audio", "mediaIndex": 0},
+            },
+            None,
+            self.execution,
+        )
+        ref = saved["reference"]
+        self.assertTrue(ref["assetId"])
+        asset_doc = self.assets[ref["assetId"]]
+        self.assertEqual(asset_doc["kind"], "audio")
+        self.assertTrue(url1.endswith(".wav"))

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import createPackage from "../index.mjs";
+import { deriveAutoOverlaysFromEpisode } from "../lib/format_standards.mjs";
 import { frameDuration, recommendedSecondsForAudio } from "../lib/segment_audio.mjs";
 import {
   createEmptyEpisode,
@@ -256,5 +257,102 @@ describe("Audio-First segment pre-dubbing & animatic", () => {
     await expect(
       pkgMissing.run({ action: "render_animatic", inputs: { series: "缺图预演测试", episode_no: "1" } }),
     ).rejects.toThrow("ANIMATIC_IMAGE_MISSING");
+  });
+
+  test("design_visual_assets forwards locked series_bible when episode script is set", async () => {
+    const series = "设定透传测试";
+    const { mock, pkg } = await seedEpisode({ series });
+    const baseScenes = mock.framework.scenes.run;
+    mock.framework.scenes.run = async (args) => {
+      if (args.scene === "visual_assets") {
+        mock.sceneCalls.push(structuredClone(args));
+        return {
+          runId: "va-1",
+          status: "completed",
+          outputs: [
+            { key: "visual_bible", type: "text", value: "visual bible" },
+            { key: "assets", type: "json", value: [{ asset_type: "character", name: "林深" }] },
+            { key: "images", type: "image_list", value: ["/api/v1/self/runs/va-1/media/c1.png"] },
+          ],
+        };
+      }
+      return baseScenes(args);
+    };
+    await pkg.run({
+      action: "design_visual_assets",
+      inputs: { series, episode_no: "1", script: "第一集剧本：林深在咖啡馆。", generate_character_voices: false },
+    });
+    const vaCall = mock.sceneCalls.find((c) => c.scene === "visual_assets");
+    expect(vaCall.inputValues.script).toContain("林深固定短发黑风衣");
+    expect(vaCall.inputValues.script).toContain("第一集剧本：林深在咖啡馆。");
+  });
+
+  test("assemble_episode auto-trims dead voice tail by default and respects auto_trim_voice_tail=false", async () => {
+    const series = "自动裁尾测试";
+    const { mock, pkg } = await seedEpisode({
+      series,
+      segments: {
+        s01: {
+          segment: "s01",
+          status: "completed",
+          sceneRunId: "h3-s01",
+          packageRunId: "pkg-s01",
+          audioMode: "external",
+          dialogueFingerprint: "fp1",
+          audioReceipt: { rawAudioStreamCount: 0, dialogueFingerprint: "fp1", ticket: "t".repeat(32) },
+          files: ["/api/v1/assets/mix1/versions/1/media"],
+          dialogue_entries: [{ speaker: "林深", line: "就这？", mode: "dialogue" }],
+          voice_duration_sec: 1.1,
+          voice_pad_sec: 0.4,
+          voice_track_gap_sec: 0,
+          voice_lines: [{ speaker: "林深", line: "就这？", durationSec: 1.1 }],
+          qc: { probe: { durationSec: 3.04, hasAudio: true } },
+        },
+      },
+    });
+    await pkg.run({
+      action: "assemble_episode",
+      inputs: { series, episode_no: "1", export_backend: "ffmpeg", auto_subtitles: true },
+    });
+    const trimmedPlan = mock.exportPlans.findLast((p) => p.kind === "episode-video");
+    expect(trimmedPlan.segments[0].trimStart).toBe(0);
+    expect(trimmedPlan.segments[0].trimEnd).toBe(1.5);
+    expect(trimmedPlan.segments[0].durationSec).toBe(1.5);
+    expect(trimmedPlan.overlays[0].startSec).toBe(0);
+    expect(trimmedPlan.overlays[0].endSec).toBe(1.1);
+
+    await pkg.run({
+      action: "assemble_episode",
+      inputs: { series, episode_no: "1", export_backend: "ffmpeg", auto_trim_voice_tail: false },
+    });
+    const rawPlan = mock.exportPlans.findLast((p) => p.kind === "episode-video");
+    expect(rawPlan.segments[0].trimEnd).toBeUndefined();
+  });
+
+  test("deriveAutoOverlaysFromEpisode uses locked voice_lines real durations instead of equal split", () => {
+    const epDoc = {
+      ratio: "9:16 (Portrait Widescreen)",
+      segments: {
+        s01: {
+          segment: "s01",
+          dialogue_entries: [
+            { speaker: "甲", line: "短句。", mode: "dialogue" },
+            { speaker: "乙", line: "这是一句明显更长的台词。", mode: "dialogue" },
+          ],
+          voice_track_gap_sec: 0.2,
+          voice_lines: [
+            { speaker: "甲", line: "短句。", durationSec: 0.8 },
+            { speaker: "乙", line: "这是一句明显更长的台词。", durationSec: 2.6 },
+          ],
+          qc: { probe: { durationSec: 4.5 } },
+        },
+      },
+    };
+    const overlays = deriveAutoOverlaysFromEpisode(epDoc, ["s01"], [{ durationSec: 4.5 }]);
+    expect(overlays).toHaveLength(2);
+    expect(overlays[0].startSec).toBe(0);
+    expect(overlays[0].endSec).toBe(0.8);
+    expect(overlays[1].startSec).toBe(1.0);
+    expect(overlays[1].endSec).toBe(3.6);
   });
 });

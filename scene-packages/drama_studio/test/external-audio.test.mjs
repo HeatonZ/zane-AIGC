@@ -319,3 +319,35 @@ test("automatic SFX is explicitly unsupported", async () => {
   await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, generate_sfx: true } })).rejects.toThrow("SFX");
   expect(mock.sceneCalls).toHaveLength(0);
 });
+
+test("external mode strips <d> dialogue tags from H3 prompt and deduplicates outputs.script", async () => {
+  const { pkg, mock, inputs } = await setup();
+  const baseScenes = mock.framework.scenes.run;
+  mock.framework.scenes.run = async (args) => {
+    if (args.scene === "video") {
+      mock.sceneCalls.push(structuredClone(args));
+      return {
+        runId: "v-dedupe",
+        status: "completed",
+        outputs: [
+          { key: "result", type: "video_list", value: ["/api/v1/self/runs/v-dedupe/media/raw.mp4"] },
+          { key: "rewrite", type: "text", value: "subject_definitions: test\ndetailed_description: quiet reaction." },
+          { key: "prompt_echo", type: "text", value: "subject_definitions: test\ndetailed_description: quiet reaction." },
+        ],
+      };
+    }
+    return baseScenes(args);
+  };
+  const result = await pkg.run({
+    action: "produce_segment",
+    runId: "ext-strip-parent",
+    inputs: { ...inputs, audio_mode: "external" },
+  });
+  const videoCall = mock.sceneCalls.find(c => c.scene === "video");
+  expect(videoCall.inputValues.audio).toBe("none");
+  expect(videoCall.inputValues.prompt).not.toMatch(/<d\b/i);
+  expect(videoCall.inputValues.prompt).not.toContain("第一句。第二句。");
+  expect(videoCall.inputValues.prompt).not.toContain("尾句不可截断。");
+  expect(videoCall.inputValues.prompt).toContain("严禁输出对白标签");
+  expect(result.outputs.script).toBe("subject_definitions: test\ndetailed_description: quiet reaction.");
+});
