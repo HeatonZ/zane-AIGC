@@ -843,6 +843,7 @@ class CodePackageService(PackageQueriesMixin):
             package_id=package_id,
             fallback=man.title or package_id,
             action_labels=self._action_labels,
+            extensions=self._extensions,
         )
         if episode_fence:
             await episode_fence.reauthorize()
@@ -978,7 +979,7 @@ class CodePackageService(PackageQueriesMixin):
                     chargedUnits=charged_acc[0],
                     workerLogCount=len(logs),
                 )
-                return _to_run_response(fin, billable=billable, title=man.title, action_labels=self._action_labels)
+                return _to_run_response(fin, billable=billable, title=man.title, action_labels=self._action_labels, extensions=self._extensions)
             except BaseException as exc:
                 # Keep the delivered-cancel marker until _cleanup_task: slow finalize/hold below
                 # must not receive a second task.cancel() from repeated heartbeats or HTTP cancels.
@@ -994,7 +995,7 @@ class CodePackageService(PackageQueriesMixin):
                             packageRunId=pkg_run_id, errorType=type(store_error).__name__)
                         row = created
                     log("warn", "package.run.admission_held", packageRunId=pkg_run_id)
-                    return _to_run_response(row, billable=billable, title=man.title, action_labels=self._action_labels)
+                    return _to_run_response(row, billable=billable, title=man.title, action_labels=self._action_labels, extensions=self._extensions)
                 if not isinstance(exc, (Exception, asyncio.CancelledError)):
                     raise
                 creation_unknown = creation is not None and creation.commit_uncertain
@@ -1018,7 +1019,7 @@ class CodePackageService(PackageQueriesMixin):
                                 "targetKey": creation_authorization.target_key,
                                 "runId": pkg_run_id,
                             }):
-                        return _to_run_response(observed, billable=False, title=man.title, action_labels=self._action_labels)
+                        return _to_run_response(observed, billable=False, title=man.title, action_labels=self._action_labels, extensions=self._extensions)
                 fin = await self._repo.finalize_package_run(
                     pkg_run_id,
                     status="failed",
@@ -1042,7 +1043,7 @@ class CodePackageService(PackageQueriesMixin):
                 # A lost ACK after atomic creation must return the already-committed
                 # receipt rather than rewriting it as a failed or cancelled run.
                 if creation_unknown and fin.status == "completed":
-                    return _to_run_response(fin, billable=False, title=man.title, action_labels=self._action_labels)
+                    return _to_run_response(fin, billable=False, title=man.title, action_labels=self._action_labels, extensions=self._extensions)
                 log(
                     "error",
                     "package.run.failed",
@@ -1052,7 +1053,7 @@ class CodePackageService(PackageQueriesMixin):
                     code=err_code,
                     chargedUnits=0 if is_cancelled else charged_acc[0],
                 )
-                return _to_run_response(fin, billable=billable, title=man.title, action_labels=self._action_labels)
+                return _to_run_response(fin, billable=billable, title=man.title, action_labels=self._action_labels, extensions=self._extensions)
 
         background = _execute_background()
         try:
@@ -1072,7 +1073,7 @@ class CodePackageService(PackageQueriesMixin):
 
         task.add_done_callback(_cleanup_task)
         if req.asyncMode:
-            return _to_run_response(created, billable=billable, title=man.title, action_labels=self._action_labels)
+            return _to_run_response(created, billable=billable, title=man.title, action_labels=self._action_labels, extensions=self._extensions)
         # 使用 shield 保护后台任务：即使 HTTP/MCP 客户端在 300s 超时断连，后台任务仍会完整落库并结算积分
         return await asyncio.shield(task)
 
@@ -1093,7 +1094,7 @@ class CodePackageService(PackageQueriesMixin):
         man = self._manifests.get(package_id)
         title = man.title if man else package_id
         if row.status != "running":
-            return _to_run_response(row, billable=row.max_reserved_credits > 0, title=title, action_labels=self._action_labels)
+            return _to_run_response(row, billable=row.max_reserved_credits > 0, title=title, action_labels=self._action_labels, extensions=self._extensions)
 
         # Do not settle orphans inline here: persist the cancel request first so an
         # expired/lease-less row settles as PACKAGE_RUN_CANCELLED via orphan recovery.
@@ -1121,7 +1122,7 @@ class CodePackageService(PackageQueriesMixin):
             actual = await self._repo.get_package_run(package_run_id)
             if actual is None:
                 raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
-            return _to_run_response(actual, billable=actual.max_reserved_credits > 0, title=title, action_labels=self._action_labels)
+            return _to_run_response(actual, billable=actual.max_reserved_credits > 0, title=title, action_labels=self._action_labels, extensions=self._extensions)
 
         stored_reason = requested.cancel_reason or clean_reason
         if task is not None and not task.done():
@@ -1137,6 +1138,7 @@ class CodePackageService(PackageQueriesMixin):
                     billable=row.max_reserved_credits > 0,
                     title=title,
                     action_labels=self._action_labels,
+                    extensions=self._extensions,
                 )
 
         # Persisted for a peer owner or an expired lease; never settle another generation's task here.
@@ -1147,7 +1149,7 @@ class CodePackageService(PackageQueriesMixin):
             packageRunId=package_run_id,
             reason=stored_reason,
         )
-        return _to_run_response(requested, billable=requested.max_reserved_credits > 0, title=title, action_labels=self._action_labels)
+        return _to_run_response(requested, billable=requested.max_reserved_credits > 0, title=title, action_labels=self._action_labels, extensions=self._extensions)
 
     async def run_task_hook(self, package_id: str, hook: str, req: RunTaskHookRequest) -> RunTaskHookResponse:
         # Hooks can write package state without creating a persisted package run.

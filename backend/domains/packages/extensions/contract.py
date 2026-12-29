@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 ExportHandler = Callable[[Any, dict[str, Any], Any], Awaitable[dict[str, Any]]]
+TitleProjection = Callable[[Mapping[str, Any], str], str | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +60,11 @@ class OutcomeEvidence:
 
 @dataclass(frozen=True, slots=True)
 class ExtensionContract:
-    """Declares which platform capabilities a business package opts into."""
+    """Declares which platform capabilities a business package opts into.
+
+    `title_projection(inputs, action_label)` may return a business-specific run
+    title; an empty result or an exception falls back to the platform title.
+    """
 
     package_ids: tuple[str, ...]
     user_state: bool = False
@@ -72,6 +77,7 @@ class ExtensionContract:
     admin_mcp: AdminMcpContribution | None = None
     export_handlers: Mapping[str, ExportHandler] = field(default_factory=dict)
     action_labels: Mapping[str, str] = field(default_factory=dict)
+    title_projection: TitleProjection | None = None
     input_compatibility: InputCompatibilityPolicy = field(default_factory=InputCompatibilityPolicy)
     confirm_outcome: Callable[[OutcomeEvidence], bool] | None = None
 

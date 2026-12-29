@@ -107,7 +107,7 @@ class PackageQueriesMixin:
             else None
         )
         return CodePackageRunListResponse(
-            items=[_to_run_response(r, billable=r.max_reserved_credits > 0, action_labels=self._action_labels) for r in page],
+            items=[_to_run_response(r, billable=r.max_reserved_credits > 0, action_labels=self._action_labels, extensions=self._extensions) for r in page],
             nextCursor=next_cur,
             hasMore=has_more,
         )
@@ -121,7 +121,7 @@ class PackageQueriesMixin:
         row = await self._repo.get_package_run(package_run_id)
         if row is None or row.package_id != package_id or (owner_scope is not None and row.owner_user_id != owner_scope):
             raise ApiError(404, "OBJECT_NOT_FOUND", "场景包运行记录不存在")
-        return _to_run_response(row, billable=row.max_reserved_credits > 0, action_labels=self._action_labels)
+        return _to_run_response(row, billable=row.max_reserved_credits > 0, action_labels=self._action_labels, extensions=self._extensions)
 
     async def _project_admin_runs(
         self,
@@ -162,12 +162,16 @@ class PackageQueriesMixin:
                 for idx, row in enumerate(rows):
                     raw_v = raw_views[idx] if idx < len(raw_views) else None
                     fallback_title = _derive_package_run_title(
-                        row.snapshot, package_id=row.package_id, fallback=man.title, action_labels=self._action_labels
+                        row.snapshot, package_id=row.package_id, fallback=man.title,
+                        action_labels=self._action_labels, extensions=self._extensions,
                     )
                     views.append(
                         _coerce_admin_run_view(raw_v, fallback_title=fallback_title)
                         if isinstance(raw_v, dict)
-                        else _default_admin_run_view(row, fallback_title=man.title, action_labels=self._action_labels)
+                        else _default_admin_run_view(
+                            row, fallback_title=man.title,
+                            action_labels=self._action_labels, extensions=self._extensions,
+                        )
                     )
                 return True, views
         except Exception as exc:
@@ -178,7 +182,9 @@ class PackageQueriesMixin:
                 errorType=type(exc).__name__,
                 message=redact_error_text(str(exc)[:300]),
             )
-        return False, [_default_admin_run_view(r, fallback_title=man.title, action_labels=self._action_labels) for r in rows]
+        return False, [_default_admin_run_view(
+            r, fallback_title=man.title, action_labels=self._action_labels, extensions=self._extensions
+        ) for r in rows]
 
     async def list_admin_runs(
         self,
@@ -547,6 +553,7 @@ class PackageQueriesMixin:
                 package_id=r.package_id,
                 fallback=man.title if man else r.package_id,
                 action_labels=self._action_labels,
+                extensions=self._extensions,
             )
             stage = r.status if r.status in ("completed", "failed") else "running"
             items.append(
@@ -573,6 +580,7 @@ class PackageQueriesMixin:
             package_id=row.package_id,
             fallback=man.title if man else row.package_id,
             action_labels=self._action_labels,
+            extensions=self._extensions,
         )
         stage = row.status if row.status in ("completed", "failed") else "running"
         credit_info = (
@@ -586,7 +594,7 @@ class PackageQueriesMixin:
             if row.max_reserved_credits > 0
             else None
         )
-        base = _to_run_response(row, billable=row.max_reserved_credits > 0, action_labels=self._action_labels)
+        base = _to_run_response(row, billable=row.max_reserved_credits > 0, action_labels=self._action_labels, extensions=self._extensions)
         return SelfPackageRunDetailResponse(
             **base.model_dump(),
             title=title,

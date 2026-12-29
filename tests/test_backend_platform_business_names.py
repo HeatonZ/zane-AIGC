@@ -185,6 +185,66 @@ def _stored_run(run_id: str, package_id: str, *, owner: str = "u1", snapshot: di
     )
 
 
+def _legacy_series_title(inputs: dict, action_label: str) -> str | None:
+    """The exact short-drama series stitching the platform used to own."""
+    series = str(inputs.get("series") or "").strip()
+    if not series:
+        return None
+    episode_no = str(inputs.get("episode_no") or "").strip()
+    segment = str(inputs.get("segment") or "").strip()
+    head = f"{series} 第{episode_no}集" if episode_no else series
+    tail_parts = [part for part in (segment, action_label) if part]
+    return f"{head} · {' '.join(tail_parts)}" if tail_parts else head
+
+
+def _legacy_derive_package_run_title(
+    snapshot: dict | None, *, package_id: str, fallback: str = "", action_labels: dict | None = None
+) -> str:
+    """Independent copy of the pre-projection platform title algorithm (golden evidence)."""
+    snap = snapshot if isinstance(snapshot, dict) else {}
+    explicit = str(snap.get("title") or "").strip()
+    if explicit and explicit != package_id:
+        return explicit[:200]
+    inputs = snap.get("inputs") if isinstance(snap.get("inputs"), dict) else {}
+    action = str(inputs.get("action") or "").strip()
+    labels = LEGACY_ACTION_LABELS if action_labels is None else action_labels
+    action_label = labels.get(action, action)
+    series_title = _legacy_series_title(inputs, action_label)
+    if series_title is not None:
+        return series_title[:200]
+    if action_label and fallback:
+        return f"{fallback} · {action_label}"[:200]
+    return (fallback or explicit or package_id)[:200]
+
+
+DRAMA_TITLE_MATRIX: tuple[dict | str | None, ...] = (
+    {"title": "中文标题"},
+    {"title": " 间隔标题 "},
+    {"title": "drama_studio", "inputs": {"series": "旧剧", "episode_no": "1", "segment": "s01", "action": "run_segment"}},
+    {"title": "标" * 201},
+    {"inputs": {"series": "旧剧", "episode_no": "1", "segment": "s01", "action": "run_segment"}},
+    {"inputs": {"series": "旧剧", "episode_no": "1", "action": "design_short_video"}},
+    {"inputs": {"series": "旧剧", "episode_no": "1", "segment": "s01"}},
+    {"inputs": {"series": "旧剧", "episode_no": "1"}},
+    {"inputs": {"series": "旧剧"}},
+    {"inputs": {"series": " 旧剧 ", "episode_no": " 3 ", "segment": " s01 ", "action": " run_segment "}},
+    {"inputs": {"series": "旧剧", "episode_no": "", "segment": "s01", "action": "run_segment"}},
+    {"inputs": {"series": "旧剧", "episode_no": None, "segment": None, "action": "run_segment"}},
+    {"inputs": {"series": "旧剧", "episode_no": 2, "segment": 3, "action": "run_segment"}},
+    {"inputs": {"series": "旧剧", "episode_no": True, "segment": False, "action": "run_segment"}},
+    {"inputs": {"series": 123, "episode_no": 1.5, "action": "run_segment"}},
+    {"inputs": {"series": "剧" * 250, "episode_no": "1", "segment": "s01", "action": "run_segment"}},
+    {"inputs": {"episode_no": "1", "segment": "s01", "action": "run_segment"}},
+    {"inputs": {"series": "   ", "episode_no": "1", "action": "run_segment"}},
+    {"inputs": {"action": "run_segment"}},
+    {"inputs": {}},
+    {"inputs": ["series", "episode_no"]},
+    {"inputs": None},
+    None,
+    "bad",
+)
+
+
 class _FakeRepo(MemoryPackageRepo):
     def __init__(self) -> None:
         super().__init__()
@@ -206,6 +266,7 @@ class ExtensionFieldContractTests(unittest.TestCase):
         c2 = ExtensionContract(package_ids=("p2",))
         self.assertEqual(dict(c1.export_handlers), {})
         self.assertEqual(dict(c1.action_labels), {})
+        self.assertIsNone(c1.title_projection)
         c1.export_handlers["k"] = lambda runtime, plan, execution: None  # type: ignore[assignment]
         c1.action_labels["a"] = "A"
         self.assertEqual(dict(c2.export_handlers), {})
@@ -616,11 +677,13 @@ class ActionLabelHelperCompatibilityTests(unittest.TestCase):
         for action in ("", " ", "unknown-action"):
             with self.subTest(action=repr(action)):
                 snap = {
-                    "title": "p",
+                    "title": "drama_studio",
                     "inputs": {"action": action, "series": " 旧剧 ", "episode_no": " 3 ", "segment": " s01 "},
                 }
                 expected = "旧剧 第3集 · s01" if not action.strip() else f"旧剧 第3集 · s01 {action.strip()}"
-                self.assertEqual(_derive_package_run_title(snap, package_id="p", fallback="容器"), expected)
+                self.assertEqual(
+                    _derive_package_run_title(snap, package_id="drama_studio", fallback="容器"), expected
+                )
         self.assertEqual(
             _derive_package_run_title(None, package_id="p", fallback="容器"), "容器"
         )
@@ -642,8 +705,8 @@ class ActionLabelHelperCompatibilityTests(unittest.TestCase):
             _derive_package_run_title({"title": exact + "超"}, package_id="p", fallback="容器"), exact,
         )
         self.assertEqual(
-            _derive_package_run_title({"title": "p", "inputs": {"series": "旧剧", "action": "create_series"}},
-                                       package_id="p", fallback="容器"),
+            _derive_package_run_title({"title": "drama_studio", "inputs": {"series": "旧剧", "action": "create_series"}},
+                                       package_id="drama_studio", fallback="容器"),
             "旧剧 · 建剧",
         )
         two_hundred = "标" * 200
@@ -668,7 +731,7 @@ class ActionLabelHelperCompatibilityTests(unittest.TestCase):
         self.assertEqual(
             _derive_package_run_title(
                 {"inputs": {"series": "剧" * 250, "episode_no": "1", "segment": "s01", "action": "run_segment"}},
-                package_id="p", fallback="容器",
+                package_id="drama_studio", fallback="容器",
             ),
             ("剧" * 250 + " 第1集 · s01 分段出片")[:200],
         )
@@ -697,6 +760,170 @@ class ActionLabelHelperCompatibilityTests(unittest.TestCase):
             ),
             "容器",
         )
+
+
+class TitleProjectionTests(unittest.TestCase):
+    """The platform owns explicit-title precedence, the 200 cap and generic fallback only."""
+
+    def test_drama_contracts_expose_projection_matching_legacy_bytes(self) -> None:
+        from backend.domains.packages.extensions import get_default_extension_registry
+
+        reg = get_default_extension_registry()
+        for package_id in ("drama_studio", "drama_episode"):
+            with self.subTest(package_id=package_id):
+                contract = reg.for_package(package_id)
+                self.assertIsNotNone(contract)
+                projection = contract.title_projection
+                self.assertIsNotNone(projection)
+                for snap in DRAMA_TITLE_MATRIX:
+                    inputs = snap.get("inputs") if isinstance(snap, dict) else None
+                    inputs = inputs if isinstance(inputs, dict) else {}
+                    for action_label in ("分段出片", "unknown action", ""):
+                        with self.subTest(snap=snap, action_label=action_label):
+                            self.assertEqual(
+                                projection(inputs, action_label),
+                                _legacy_series_title(inputs, action_label),
+                            )
+
+    def test_drama_helper_output_is_byte_identical_to_legacy_algorithm(self) -> None:
+        from backend.domains.packages.extensions import get_default_extension_registry
+        from backend.domains.packages.service import _derive_package_run_title
+
+        reg = get_default_extension_registry()
+        for package_id in ("drama_studio", "drama_episode"):
+            for snap in DRAMA_TITLE_MATRIX:
+                for labels in (None, {"run_segment": "分段出片", "design_short_video": "短视频策划", "create_series": "建剧"}):
+                    with self.subTest(package_id=package_id, snap=snap, labels=labels):
+                        self.assertEqual(
+                            _derive_package_run_title(
+                                snap, package_id=package_id, fallback="短剧工坊",
+                                action_labels=labels, extensions=reg,
+                            ),
+                            _legacy_derive_package_run_title(
+                                snap, package_id=package_id, fallback="短剧工坊",
+                                action_labels=labels,
+                            ),
+                        )
+
+    def test_package_without_projection_ignores_series_fields(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionRegistry
+        from backend.domains.packages.service import _derive_package_run_title
+
+        self.assertEqual(
+            _derive_package_run_title(
+                {"title": "third_party", "inputs": {
+                    "series": "旧剧", "episode_no": "1", "segment": "s01", "action": "run_segment"}},
+                package_id="third_party", fallback="第三方", action_labels=LEGACY_ACTION_LABELS,
+                extensions=ExtensionRegistry(()),
+            ),
+            "第三方 · 分段出片",
+        )
+        self.assertEqual(
+            _derive_package_run_title(
+                {"inputs": {"series": "旧剧", "episode_no": "1"}},
+                package_id="third_party", fallback="第三方", action_labels={},
+                extensions=ExtensionRegistry(()),
+            ),
+            "第三方",
+        )
+
+    def test_projection_error_or_empty_result_uses_generic_fallback(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionContract, ExtensionRegistry
+        from backend.domains.packages.service import _derive_package_run_title
+
+        def raise_projection(inputs, action_label):
+            raise RuntimeError("projection boom")
+
+        cases = {
+            "raise": raise_projection,
+            "empty": lambda inputs, action_label: "",
+            "blank": lambda inputs, action_label: "   ",
+            "none": lambda inputs, action_label: None,
+            "non-str": lambda inputs, action_label: 42,
+        }
+        snap = {"inputs": {"series": "旧剧", "episode_no": "1", "segment": "s01", "action": "run_segment"}}
+        for name, projection in cases.items():
+            with self.subTest(case=name):
+                reg = ExtensionRegistry((ExtensionContract(package_ids=("flaky",), title_projection=projection),))
+                self.assertEqual(
+                    _derive_package_run_title(
+                        snap, package_id="flaky", fallback="容器",
+                        action_labels={"run_segment": "动作"}, extensions=reg,
+                    ),
+                    "容器 · 动作",
+                )
+        reg = ExtensionRegistry((ExtensionContract(
+            package_ids=("capped",), title_projection=lambda inputs, action_label: "扩" * 250,
+        ),))
+        self.assertEqual(
+            _derive_package_run_title(
+                {"inputs": {}}, package_id="capped", fallback="容器",
+                action_labels={}, extensions=reg,
+            ),
+            "扩" * 200,
+        )
+
+
+class PlatformTitleAlgorithmAstTests(unittest.TestCase):
+    def test_title_helper_source_has_no_business_fields(self) -> None:
+        path = Path(__file__).resolve().parent.parent / "backend" / "domains" / "packages" / "projections.py"
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        helper = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_derive_package_run_title"
+        )
+        business_fields = {"series", "episode_no", "segment"}
+        hits: list[tuple[str, int, str]] = []
+        for node in ast.walk(helper):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                if node.value in business_fields or "第" in node.value:
+                    hits.append(("const", node.lineno, node.value))
+            elif isinstance(node, ast.Name) and node.id in business_fields:
+                hits.append(("name", node.lineno, node.id))
+            elif isinstance(node, ast.Attribute) and node.attr in business_fields:
+                hits.append(("attr", node.lineno, node.attr))
+        self.assertEqual(hits, [])
+
+
+class TitleProjectionServiceTests(unittest.IsolatedAsyncioTestCase):
+    def _service(self, extensions=None):
+        repo = _FakeRepo()
+        svc = CodePackageService(repo, js_worker=_FakeWorker(), extensions=extensions)
+        return svc, repo
+
+    async def test_non_drama_start_and_read_titles_ignore_series_fields(self) -> None:
+        from backend.domains.packages.extensions.contract import ExtensionRegistry
+
+        svc, repo = self._service(extensions=ExtensionRegistry(()))
+        svc._manifests["third_party"] = _make_manifest("third_party")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        inputs = {"action": "run_segment", "series": "旧剧", "episode_no": "1", "segment": "s01"}
+        res = await svc.start_run(
+            "third_party",
+            StartPackageRunRequest(packageRunId="prun_third_title", inputs=inputs, asyncMode=False),
+            principal=principal, enforce_package_acl=False,
+        )
+        self.assertEqual(res.packageRun["title"], "Title third_party · 分段出片")
+        self.assertEqual(repo.runs["prun_third_title"].snapshot["title"], "Title third_party · 分段出片")
+
+        repo.runs["prun_third_legacy"] = _stored_run(
+            "prun_third_legacy", "third_party", snapshot={"inputs": inputs}
+        )
+        got = await svc.get_run("third_party", "prun_third_legacy", principal=principal, owner_scope=None)
+        self.assertEqual(got.packageRun["title"], "third_party · 分段出片")
+
+    async def test_drama_start_title_uses_extension_projection(self) -> None:
+        svc, repo = self._service()
+        svc._manifests["drama_studio"] = _make_manifest("drama_studio")
+        principal = Principal(user_id="u1", username="u", role="admin", enabled=True, package_ids=("*",))
+        inputs = {"action": "run_segment", "series": "旧剧", "episode_no": "1", "segment": "s01"}
+        res = await svc.start_run(
+            "drama_studio",
+            StartPackageRunRequest(packageRunId="prun_drama_title", inputs=inputs, asyncMode=False),
+            principal=principal, enforce_package_acl=False,
+        )
+        self.assertEqual(res.packageRun["title"], "旧剧 第1集 · s01 分段出片")
+        self.assertEqual(repo.runs["prun_drama_title"].snapshot["title"], "旧剧 第1集 · s01 分段出片")
 
 
 class ActionLabelResponseHelperTests(unittest.TestCase):

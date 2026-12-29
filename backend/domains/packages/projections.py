@@ -162,31 +162,41 @@ def _derive_package_run_title(
     package_id: str,
     fallback: str = "",
     action_labels: Mapping[str, str] | None = None,
+    extensions: ExtensionRegistry | None = None,
 ) -> str:
+    """Explicit snapshot title wins; a declared extension projection owns the rest.
+
+    The platform only owns precedence, the 200-character cap and the generic
+    action-label fallback. Inputs are handed to the package's declared projection
+    and never interpreted here, so unknown packages cannot inherit short-drama fields.
+    """
     snap = snapshot if isinstance(snapshot, dict) else {}
     explicit = str(snap.get("title") or "").strip()
     if explicit and explicit != package_id:
         return explicit[:200]
     inputs = snap.get("inputs") if isinstance(snap.get("inputs"), dict) else {}
-    series = str(inputs.get("series") or "").strip()
-    episode_no = str(inputs.get("episode_no") or "").strip()
-    segment = str(inputs.get("segment") or "").strip()
     action = str(inputs.get("action") or "").strip()
     labels = get_legacy_action_labels() if action_labels is None else action_labels
     action_label = labels.get(action, action)
-    if series:
-        head = f"{series} 第{episode_no}集" if episode_no else series
-        tail_parts = [p for p in (segment, action_label) if p]
-        if tail_parts:
-            return f"{head} · {' '.join(tail_parts)}"[:200]
-        return head[:200]
+    registry = extensions if extensions is not None else get_default_extension_registry()
+    contract = registry.for_package(package_id)
+    projection = contract.title_projection if contract is not None else None
+    if projection is not None:
+        try:
+            projected = projection(inputs, action_label)
+        except Exception:
+            projected = None
+        if isinstance(projected, str) and projected.strip():
+            return projected[:200]
     if action_label and fallback:
         return f"{fallback} · {action_label}"[:200]
     return (fallback or explicit or package_id)[:200]
 
 
 def _to_run_response(
-    r: StoredPackageRun, *, billable: bool, title: str = "", action_labels: Mapping[str, str] | None = None
+    r: StoredPackageRun, *, billable: bool, title: str = "",
+    action_labels: Mapping[str, str] | None = None,
+    extensions: ExtensionRegistry | None = None,
 ) -> CodePackageRunResponse:
     stage = r.status if r.status in ("completed", "failed") else "running"
     resolved_title = _derive_package_run_title(
@@ -194,6 +204,7 @@ def _to_run_response(
         package_id=r.package_id,
         fallback=title or r.package_id,
         action_labels=action_labels,
+        extensions=extensions,
     )
     proj = {
         "packageRunId": r.package_run_id,
@@ -280,12 +291,15 @@ def _coerce_admin_run_view(raw: Any, *, fallback_title: str) -> AdminPackageRunV
 
 
 def _default_admin_run_view(
-    row: StoredPackageRun, *, fallback_title: str, action_labels: Mapping[str, str] | None = None
+    row: StoredPackageRun, *, fallback_title: str,
+    action_labels: Mapping[str, str] | None = None,
+    extensions: ExtensionRegistry | None = None,
 ) -> AdminPackageRunView:
     snap = row.snapshot if isinstance(row.snapshot, dict) else {}
     inputs = snap.get("inputs") if isinstance(snap.get("inputs"), dict) else {}
     title = _derive_package_run_title(
-        snap, package_id=row.package_id, fallback=fallback_title, action_labels=action_labels
+        snap, package_id=row.package_id, fallback=fallback_title,
+        action_labels=action_labels, extensions=extensions,
     )
     summary_fields: list[AdminPackageRunField] = []
     for k, v in list(inputs.items())[:6]:
