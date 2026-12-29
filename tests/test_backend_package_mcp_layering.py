@@ -244,7 +244,7 @@ class PackageMcpLayeringTests(unittest.TestCase):
         files = sorted(CONTRACTS_DIR.glob("package_mcp*.py"))
         self.assertEqual(
             {p.name for p in files},
-            {"package_mcp.py", "package_mcp_tools.py", "package_mcp_projection.py"},
+            {"package_mcp.py", "package_mcp_tools.py", "package_mcp_projection.py", "package_mcp_helpers.py", "package_mcp_dispatch.py"},
         )
         for path in files:
             src = path.read_text(encoding="utf-8")
