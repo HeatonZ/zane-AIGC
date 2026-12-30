@@ -133,7 +133,7 @@ def install_error_handlers(app: FastAPI, *, redact_errors: bool) -> None:
             path=request.url.path,
             status=exc.status_code,
             code=exc.code,
-            error=exc.message,
+            errorSummary=redact_error_text(exc.message)[:160],
             durationMs=_duration_ms(request),
         )
         msg = "服务暂时不可用，请稍后重试" if redact_errors and exc.status_code >= 500 else exc.message
@@ -158,7 +158,12 @@ def install_error_handlers(app: FastAPI, *, redact_errors: bool) -> None:
             path=request.url.path,
             status=400,
             code="INVALID_REQUEST",
-            error="请求参数校验失败",
+            errorSummary="请求参数校验失败",
+            issueCount=len(exc.errors()),
+            issueLocs=[
+                ".".join(str(part) for part in item.get("loc", ()))[:64]
+                for item in exc.errors()[:5]
+            ],
             durationMs=_duration_ms(request),
         )
         details = None if redact_errors else {"issues": exc.errors()}
@@ -183,7 +188,7 @@ def install_error_handlers(app: FastAPI, *, redact_errors: bool) -> None:
             path=request.url.path,
             status=exc.status_code,
             code=code,
-            error=str(exc.detail),
+            errorSummary=redact_error_text(str(exc.detail))[:160],
             durationMs=_duration_ms(request),
         )
         msg = "服务内部错误" if redact_errors and exc.status_code >= 500 else str(exc.detail)

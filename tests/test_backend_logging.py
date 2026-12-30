@@ -119,6 +119,81 @@ class RedactionTests(unittest.TestCase):
         self.assertNotIn("someone", cleaned)
         self.assertNotIn("127.0.0.1:8799", cleaned)
 
+    def test_safe_count_metadata_survives_while_io_and_errors_stay_redacted(self):
+        fields, _ = redact_fields({
+            "outputCount": 0,
+            "inputCount": 3,
+            "output": "secret-out",
+            "outputs": [{"k": "secret"}],
+            "input": "secret-in",
+            "inputs": {"prompt": "secret-prompt"},
+            "outputPayload": {"data": "secret-payload"},
+            "inputText": "secret-text",
+            "error": "secret-err",
+            "errorMessage": "secret-err-msg",
+            "stack": "secret-stack",
+        })
+        self.assertEqual(fields["outputCount"], 0)
+        self.assertEqual(fields["inputCount"], 3)
+        for key in (
+            "output", "outputs", "input", "inputs", "outputPayload",
+            "inputText", "error", "errorMessage", "stack",
+        ):
+            self.assertEqual(fields[key], "[REDACTED]")
+
+    def test_error_handlers_emit_scrubbed_summary_and_safe_validation_locs(self):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from pydantic import BaseModel
+        from backend.core.errors import ApiError, install_error_handlers
+
+        class _ValidationBody(BaseModel):
+            apiKey: str
+            limit: int
+
+        runtime = configure_logging(db_enabled=False, stderr=False)
+        try:
+            app = FastAPI()
+            install_error_handlers(app, redact_errors=True)
+
+            @app.get("/api/boom")
+            async def boom():
+                raise ApiError(
+                    400,
+                    "BAD_UPSTREAM",
+                    r"bad request to https://user:pw@example.com/x Bearer abc123 at C:\secret\file.py",
+                )
+
+            async def validate(body: _ValidationBody):
+                return body.model_dump()
+
+            validate.__annotations__["body"] = _ValidationBody
+            app.post("/api/validate")(validate)
+
+            client = TestClient(app)
+            r1 = client.get("/api/boom")
+            self.assertEqual(r1.status_code, 400)
+            r2 = client.post("/api/validate", json={"apiKey": "top-secret-value", "limit": "not-an-int"})
+            self.assertEqual(r2.status_code, 400)
+
+            entries = runtime.buffer.query(LogFilter(event="http.error"), limit=10).entries
+            boom_log = next(e for e in entries if e.fields.get("path") == "/api/boom")
+            self.assertNotIn("error", boom_log.fields)
+            self.assertIn("errorSummary", boom_log.fields)
+            self.assertNotIn("pw@example.com", boom_log.fields["errorSummary"])
+            self.assertNotIn("abc123", boom_log.fields["errorSummary"])
+            self.assertNotIn("secret\\file.py", boom_log.fields["errorSummary"])
+
+            val_log = next(e for e in entries if e.fields.get("path") == "/api/validate")
+            self.assertNotIn("error", val_log.fields)
+            self.assertEqual(val_log.fields.get("errorSummary"), "请求参数校验失败")
+            self.assertEqual(val_log.fields.get("issueCount"), 1)
+            self.assertEqual(val_log.fields.get("issueLocs"), ["body.limit"])
+            self.assertNotIn("top-secret-value", json.dumps(val_log.fields))
+            self.assertNotIn("not-an-int", json.dumps(val_log.fields))
+        finally:
+            reset_logging_for_tests()
+
 
 class EventAndContextTests(unittest.TestCase):
     def tearDown(self):

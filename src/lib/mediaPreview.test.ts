@@ -8,10 +8,18 @@ test("素材版本图片直接使用正式 /media 路由，不再改写为已废
   assert.equal(mediaPreviewUrl(assetMedia, "video"), assetMedia);
 });
 
-test("运行归档与输出图片保留预览缩放参数，非图片与外链原样透传", () => {
+test("运行归档图片直接使用正式 /media 路由，输出与本地图片保留预览缩放参数，非图片与外链原样透传", () => {
   assert.equal(
     mediaPreviewUrl("/api/v1/runs/run-1/media/shot.png", "image", 512),
-    "/api/v1/runs/run-1/media/shot.png/preview?w=512",
+    "/api/v1/runs/run-1/media/shot.png",
+  );
+  assert.equal(
+    mediaPreviewUrl("/api/workflows/runs/run-1/media/shot.png", "image", 512),
+    "/api/workflows/runs/run-1/media/shot.png",
+  );
+  assert.equal(
+    mediaPreviewUrl("/api/v1/self/runs/run-1/media/shot.png", "image", 512),
+    "/api/v1/self/runs/run-1/media/shot.png",
   );
   assert.equal(
     mediaPreviewUrl("/api/v1/runs/run-1/output-media?key=img", "image", 256),

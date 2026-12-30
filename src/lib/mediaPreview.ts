@@ -10,8 +10,6 @@ const concurrentMediaReads = 3;
 /** Map a protected media URL to its small display derivative. Videos, audio and foreign URLs pass through. */
 export function mediaPreviewUrl(url: string, kind: MediaKind, width = previewWidth): string {
   if (kind !== "image" || !url.startsWith("/api/")) return url;
-  const archived = /^(\/api\/(?:v1\/runs|workflows\/runs)\/[^/]+\/media\/[^/?]+)$/.exec(url);
-  if (archived) return `${archived[1]}/preview?w=${width}`;
   const output = /^(\/api\/v1\/runs\/[^/]+\/output-media)(\?.*)?$/.exec(url);
   if (output) {
     const parameters = new URLSearchParams(output[2] ?? "");

@@ -407,15 +407,41 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
             }, self.execution)
         self.assertEqual(err_silent.exception.code, "H3_FORCED_AUDIO_MISSING")
 
-    async def test_prepare_accepts_short_frame_grid_target_and_rejects_under_1_5s(self):
+    async def test_prepare_accepts_1s_frame_grid_target_and_rejects_under_1s(self):
+        prepared_1s, _ = await self.prepare(seconds=0.8, target=1.0)
+        self.assertTrue(prepared_1s.get("ticket"))
+        self.assertAlmostEqual(prepared_1s["audioReceipt"]["targetDurationSec"], 1.0, places=3)
+        self.runs.clear()
+        shutil.rmtree(self.root / "runs")
         prepared, _ = await self.prepare(seconds=1.0, target=1.625)
         self.assertTrue(prepared.get("ticket"))
         self.assertAlmostEqual(prepared["audioReceipt"]["targetDurationSec"], 1.625, places=3)
         self.runs.clear()
         shutil.rmtree(self.root / "runs")
         with self.assertRaises(ApiError) as err:
-            await self.prepare(seconds=0.8, target=1.0)
+            await self.prepare(seconds=0.5, target=0.9)
         self.assertEqual(err.exception.code, "INVALID_EXPORT_PLAN")
+
+    async def test_mix_accepts_1s_clip_and_rejects_sub_second_clip(self):
+        prepared, _ = await self.prepare(seconds=0.8, target=1.0)
+        url_ok, _ = self.source("video-1s", "video", 1.0)
+        result = await self.runtime.write_export(
+            {"kind": "segment-audio", "phase": "mix", "ticket": prepared["ticket"],
+             "clips": [{"runId": "video-1s", "files": [url_ok]}]},
+            self.execution,
+        )
+        self.assertAlmostEqual(result["audioReceipt"]["durationSec"], 1.0, places=1)
+        self.runs.clear()
+        shutil.rmtree(self.root / "runs")
+        prepared_short, _ = await self.prepare(seconds=0.8, target=1.0)
+        url_bad, _ = self.source("video-half", "video", 0.5)
+        with self.assertRaises(ApiError) as err:
+            await self.runtime.write_export(
+                {"kind": "segment-audio", "phase": "mix", "ticket": prepared_short["ticket"],
+                 "clips": [{"runId": "video-half", "files": [url_bad]}]},
+                self.execution,
+            )
+        self.assertEqual(err.exception.code, "INVALID_EXPORT_SOURCE")
 
 
 if __name__ == "__main__":

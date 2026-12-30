@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 from backend.core.logging import log
+from backend.core.redaction import redact_error_text
 from backend.hotupdate.preflight import analyze_hotupdate_eligibility, build_auto_release_id
 from backend.hotupdate.snapshot import GIT_TIMEOUT_SECONDS, HotUpdateError, create_snapshot
 
@@ -22,6 +23,24 @@ _GC_GRACE_SECONDS = 120.0
 # updated_at falls inside these windows count as active work.
 _IDLE_RUN_WINDOW_SECONDS = 2 * 60 * 60
 _IDLE_RECEIPT_WINDOW_SECONDS = 24 * 60 * 60
+
+
+def _classify_fetch_error(exc: Exception) -> tuple[str, str]:
+    text = str(exc)
+    lower = text.casefold()
+    if isinstance(exc, subprocess.TimeoutExpired) or "timed out" in lower or "timeout" in lower:
+        category = "timeout"
+    elif any(k in lower for k in ("authentication failed", "could not read username", "permission denied", "403", "401")):
+        category = "auth_failed"
+    elif any(k in lower for k in ("could not resolve host", "unable to access", "failed to connect", "connection reset", "proxy", "ssl", "tls")):
+        category = "network_error"
+    elif any(k in lower for k in ("couldn't find remote ref", "cannot resolve", "not a valid object")):
+        category = "ref_not_found"
+    elif isinstance(exc, HotUpdateError) or "git fetch failed" in lower:
+        category = "git_error"
+    else:
+        category = "unexpected_error"
+    return category, redact_error_text(text).strip()[:160]
 
 
 @dataclass(frozen=True, slots=True)
@@ -296,7 +315,15 @@ class AutoUpdater:
             except Exception as exc:
                 self._state = "fetch_failed"
                 self._last_error = str(exc)[:200]
-                log("warn", "hotupdate.auto.fetch_failed", error=self._last_error)
+                category, summary = _classify_fetch_error(exc)
+                log(
+                    "warn",
+                    "hotupdate.auto.fetch_failed",
+                    errorCategory=category,
+                    errorSummary=summary,
+                    remote=self._config.remote,
+                    branch=self._config.branch,
+                )
                 return self.status()
 
             self._last_target_sha = target_sha

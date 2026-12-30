@@ -18,8 +18,13 @@ _ADDR_RE = re.compile(r'\b(?:127\.0\.0\.1|0\.0\.0\.0|localhost|10\.\d+\.\d+\.\d+
 _KV_RE = re.compile(r'(?i)(?<![A-Za-z0-9_.-])([A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|credential|private[_-]?key|session|dsn|prompt|message|body|content|conversation)[A-Za-z0-9_.-]*[\"\']?\s*[=:]\s*).*')
 
 
+_SAFE_METADATA_KEYS = frozenset({'outputcount', 'inputcount'})
+
+
 def _sensitive(key: str) -> bool:
     normalized = re.sub(r'[^a-z0-9]', '', key.casefold())
+    if normalized in _SAFE_METADATA_KEYS:
+        return False
     return any(part in normalized for part in ('password', 'passwd', 'secret', 'token', 'apikey', 'authorization', 'cookie', 'credential', 'privatekey', 'session', 'dsn', 'databaseurl', 'prompt', 'conversation', 'body', 'content', 'payload', 'input', 'output', 'stack', 'errormessage', 'causemessage')) or normalized in {'error', 'message', 'messages', 'headers', 'response', 'request', 'arguments'}
 
 

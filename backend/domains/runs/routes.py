@@ -363,7 +363,7 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
     async def submit_own_run(ctx: RequestContext, body: SubmitRunRequest) -> RunDetailResponse:
         assert ctx.principal is not None
         return await service.submit_run(
-            body, owner_user_id=ctx.principal.user_id, enforce_user_cap=True, principal=ctx.principal
+            body, owner_user_id=ctx.principal.user_id, enforce_user_cap=ctx.principal.role != "admin", principal=ctx.principal
         )
 
     @registry.operation(
