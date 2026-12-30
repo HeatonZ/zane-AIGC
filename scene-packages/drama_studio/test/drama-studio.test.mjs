@@ -3487,8 +3487,8 @@ describe("drama_studio full pipeline", () => {
       },
       runId: "h3-3-native",
     });
-    expect(nativeDry.outputs.sceneInputsPreview.prompt).toContain("<Subject 1> (S1) says: <d>[Chinese] 这局你输定了。</d>");
-    expect(nativeDry.outputs.sceneInputsPreview.prompt).toContain("says in an off-screen voiceover (lips remain closed): <d>[Chinese] 底牌还没亮完呢。</d>");
+    expect(nativeDry.outputs.sceneInputsPreview.prompt).toContain("<Subject 1> (S1) says using the timbre of <Audio 1>: <d>[Chinese] 这局你输定了。</d>");
+    expect(nativeDry.outputs.sceneInputsPreview.prompt).toContain("says in an off-screen voiceover (lips remain closed) using the timbre of <Audio 1>: <d>[Chinese] 底牌还没亮完呢。</d>");
     expect(mock.sceneCalls.filter(c => c.scene === "voice").map(c => c.inputValues.reference_audio)).toEqual([
       [{ assetId: "voice-su", assetVersion: 1, assetName: "H3协议测试剧-苏晚晴" }],
       [{ assetId: "voice-su", assetVersion: 1, assetName: "H3协议测试剧-苏晚晴" }],
