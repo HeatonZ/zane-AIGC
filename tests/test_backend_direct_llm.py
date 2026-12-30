@@ -837,3 +837,172 @@ class JsonOutputConstraintTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("连续两次出现相同字段错配", str(result.error_message))
         finally:
             await client.aclose()
+
+    async def test_openai_sse_streaming_text_and_json_plus_400_fallback(self):
+        requests_seen: list[dict] = []
+
+        def handle_sse(request):
+            body = json.loads(request.content)
+            requests_seen.append(body)
+            sse = (
+                'data: {"id":"chatcmpl-1","choices":[{"delta":{"content":"{\\"prompt\\": "}}]}\n\n'
+                'data: {"id":"chatcmpl-1","choices":[{"delta":{"content":"\\"你好\\"}"}}]}\n\n'
+                'data: {"id":"chatcmpl-1","choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+                'data: [DONE]\n\n'
+            )
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=sse.encode("utf-8"))
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle_sse), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        try:
+            res_json = await provider.execute(context(
+                {"providerId": PID, "outputMode": "json"},
+                {"prompt": "hi"},
+                output_ports=({"key": "prompt", "type": "text"},),
+            ))
+            self.assertEqual(res_json.status, "completed", res_json.error_message)
+            self.assertEqual(res_json.outputs, {"prompt": "你好"})
+            self.assertEqual(res_json.external_id, "chatcmpl-1")
+            self.assertTrue(requests_seen[0].get("stream"))
+        finally:
+            await client.aclose()
+
+        # Provider rejecting stream=true with 400 downgrades cleanly to non-stream.
+        downgrade_calls: list[dict] = []
+
+        def handle_downgrade(request):
+            body = json.loads(request.content)
+            downgrade_calls.append(body)
+            if body.get("stream"):
+                return httpx.Response(400, json={"error": {"message": "stream not supported"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "非流式成功"}}]})
+
+        client2 = SafeHttpClient(transport=httpx.MockTransport(handle_downgrade), resolver=lambda *_: ["8.8.8.8"])
+        provider2 = DirectLlmProvider(http_client=client2, settings_repo=await settings())
+        try:
+            res_text = await provider2.execute(context(
+                {"providerId": PID, "outputMode": "text"},
+                {"prompt": "hi"},
+                output_ports=({"key": "prompt", "type": "text"},),
+            ))
+            self.assertEqual(res_text.status, "completed", res_text.error_message)
+            self.assertEqual(res_text.outputs, {"prompt": "非流式成功"})
+            self.assertEqual(len(downgrade_calls), 2)
+            self.assertTrue(downgrade_calls[0].get("stream"))
+            self.assertNotIn("stream", downgrade_calls[1])
+        finally:
+            await client2.aclose()
+
+    async def test_429_retry_after_and_exponential_backoff(self):
+        from backend.engine.providers import direct_llm as mod
+
+        sleeps: list[float] = []
+        calls = {"n": 0}
+
+        def handle(_):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return httpx.Response(429, headers={"Retry-After": "1.5"}, json={"error": {"message": "rate limited"}})
+            if calls["n"] == 2:
+                return httpx.Response(429, json={"error": {"message": "rate limited"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        async def fake_sleep(delay: float) -> None:
+            sleeps.append(delay)
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        try:
+            with patch.object(mod, "_RATE_LIMIT_BASE_DELAY_SECONDS", 0.01), patch.object(
+                mod.asyncio, "sleep", side_effect=fake_sleep
+            ):
+                result = await provider.execute(context(
+                    {"providerId": PID, "outputMode": "text", "retries": 2},
+                    {"prompt": "hi"},
+                    output_ports=({"key": "prompt", "type": "text"},),
+                ))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(calls["n"], 3)
+            self.assertEqual(sleeps, [1.5, 0.02])
+        finally:
+            await client.aclose()
+
+    async def test_json_auto_continue_on_length_stitches_and_bounds(self):
+        calls: list[dict] = []
+
+        def handle_ok(request):
+            calls.append(json.loads(request.content))
+            if len(calls) == 1:
+                return httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": {"content": '{"storyboard": "第一段'}}]})
+            return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {"content": '第二段"}'}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle_ok), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=await settings())
+        try:
+            result = await provider.execute(context(
+                {"providerId": PID, "outputMode": "json", "autoContinueOnLength": True, "retries": 0},
+                {"prompt": "输出 JSON"},
+                output_ports=({"key": "storyboard", "type": "text"},),
+            ))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(result.outputs, {"storyboard": "第一段第二段"})
+            self.assertEqual(len(calls), 2)
+        finally:
+            await client.aclose()
+
+        bad_calls = {"n": 0}
+
+        def handle_bad(_):
+            bad_calls["n"] += 1
+            return httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": {"content": '{"storyboard": "断'}}]})
+
+        client2 = SafeHttpClient(transport=httpx.MockTransport(handle_bad), resolver=lambda *_: ["8.8.8.8"])
+        provider2 = DirectLlmProvider(http_client=client2, settings_repo=await settings())
+        try:
+            result2 = await provider2.execute(context(
+                {"providerId": PID, "outputMode": "json", "autoContinueOnLength": True, "retries": 2},
+                {"prompt": "输出 JSON"},
+                output_ports=({"key": "storyboard", "type": "text"},),
+            ))
+            self.assertEqual(result2.status, "failed")
+            self.assertEqual(result2.error_code, "LLM_OUTPUT_PARSE_FAILED")
+            self.assertEqual(bad_calls["n"], 2)
+        finally:
+            await client2.aclose()
+
+    async def test_fallback_provider_and_model_on_429(self):
+        backup_pid = "209422c3-c27f-4a92-acb3-93ee315b863d"
+        repo = await settings(base_url="https://primary.example/v1")
+        await repo.put_checked(
+            f"direct-llm-provider:{backup_pid}", 0,
+            {"name": "备用", "protocol": "openai-chat", "baseUrl": "https://backup.example/v1",
+             "allowLoopback": False, "apiKey": "sk-backup", "apiKeyEnv": "", "models": ["backup-model"], "enabled": True},
+        )
+        seen_hosts: list[tuple[str, str]] = []
+
+        def handle(request):
+            body = json.loads(request.content)
+            seen_hosts.append((request.url.host, body["model"]))
+            if request.url.host == "primary.example":
+                return httpx.Response(429, json={"error": {"message": "primary limited"}})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "备用成功"}}]})
+
+        client = SafeHttpClient(transport=httpx.MockTransport(handle), resolver=lambda *_: ["8.8.8.8"])
+        provider = DirectLlmProvider(http_client=client, settings_repo=repo)
+        try:
+            result = await provider.execute(context(
+                {
+                    "providerId": PID,
+                    "fallbackProviderId": backup_pid,
+                    "fallbackModel": "backup-fast",
+                    "outputMode": "text",
+                    "retries": 0,
+                },
+                {"prompt": "hi"},
+                output_ports=({"key": "prompt", "type": "text"},),
+            ))
+            self.assertEqual(result.status, "completed", result.error_message)
+            self.assertEqual(result.outputs, {"prompt": "备用成功"})
+            self.assertEqual(seen_hosts, [("primary.example", "group/my-chat"), ("backup.example", "backup-fast")])
+        finally:
+            await client.aclose()

@@ -307,7 +307,7 @@ function removeTelaStoryboard(snapshot) {
     ['const raw = inputs.shots;\nconst board = raw == null || raw === "" ? [] : raw;\nensure(Array.isArray(board) && board.length <= 60, "分镜必须是最多 60 项的列表");', 'ensure(inputs.shots == null || inputs.shots === "" || (Array.isArray(inputs.shots) && inputs.shots.length === 0), "Tela 不支持 shots/storyboard");'],
     ['ensure(typeof prompt === "string" && (board.length ? !prompt.trim() : prompt.trim()), "请仅填写一种：视频描述或分镜列表");\nensure(!board.length || (!referenceCount && !frameCount), "分镜模式不接收参考素材、首帧或尾帧");', 'ensure(typeof prompt === "string" && prompt.trim(), "请填写视频描述");'],
     ['const mode = board.length ? "storyboard" : referenceCount ?', 'const mode = referenceCount ?'],
-    ['ensure(board.length || (Number.isFinite(seconds) && seconds >= 3 && seconds <= 30 && Number.isInteger(frames)), "请填写 3–30 秒视频时长");', 'ensure(Number.isFinite(seconds) && seconds >= 3 && seconds <= 30 && Number.isInteger(frames), "请填写 3–30 秒视频时长");'],
+    ['ensure(board.length || (Number.isFinite(seconds) && seconds >= 1 && seconds <= 30 && Number.isInteger(frames)), "请填写 1–30 秒视频时长");', 'ensure(Number.isFinite(seconds) && seconds >= 1 && seconds <= 30 && Number.isInteger(frames), "请填写 1–30 秒视频时长");'],
     ['const rows = board.length ? board : [{prompt,seconds}];', 'const rows = [{prompt,seconds}];'],
     ['  ensure(!board.length || Array.from(source).length<=16000,"单镜描述最多 16000 字符");', ''],
     ['ensure(totalSeconds <= 300, "分镜总时长最多 300 秒");', 'ensure(totalSeconds <= 30, "视频时长最多 30 秒");'],

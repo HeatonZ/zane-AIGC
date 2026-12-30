@@ -31,6 +31,86 @@ from backend.engine.http_client import ExternalTransportError, SafeHttpClient
 
 from .common import _TEMPLATE_RE, _provider_failure, _safe_provider_message
 
+_RATE_LIMIT_BASE_DELAY_SECONDS = 2.0
+_RATE_LIMIT_MAX_DELAY_SECONDS = 30.0
+_RETRYABLE_FALLBACK_CODES = frozenset({
+    "EXTERNAL_CONNECT_ERROR",
+    "EXTERNAL_OUTCOME_UNKNOWN",
+    "LLM_REQUEST_FAILED",
+})
+
+
+def _parse_retry_after_seconds(response: httpx.Response, attempt: int) -> float:
+    if response.status_code == 429:
+        raw = response.headers.get("retry-after", "").strip()
+        if raw:
+            try:
+                value = float(raw)
+                if math.isfinite(value) and value > 0:
+                    return min(_RATE_LIMIT_MAX_DELAY_SECONDS, max(0.1, value))
+            except ValueError:
+                pass
+        return min(_RATE_LIMIT_MAX_DELAY_SECONDS, _RATE_LIMIT_BASE_DELAY_SECONDS * (2 ** attempt))
+    return 0.25 * (attempt + 1)
+
+
+def _parse_sse_openai_chat(raw_text: str) -> dict[str, Any] | None:
+    parts: list[str] = []
+    chunk_id = ""
+    finish_reason = ""
+    saw_chunk = False
+    for line in raw_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith(":") or not stripped.startswith("data:"):
+            continue
+        payload = stripped[5:].strip()
+        if not payload or payload == "[DONE]":
+            continue
+        try:
+            event = json.loads(payload)
+        except ValueError:
+            continue
+        if not isinstance(event, dict):
+            continue
+        saw_chunk = True
+        if not chunk_id and isinstance(event.get("id"), str):
+            chunk_id = event["id"]
+        choices = event.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            continue
+        choice = choices[0]
+        fr = choice.get("finish_reason")
+        if isinstance(fr, str) and fr:
+            finish_reason = fr
+        delta = choice.get("delta")
+        if not isinstance(delta, dict):
+            continue
+        content = delta.get("content")
+        if isinstance(content, str):
+            parts.append(content)
+        elif isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    parts.append(part["text"])
+    if not saw_chunk:
+        return None
+    return {
+        "id": chunk_id,
+        "choices": [{"message": {"content": "".join(parts)}, "finish_reason": finish_reason}],
+    }
+
+
+def _should_try_fallback(outcome: ProviderOutcome) -> bool:
+    if outcome.status != "failed":
+        return False
+    code = str(outcome.error_code or "")
+    if code in _RETRYABLE_FALLBACK_CODES:
+        return True
+    if code == "LLM_HTTP_ERROR":
+        msg = str(outcome.error_message or "")
+        return any(f"HTTP {status}" in msg for status in ("429", "500", "502", "503", "504", "524"))
+    return False
+
 
 class DirectLlmProvider:
     capability_id = "core.llm"
@@ -483,12 +563,45 @@ class DirectLlmProvider:
             if ctx.existing_receipt.state == ExternalReceiptState.COMPLETED and isinstance(ctx.existing_receipt.payload.get("outputs"), dict):
                 return ProviderOutcome(status="completed", outputs=ctx.existing_receipt.payload["outputs"], external_id=ctx.existing_receipt.external_id)
             return _provider_failure("EXTERNAL_OUTCOME_UNKNOWN", "已有模型提交回执，禁止盲目重发", outcome_unknown=True)
+        try:
+            await self.validate_config(ctx.config)
+        except ApiError as err:
+            return _provider_failure(str(err.code), _safe_provider_message(err.message))
+        primary_provider_id = str(ctx.config.get("providerId") or "default")
+        primary_model_override = ctx.config.get("model")
+        outcome = await self._execute_with_config(ctx, ctx.config)
+        fallback_provider_id = str(ctx.config.get("fallbackProviderId") or "").strip()
+        fallback_model = str(ctx.config.get("fallbackModel") or "").strip()
+        can_fallback = bool(
+            fallback_provider_id
+            and (fallback_provider_id != primary_provider_id or (fallback_model and fallback_model != str(primary_model_override or "")))
+        )
+        if can_fallback and _should_try_fallback(outcome) and not ctx.cancel_event.is_set():
+            log(
+                "warn",
+                "llm.fallback_used",
+                stepId=ctx.step_id,
+                primaryProviderId=primary_provider_id,
+                fallbackProviderId=fallback_provider_id,
+                errorCode=str(outcome.error_code or ""),
+            )
+            fallback_cfg = dict(ctx.config)
+            fallback_cfg["providerId"] = fallback_provider_id
+            if fallback_model:
+                fallback_cfg["model"] = fallback_model
+            else:
+                fallback_cfg.pop("model", None)
+            fallback_cfg.pop("fallbackProviderId", None)
+            fallback_cfg.pop("fallbackModel", None)
+            return await self._execute_with_config(ctx, fallback_cfg)
+        return outcome
+
+    async def _execute_with_config(self, ctx: ProviderContext, cfg: dict[str, Any]) -> ProviderOutcome:
         client = self._http
         owned_client = False
         request_allow_loopback = False
         try:
-            await self.validate_config(ctx.config)
-            base, protocol, token, model, allow_loopback = await self._provider_settings(ctx.config)
+            base, protocol, token, model, allow_loopback = await self._provider_settings(cfg)
             from backend.core.config import is_loopback_host
 
             request_allow_loopback = bool(allow_loopback and is_loopback_host(urlsplit(base).hostname or ""))
@@ -502,22 +615,23 @@ class DirectLlmProvider:
                 owned_client = True
             if client is None:
                 return _provider_failure("HTTP_CLIENT_UNAVAILABLE", "HTTP transport 未装配，无法调用直连模型")
-            retries = int(ctx.config.get("retries", 0))
-            mode = ctx.config.get("outputMode", "json")
+            retries = int(cfg.get("retries", 0))
+            mode = cfg.get("outputMode", "json")
+            auto_continue_on_length = bool(cfg.get("autoContinueOnLength", False))
             declared_keys = [
                 str(port["key"])
                 for port in ctx.output_ports
                 if isinstance(port, dict) and isinstance(port.get("key"), str)
             ]
             declared = set(declared_keys)
-            json_schema = self._parse_json_schema_config(ctx.config.get("jsonSchema")) if mode == "json" else None
+            json_schema = self._parse_json_schema_config(cfg.get("jsonSchema")) if mode == "json" else None
             system_parts = [
                 part for part in (
-                    str(ctx.config.get("systemPrompt") or ""),
-                    str(ctx.config.get("_resolvedSkillText") or ""),
+                    str(cfg.get("systemPrompt") or ""),
+                    str(cfg.get("_resolvedSkillText") or ""),
                 ) if part
             ]
-            user_prompt = self._render_template(str(ctx.config.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)
+            user_prompt = self._render_template(str(cfg.get("promptTemplate") or "{{input.prompt}}"), ctx.inputs)
             if mode == "json" and "json" not in ("\n".join(system_parts) + "\n" + user_prompt).lower():
                 if declared_keys:
                     system_parts.append(
@@ -528,6 +642,7 @@ class DirectLlmProvider:
 
             user_content = await self._multimodal_content(ctx, user_prompt, protocol)
             active_response_format: dict[str, Any] | None = None
+            stream_enabled = False
             if protocol == "anthropic":
                 endpoint = base if base.endswith("/messages") else f"{base}/messages"
                 headers = {"anthropic-version": "2023-06-01"}
@@ -535,7 +650,7 @@ class DirectLlmProvider:
                     headers["x-api-key"] = token
                 base_body: dict[str, Any] = {
                     "model": model,
-                    "max_tokens": int(ctx.config.get("maxTokens") or 4096),
+                    "max_tokens": int(cfg.get("maxTokens") or 4096),
                     "messages": [{"role": "user", "content": user_content}],
                 }
                 if system_parts:
@@ -548,10 +663,12 @@ class DirectLlmProvider:
                     messages.append({"role": "system", "content": "\n\n".join(system_parts)})
                 messages.append({"role": "user", "content": user_content})
                 base_body = {"model": model, "messages": messages}
-                if ctx.config.get("maxTokens") not in (None, ""):
-                    base_body["max_tokens"] = int(ctx.config["maxTokens"])
+                if cfg.get("maxTokens") not in (None, ""):
+                    base_body["max_tokens"] = int(cfg["maxTokens"])
                 if mode == "json":
                     active_response_format = self._build_response_format(json_schema)
+                if cfg.get("stream") is not False:
+                    stream_enabled = True
 
             response = None
             data: dict[str, Any] = {}
@@ -562,19 +679,24 @@ class DirectLlmProvider:
             prev_schema_sig: tuple[tuple[str, ...], tuple[str, ...]] | None = None
             repeated_schema_mismatch = False
             repair_messages: list[dict[str, str]] = []
+            continuation_used = False
+            stitched_prefix = ""
 
-            for attempt in range(retries + 1):
+            attempt = 0
+            while True:
                 request_body = deepcopy(base_body)
                 if repair_messages:
                     request_body["messages"] = list(request_body["messages"]) + repair_messages
                 if protocol == "openai-chat" and active_response_format is not None:
                     request_body["response_format"] = active_response_format
+                if protocol == "openai-chat" and stream_enabled:
+                    request_body["stream"] = True
 
                 while True:
                     response = await client.request(
                         "POST", endpoint, json_body=request_body, headers=headers,
                         cancel_event=ctx.cancel_event,
-                        timeout_seconds=float(ctx.config.get("timeoutSeconds", 120)),
+                        timeout_seconds=float(cfg.get("timeoutSeconds", 120)),
                         max_response_bytes=4 * 1024 * 1024, idempotent_retries=0,
                         allow_loopback=request_allow_loopback,
                     )
@@ -590,16 +712,33 @@ class DirectLlmProvider:
                         active_response_format = None
                         request_body.pop("response_format", None)
                         continue
+                    if (
+                        protocol == "openai-chat"
+                        and response.status_code in {400, 422}
+                        and request_body.get("stream") is True
+                    ):
+                        stream_enabled = False
+                        request_body.pop("stream", None)
+                        continue
                     break
 
                 if response.status_code in {408, 429, 500, 502, 503, 504, 524} and attempt < retries:
-                    await asyncio.sleep(0.25 * (attempt + 1))
+                    await asyncio.sleep(_parse_retry_after_seconds(response, attempt))
+                    attempt += 1
                     continue
                 if 200 <= response.status_code < 300:
-                    try:
-                        parsed_response = response.json()
-                    except ValueError:
-                        parsed_response = None
+                    parsed_response: Any = None
+                    content_type = response.headers.get("content-type", "").lower()
+                    raw_text = response.text or ""
+                    if protocol == "openai-chat" and (
+                        "text/event-stream" in content_type or raw_text.lstrip().startswith("data:")
+                    ):
+                        parsed_response = _parse_sse_openai_chat(raw_text)
+                    else:
+                        try:
+                            parsed_response = response.json()
+                        except ValueError:
+                            parsed_response = None
                     if isinstance(parsed_response, dict):
                         data = parsed_response
                         text = self._message_text(data, protocol)
@@ -607,9 +746,11 @@ class DirectLlmProvider:
                         if mode == "text":
                             if not text.strip() and attempt < retries:
                                 await asyncio.sleep(0.25 * (attempt + 1))
+                                attempt += 1
                                 continue
                             break
-                        parsed, reason = self._extract_json_object(text, declared)
+                        combined_text = (stitched_prefix + text) if stitched_prefix else text
+                        parsed, reason = self._extract_json_object(combined_text, declared)
                         if parsed is not None:
                             if not declared or set(parsed) == declared:
                                 parsed_json_outputs = parsed
@@ -626,20 +767,38 @@ class DirectLlmProvider:
                         else:
                             json_error = (reason, [], [])
                             prev_schema_sig = None
+                        if (
+                            auto_continue_on_length
+                            and not continuation_used
+                            and finish_reason in {"length", "max_tokens"}
+                            and text.strip()
+                        ):
+                            continuation_used = True
+                            stitched_prefix = text
+                            repair_messages = [
+                                {"role": "assistant", "content": text},
+                                {
+                                    "role": "user",
+                                    "content": "上一次 JSON 输出因达到长度上限被截断。请紧接着上述末尾继续输出剩余 JSON 内容，不要重复已输出部分，不要添加 Markdown 围栏或额外解释。",
+                                },
+                            ]
+                            continue
                         if attempt < retries and finish_reason not in {"length", "max_tokens"}:
                             _, err_msg = self._format_json_error(
-                                json_error[0], finish_reason, text, token,
+                                json_error[0], finish_reason, combined_text, token,
                                 missing=json_error[1], extra=json_error[2], expected=declared_keys,
                             )
                             fields_hint = f"顶层字段必须且仅包含：{', '.join(declared_keys)}。" if declared_keys else ""
                             repair_messages = [
-                                {"role": "assistant", "content": (text or "")[:2000] or "(empty)"},
+                                {"role": "assistant", "content": (combined_text or "")[:2000] or "(empty)"},
                                 {
                                     "role": "user",
                                     "content": f"上一次输出未通过校验（{err_msg}）。请重新输出：只返回一个合法的 JSON 对象，不要包含 Markdown 代码围栏或任何额外解释。{fields_hint}",
                                 },
                             ]
+                            stitched_prefix = ""
                             await asyncio.sleep(0.25 * (attempt + 1))
+                            attempt += 1
                             continue
                 break
             assert response is not None
