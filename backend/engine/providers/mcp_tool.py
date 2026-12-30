@@ -24,7 +24,7 @@ import httpx
 from PIL import Image, UnidentifiedImageError
 
 from backend.core.errors import ApiError
-from backend.engine.contracts import ProviderContext, ProviderOutcome
+from backend.engine.contracts import ExternalReceiptState, ProviderContext, ProviderOutcome
 from backend.engine.http_client import ExternalTransportError, SafeHttpClient
 
 from .common import (
