@@ -293,7 +293,7 @@ export function buildH3StructuredPromptBlock({
 } = {}) {
   const mode = resolveH3Mode({ useFirstFrameLock, hasLastFrame, refEntries, voiceRefEntries, allowHybridMode });
   const isRefFamily = mode === "ref2va" || mode === "i2va_ref2va";
-  const effectiveDuration = Math.max(2, Number(durationSec) || 12).toFixed(2);
+  const effectiveDuration = Math.max(1, Number(durationSec) || 12).toFixed(2);
   const soundscape = "Crisp diegetic ambient atmosphere, realistic physical foley (footsteps, cloth rustle, prop impacts, subtle breaths), no repeated dialogue.";
   const nonDiegeticMusic = allowBackgroundMusic
     ? "Subtle cinematic underscore matching the emotional arc."

@@ -26,14 +26,14 @@ export function audioMode(inputs, entries) {
 }
 
 export function frameDuration(seconds) {
-  return (5 + Math.ceil((Math.ceil(Math.max(2, seconds) * 24) - 5) / 17) * 17) / 24;
+  return (5 + Math.ceil((Math.ceil(Math.max(1, seconds) * 24) - 5) / 17) * 17) / 24;
 }
 
 export function recommendedSecondsForAudio(audioDurationSec, { padSec = 0.4, leadInSec = 0, minSeconds = 3, maxSeconds = 30 } = {}) {
   const safeAudio = Number.isFinite(Number(audioDurationSec)) ? Math.max(0, Number(audioDurationSec)) : 0;
   const safePad = Number.isFinite(Number(padSec)) ? Math.max(0, Number(padSec)) : 0.4;
   const safeLeadIn = Number.isFinite(Number(leadInSec)) ? Math.max(0, Math.min(1.5, Number(leadInSec))) : 0;
-  const safeMin = Math.max(2, Math.round(Number(minSeconds) || 3));
+  const safeMin = Math.max(1, Math.round(Number(minSeconds) || 3));
   const safeMax = Math.max(safeMin, Math.round(Number(maxSeconds) || 30));
   const requiredSeconds = safeLeadIn + safeAudio + safePad;
   for (let s = safeMin; s <= safeMax; s += 1) {

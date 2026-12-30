@@ -280,29 +280,29 @@ describe("produce_segment 显式空 dialogue 与最短时长", () => {
     expect(dry.outputs.sceneInputsPreview.prompt).not.toContain("归我，还是归族里");
   });
 
-  test("target_seconds < 2 在 dry_run 预检即拒绝并点名 target_seconds；2 秒通过", async () => {
+  test("target_seconds < 1 在 dry_run 预检即拒绝并点名 target_seconds；1 秒通过", async () => {
     const { mock } = makeMock();
     const { pkg } = await seedStoredSegment(mock, storedDialogueSegment());
 
-    for (const bad of [1.9, 1, "abc"]) {
+    for (const bad of [0.9, 0, "abc"]) {
       await expect(
         pkg.run({
           action: "produce_segment",
           inputs: { ...explicitEmptyInputs, target_seconds: bad, dry_run: true },
         }),
-      ).rejects.toThrow(new RegExp(`\\[PREFLIGHT:INVALID_TARGET_SECONDS\\].*target_seconds=${String(bad).replace(".", "\\.")}.*2–30`));
+      ).rejects.toThrow(new RegExp(`\\[PREFLIGHT:INVALID_TARGET_SECONDS\\].*target_seconds=${String(bad).replace(".", "\\.")}.*1–30`));
     }
 
     const ok = await pkg.run({
       action: "produce_segment",
-      inputs: { ...explicitEmptyInputs, target_seconds: 2, dry_run: true },
+      inputs: { ...explicitEmptyInputs, target_seconds: 1, dry_run: true },
     });
-    expect(ok.outputs.sceneInputsPreview.time).toBe(2);
+    expect(ok.outputs.sceneInputsPreview.time).toBe(1);
   });
 
-  test("未传 target_seconds 而存档目标时长为 2 秒时，提交视频场景的下限保持 2 秒", async () => {
+  test("未传 target_seconds 而存档目标时长为 1 秒时，提交视频场景的下限保持 1 秒", async () => {
     const { mock } = makeMock();
-    const seg = { ...storedDialogueSegment(), target_seconds: 2 };
+    const seg = { ...storedDialogueSegment(), target_seconds: 1 };
     const { pkg } = await seedStoredSegment(mock, seg);
     const dry = await pkg.run({
       action: "produce_segment",
@@ -313,19 +313,19 @@ describe("produce_segment 显式空 dialogue 与最短时长", () => {
         dry_run: true,
       },
     });
-    expect(dry.outputs.sceneInputsPreview.time).toBe(2);
+    expect(dry.outputs.sceneInputsPreview.time).toBe(1);
   });
 
-  test("target_seconds=2 的 mock 出片时钟按 2 秒计帧（仅验证预检与时钟，不代表真实 H3 结果）", async () => {
+  test("target_seconds=1 的 mock 出片时钟按 1 秒计帧（仅验证预检与时钟，不代表真实 H3 结果）", async () => {
     const { mock } = makeMock();
     const { pkg } = await seedStoredSegment(mock, storedDialogueSegment());
     await pkg.run({
       action: "produce_segment",
-      inputs: { ...explicitEmptyInputs, target_seconds: 2 },
+      inputs: { ...explicitEmptyInputs, target_seconds: 1 },
     });
     const video = mock.sceneCalls.find((call) => call.scene === "video");
-    expect(video.inputValues.time).toBe(2);
+    expect(video.inputValues.time).toBe(1);
     const prepared = mock.exportPlans.find((plan) => plan.kind === "segment-audio" && plan.phase === "prepare");
-    expect(prepared.targetDurationSec).toBe(56 / 24);
+    expect(prepared.targetDurationSec).toBe(39 / 24);
   });
 });

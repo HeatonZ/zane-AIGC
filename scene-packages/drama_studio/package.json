@@ -200,7 +200,7 @@
         "label": "目标时长（秒）",
         "required": false,
         "defaultValue": 12,
-        "placeholder": "分段默认 12 秒（范围 2–30）；策划阶段单集时长建议改用 episode_seconds（15–600 秒）"
+        "placeholder": "分段默认 12 秒（范围 1–30）；策划阶段单集时长建议改用 episode_seconds（15–600 秒）"
       },
       {
         "key": "episode_seconds",
