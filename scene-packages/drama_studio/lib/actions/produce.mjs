@@ -387,6 +387,11 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     && hasSequentialKeyframes
     && plannedSeg.panel_keyframes.length <= 4
     && plannedSeg.panel_keyframes.length <= availPanelRefSlots;
+  const firstFrameLocksStoryboard = useFirstFrameRefsFirstPanel && !isPerPanelRoute
+    && !isMultiPanelSheet && Boolean(videoStoryboardImage)
+    && (!explicitKeyframeRef || sameImageSource(explicitKeyframeRef, videoStoryboardImage))
+    && (!hasSequentialKeyframes || sameImageSource(plannedSeg.panel_keyframes[0].ref, videoStoryboardImage))
+    && (!segmentKeyframeImage || sameImageSource(segmentKeyframeImage, videoStoryboardImage));
   const tailRefEntries = (useFirstFrameLock && !keepRefsWithFirstFrame)
     ? []
     : [
@@ -398,7 +403,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
               name: `${segment}-镜${Number(kf.panelIndex) || (idx + 1)}`,
               label: `第 ${Number(kf.panelIndex) || (idx + 1)} 镜全画幅构图参考图（${segment} 镜${Number(kf.panelIndex) || (idx + 1)}）`,
             }))
-          : (videoStoryboardImage && !isPerPanelRoute
+          : (videoStoryboardImage && !isPerPanelRoute && !firstFrameLocksStoryboard
             ? [{ ref: videoStoryboardImage, role: "storyboard", name: segment, label: `本段分镜参考图（${segment}）` }]
             : [])),
         ...(prevLastFrame && !isPerPanelRoute
@@ -413,9 +418,15 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const headBudget = Math.max(0, 9 - tailRefEntries.length);
   const explicitRefs = candidateOnly ? [...(retake.cast || []), ...(retake.location || []), ...(retake.props || [])] : [];
   const isExplicit = (ref) => explicitRefs.some(item => item.assetId === ref?.assetId && item.assetVersion === ref?.assetVersion);
-  const allowedHeads = headRefEntries.filter(entry => !(videoStoryboardImage && sameImageSource(entry.ref, videoStoryboardImage)));
+  const allowedHeads = headRefEntries.filter(entry =>
+    !(videoStoryboardImage && sameImageSource(entry.ref, videoStoryboardImage))
+    && !(useFirstFrameRefsFirstPanel && !isPerPanelRoute && explicitKeyframeRef && sameImageSource(entry.ref, explicitKeyframeRef)),
+  );
   if (explicitRefs.length) allowedHeads.sort((a, b) => Number(isExplicit(b.ref)) - Number(isExplicit(a.ref)));
-  const refEntries = (useFirstFrameLock && !keepRefsWithFirstFrame) ? [] : [...allowedHeads.slice(0, headBudget), ...tailRefEntries];
+  const rawRefEntries = (useFirstFrameLock && !keepRefsWithFirstFrame) ? [] : [...allowedHeads.slice(0, headBudget), ...tailRefEntries];
+  const refEntries = (useFirstFrameRefsFirstPanel && !isPerPanelRoute && explicitKeyframeRef)
+    ? rawRefEntries.filter(entry => !sameImageSource(entry.ref, explicitKeyframeRef))
+    : rawRefEntries;
   // The same pinned image may also exist in an inherited slot or the prior tail.
   // Canonicalize every occurrence before delivery to the child asset resolver.
   const assetRefs = refEntries.map(({ ref }) =>
