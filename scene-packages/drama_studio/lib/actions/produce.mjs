@@ -559,8 +559,6 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const boundVoicesUsed = voiceRefEntries
     .filter((entry) => entry.source === "character_bound")
     .map((entry) => entry.name);
-  // Timbre references belong exclusively to the audio.cpp voice executor.
-  const audioRefsForPrompt = [];
   const characterRefEntries = refEntries.filter((entry) => entry.role === "character");
   const hasStoredDialogueEntries = Array.isArray(plannedSeg?.dialogue_entries) && plannedSeg.dialogue_entries.length > 0;
   const storedDialogueEntries = hasStoredDialogueEntries ? plannedSeg.dialogue_entries : [];
@@ -577,19 +575,52 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     : (hasStoredDialogueEntries
       ? (storedEntrySpeakers.length ? storedEntrySpeakers : plannedSeg?.speakers)
       : (derivedSpeakers.length ? derivedSpeakers : plannedSeg?.speakers));
-  const dialogueInfo = buildCharacterDialogueBlock({
+  const prelimDialogueInfo = buildCharacterDialogueBlock({
     dialogueInput: inputs.dialogue,
     plannedDialogueLines: explicitEmptyDialogue ? [] : storedDialogueSource,
     plannedSpeakers: explicitEmptyDialogue ? [] : storedSpeakersSource,
-    voiceRefEntries: audioRefsForPrompt,
+    voiceRefEntries: [],
     characterRefEntries,
     allowNarration: formatPreset.allowNarration === true,
     allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
   });
-  const segmentAudioMode = audioMode(inputs, dialogueInfo.entries);
+  const segmentAudioMode = audioMode(inputs, prelimDialogueInfo.entries);
   if (isPerPanelRoute && segmentAudioMode === "native") {
     throw new Error("NATIVE_AUDIO_PANEL_UNSUPPORTED: per_panel 逐格出片暂不支持 H3 原生音轨拼接，请改用 first_panel/ref2va 单次生成或 audio_mode=external");
   }
+  // External/silent/script keep timbre references strictly inside audio.cpp.
+  // Native H3 I2V passes matching speaker voice references as <Audio 1..N>
+  // only when the shot actually has dialogue/OS entries (silent Foley shots
+  // omit audio_references so H3 produces pure ambience/foley without speech).
+  const audioRefsForPrompt = (() => {
+    if (segmentAudioMode !== "native" || !prelimDialogueInfo.entries.length) return [];
+    const picked = [];
+    const seen = new Set();
+    for (const entry of prelimDialogueInfo.entries) {
+      const matched = entry?.speaker ? matchSpeakerToIndexedRef(entry.speaker, voiceRefEntries) : null;
+      const candidate = matched ? matched.entry : null;
+      if (!candidate) continue;
+      const vid = assetRefIdentity(candidate.ref);
+      if (!vid || seen.has(vid)) continue;
+      seen.add(vid);
+      picked.push(candidate);
+    }
+    if (!picked.length && prelimDialogueInfo.entries.some((e) => !e?.speaker)) {
+      return voiceRefEntries;
+    }
+    return picked;
+  })();
+  const dialogueInfo = audioRefsForPrompt.length
+    ? buildCharacterDialogueBlock({
+      dialogueInput: inputs.dialogue,
+      plannedDialogueLines: explicitEmptyDialogue ? [] : storedDialogueSource,
+      plannedSpeakers: explicitEmptyDialogue ? [] : storedSpeakersSource,
+      voiceRefEntries: audioRefsForPrompt,
+      characterRefEntries,
+      allowNarration: formatPreset.allowNarration === true,
+      allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
+    })
+    : prelimDialogueInfo;
   const voiceBindings = dialogueVoiceBindings(dialogueInfo.entries, voiceRefEntries);
   const missingVoiceSpeakers = [...new Set(voiceBindings.filter(b => !b.reference && b.speaker).map(b => b.speaker))];
   const voiceAlignmentWarnings = segmentAudioMode === "external" && missingVoiceSpeakers.length
@@ -949,6 +980,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   }
 
   sceneInputs.audio = segmentAudioMode === "native" ? "native" : "none";
+  if (segmentAudioMode === "native" && audioRefsForPrompt.length > 0) {
+    sceneInputs.audio_references = audioRefsForPrompt.map((entry) => entry.ref);
+  }
   if (segmentAudioMode !== "native") sceneInputs.prompt = silentH3Prompt(sceneInputs.prompt, { stripDialogue: !passDialogueToH3, forcedAudio: useForcedAudio });
   if (inputs.dry_run === true) {
     const segAssetCoverage = auditEpisodeAssetCoverage({
@@ -1002,7 +1036,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         mode,
         hasFirstFrame,
         refCount: assetRefs.length,
-        audioRefCount: 0,
+        audioRefCount: audioRefsForPrompt.length,
         promptLength: sceneInputs.prompt.length,
         prompt: sceneInputs.prompt,
       },
@@ -1523,7 +1557,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     audioMode: segmentAudioMode,
     lipSyncMode: effectiveLipSyncMode,
     voiceReuse: voiceReuseInfo,
-    audioRefCount: 0,
+    audioRefCount: audioRefsForPrompt.length,
     audioReceipt: segmentAudioReceipt,
     mode: isFirstFrameRefsRoute ? "I2VA_Ref2VA" : (extractGenerationMode(outputs) || (useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA"))),
     productionRoute,

@@ -121,23 +121,39 @@ class H3NoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay.error_code, "H3_NATIVE_AUDIO_FORBIDDEN")
         self.assertEqual(len(manager.calls), calls_before)
 
-    async def test_h3_audio_references_rejected_for_both_modes(self):
-        for mode in ("none", "native"):
-            with self.subTest(mode=mode):
-                self.run_id = uuid4()
-                files_dir = self.root / "runs" / str(self.run_id) / "inputs" / "files"
-                files_dir.mkdir(parents=True, exist_ok=True)
-                voice = files_dir / "voice.wav"
-                voice.write_bytes(b"RIFF1111WAVEfmt ")
-                provider, manager = await self.h3(self.video())
-                result = await provider.execute(self._ctx("ref2va", inputs={
-                    "frames": 73,
-                    "audio": mode,
-                    "audio_reference": {"items": [{"type": "path", "value": str(voice)}]},
-                }))
-                self.assertEqual(result.error_code, "H3_NATIVE_AUDIO_FORBIDDEN")
-                self.assertEqual(manager.calls, [])
-                self.assertIsNone(self._marker())
+    async def test_h3_audio_references_rejected_for_none_and_allowed_for_native(self):
+        self.run_id = uuid4()
+        files_dir = self.root / "runs" / str(self.run_id) / "inputs" / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        voice = files_dir / "voice.wav"
+        voice.write_bytes(b"RIFF1111WAVEfmt ")
+        provider, manager = await self.h3(self.video())
+        rejected = await provider.execute(self._ctx("ref2va", inputs={
+            "frames": 73,
+            "audio": "none",
+            "audio_reference": {"items": [{"type": "path", "value": str(voice)}]},
+        }))
+        self.assertEqual(rejected.error_code, "H3_NATIVE_AUDIO_FORBIDDEN")
+        self.assertEqual(manager.calls, [])
+        self.assertIsNone(self._marker())
+
+        self.run_id = uuid4()
+        files_dir = self.root / "runs" / str(self.run_id) / "inputs" / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        voice2 = files_dir / "voice.wav"
+        voice2.write_bytes(b"RIFF1111WAVEfmt ")
+        provider2, manager2 = await self.h3(self.video(audio=True))
+        allowed = await provider2.execute(self._ctx("ref2va", inputs={
+            "frames": 73,
+            "audio": "native",
+            "audio_reference": {"items": [{"type": "path", "value": str(voice2)}]},
+        }))
+        self.assertEqual(allowed.status, "completed", allowed.error_message)
+        fields = manager2.calls[-1][2]["fields"]
+        self.assertEqual(fields.get("audio"), "generate")
+        self.assertEqual(len(fields.get("refs") or []), 1)
+        self.assertEqual(allowed.outputs["meta"]["audio"], "native")
+        self.assertEqual(allowed.outputs["meta"]["audioStreamCount"], 1)
 
     async def test_reproduction_merged_invalid_audio_cannot_bypass(self):
         provider, manager = await self.h3(self.video())
@@ -264,7 +280,7 @@ class H3NoneTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay.error_code, "H3_NATIVE_AUDIO_FORBIDDEN")
         self.assertEqual(len(manager.calls), calls_before)
 
-    async def test_non_h3_native_audio_reference_rejected(self):
+    async def test_non_h3_native_audio_reference_passes_through_as_generate(self):
         files_dir = self.root / "runs" / str(self.run_id) / "inputs" / "files"
         files_dir.mkdir(parents=True, exist_ok=True)
         voice = files_dir / "voice.wav"
@@ -275,9 +291,12 @@ class H3NoneTests(unittest.IsolatedAsyncioTestCase):
             "audio": "native",
             "audio_reference": {"items": [{"type": "path", "value": str(voice)}]},
         }))
-        self.assertEqual(result.error_code, "H3_NATIVE_AUDIO_FORBIDDEN")
-        self.assertEqual(manager.calls, [])
-        self.assertIsNone(self._marker())
+        self.assertEqual(result.status, "completed", result.error_message)
+        fields = manager.calls[-1][2]["fields"]
+        self.assertEqual(fields.get("audio"), "generate")
+        self.assertEqual(len(fields.get("refs") or []), 1)
+        self.assertEqual(result.outputs["meta"]["audio"], "native")
+        self.assertEqual(result.outputs["meta"]["audioStreamCount"], 1)
 
     async def test_non_h3_generate_with_audio_reference_keeps_legacy_semantics(self):
         files_dir = self.root / "runs" / str(self.run_id) / "inputs" / "files"

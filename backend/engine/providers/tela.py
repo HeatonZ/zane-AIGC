@@ -355,11 +355,11 @@ class TelaProvider:
                     h3_audio_mode = "forced"
                 else:
                     raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "H3 audio 仅支持 none、native（generate 兼容为 native）或 forced")
-                if media_items(active_inputs.get("audio_reference")):
-                    raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "H3 不接受参考音频；对白音色只属于 audio.cpp 外轨")
+                if h3_audio_mode != "native" and media_items(active_inputs.get("audio_reference")):
+                    raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "H3 仅 audio=native 模式允许传入参考音频")
                 active_inputs["audio"] = h3_audio_mode
-            elif (native_audio or forced_audio) and media_items(active_inputs.get("audio_reference")):
-                raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "native/forced 音画模式不接受参考音频")
+            elif forced_audio and media_items(active_inputs.get("audio_reference")):
+                raise ApiError(400, "H3_NATIVE_AUDIO_FORBIDDEN", "forced 音画模式不接受参考音频")
             kind = "image" if role == "image" else "video"
             # 请求验证及幂等回执检查完成前，不启动或切换 GPU 模型。
             if self._artifacts_root is None:
@@ -400,7 +400,7 @@ class TelaProvider:
                 (kind == "video" and frames is not None and (not isinstance(frames, int) or frames < 5 or frames > 10000)) or \
                 (role == "fl2va" and (references or guides or audio_refs)) or (role == "ref2va" and last_frames) or \
                 (audio == "forced" and not guides and not sounds) or (sounds and audio != "forced") or \
-                (audio_refs and audio is not None and audio != "generate"):
+                (audio_refs and audio is not None and audio not in ("generate", "native")):
                 raise ApiError(400, "TELA_INVALID_INPUT", "Tela 帧数、角色与媒体组合不匹配")
             if kind == "video" and frames is None:
                 raise ApiError(400, "TELA_INVALID_INPUT", "Tela serve 视频必须显式提供 frames")

@@ -53,12 +53,15 @@ async function setup() {
   };
 }
 
-test("native dry_run reports native scene input and keeps <d> dialogue in the H3 prompt", async () => {
+test("native dry_run reports native scene input, passes matching voice refs, and keeps <d> dialogue in the H3 prompt", async () => {
   const { pkg, mock, inputs } = await setup();
   const dry = await pkg.run({ action: "produce_segment", inputs: { ...inputs, dry_run: true } });
   expect(dry.outputs.audioMode).toBe("native");
   expect(dry.outputs.sceneInputsPreview.audio).toBe("native");
-  expect(dry.outputs.sceneInputsPreview.audioRefCount).toBe(0);
+  expect(dry.outputs.sceneInputsPreview.audioRefCount).toBe(2);
+  expect(dry.outputs.sceneInputsPreview.prompt).toContain("<Audio 1>");
+  expect(dry.outputs.sceneInputsPreview.prompt).toContain("<Audio 2>");
+  expect(dry.outputs.sceneInputsPreview.prompt).toContain("non_diegetic_music: N/A");
   expect(dry.outputs.sceneInputsPreview.prompt).toContain("<d>");
   expect(dry.outputs.sceneInputsPreview.prompt).toContain("第一句。第二句。");
   expect(dry.outputs.sceneInputsPreview.prompt).toContain("尾句不可截断。");
@@ -66,19 +69,25 @@ test("native dry_run reports native scene input and keeps <d> dialogue in the H3
   expect(mock.sceneCalls).toHaveLength(0);
 });
 
-test("native produce skips voice/audio.cpp mix and records the H3 native audio receipt", async () => {
+test("native produce skips voice/audio.cpp mix, passes speaking voice refs, and records the H3 native audio receipt", async () => {
   const { pkg, mock, order, inputs } = await setup();
   const result = await pkg.run({ action: "produce_segment", inputs, runId: "native-parent" });
   expect(order.map(([key]) => key)).toEqual(["video", "video-keyframes"]);
   expect(order.some(([key]) => key === "voice" || key === "prepare" || key === "mix")).toBe(false);
   const video = mock.sceneCalls.find((call) => call.scene === "video").inputValues;
   expect(video.audio).toBe("native");
-  expect(video.audio_references).toBeUndefined();
+  expect(video.audio_references).toEqual([
+    { assetId: "voice-a", assetVersion: 1 },
+    { assetId: "voice-b", assetVersion: 1 },
+  ]);
+  expect(video.prompt).toContain("<Audio 1>");
+  expect(video.prompt).toContain("<Audio 2>");
   expect(video.prompt).toContain("<d>");
   expect(video.prompt).toContain("第一句。第二句。");
   expect(video.prompt).not.toContain("外轨无声拍摄");
   expect(result.outputs.result[0]).toContain("/media/raw.mp4");
   expect(result.outputs.receipt.audioMode).toBe("native");
+  expect(result.outputs.receipt.audioRefCount).toBe(2);
   expect(result.outputs.receipt.audioReceipt).toEqual({ mode: "native", source: "h3_native", rawAudioStreamCount: 1 });
   expect(mock.sceneCalls.some((call) => call.scene === "audio_review" || call.scene === "visual_review")).toBe(false);
   const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
@@ -86,6 +95,28 @@ test("native produce skips voice/audio.cpp mix and records the H3 native audio r
   expect(record.audioReceipt).toEqual({ mode: "native", source: "h3_native", rawAudioStreamCount: 1 });
   expect(record.takes.at(-1).audioMode).toBe("native");
   expect(record.status).toBe("completed");
+});
+
+test("native produce filters voice refs to speakers only and omits audio_references for silent foley shots", async () => {
+  const { pkg, mock, inputs } = await setup();
+  const single = await pkg.run({
+    action: "produce_segment",
+    inputs: { ...inputs, segment: "s02", dialogue: [{ speaker: "B", line: "只有我开口。" }], dry_run: true },
+  });
+  expect(single.outputs.sceneInputsPreview.audioRefCount).toBe(1);
+  expect(single.outputs.sceneInputsPreview.prompt).toContain("<Audio 1>");
+  expect(single.outputs.sceneInputsPreview.prompt).not.toContain("<Audio 2>");
+
+  const silent = await pkg.run({
+    action: "produce_segment",
+    inputs: { ...inputs, segment: "s03", brief: "手推黑曜石印章过桌面，轻叩木桌。", dialogue: [] },
+    runId: "native-silent-foley",
+  });
+  const videoCall = mock.sceneCalls.find((call) => call.scene === "video").inputValues;
+  expect(videoCall.audio).toBe("native");
+  expect(videoCall.audio_references).toBeUndefined();
+  expect(silent.outputs.receipt.audioRefCount).toBe(0);
+  expect(silent.outputs.receipt.audioReceipt).toEqual({ mode: "native", source: "h3_native", rawAudioStreamCount: 1 });
 });
 
 test("per_panel route rejects native audio before any scene call", async () => {
