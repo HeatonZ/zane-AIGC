@@ -630,6 +630,14 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
   const bgmVolume = inputs.bgm_volume != null && Number.isFinite(Number(inputs.bgm_volume))
     ? Number(inputs.bgm_volume)
     : undefined;
+  const ALLOWED_ROOM_TONES = new Set(["none", "quiet_room", "night_exterior", "tension_drone"]);
+  const rawRoomTone = typeof inputs.room_tone === "string" ? inputs.room_tone.trim().toLowerCase() : "";
+  if (rawRoomTone && !ALLOWED_ROOM_TONES.has(rawRoomTone)) {
+    throw new Error(`INVALID_ROOM_TONE: room_tone 仅支持 none/quiet_room/night_exterior/tension_drone，收到 ${rawRoomTone}`);
+  }
+  const hasVerifiedExternalAudio = planSegments.some((seg) => seg && seg.audioMode === "external" && seg.audioTicket);
+  const roomTone = rawRoomTone
+    || (hasVerifiedExternalAudio && !bgmAudio && keepOriginalAudio !== false ? "quiet_room" : "none");
   const hasClippingRisk = segments.some((segId) => {
     const seg = target.segments?.[segId];
     return Boolean(seg?.qc?.audio?.clippingRisk === true || seg?.qc?.clippingRisk === true);
@@ -639,7 +647,7 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
     : null;
   const audioLimiter = typeof inputs.audio_limiter === "boolean"
     ? inputs.audio_limiter
-    : ((hasClippingRisk || bgmAudio || normalizedSfx.length > 0 || normalizedDub.length > 0 || normalizedOverlays.length > 0 || normalizedFx.length > 0 || autoJCutSec > 0) ? true : undefined);
+    : ((hasClippingRisk || bgmAudio || (roomTone && roomTone !== "none") || normalizedSfx.length > 0 || normalizedDub.length > 0 || normalizedOverlays.length > 0 || normalizedFx.length > 0 || autoJCutSec > 0) ? true : undefined);
 
   const rawReviewGate = typeof inputs.review_gate === "string" ? inputs.review_gate.trim().toLowerCase() : "";
   if (rawReviewGate && rawReviewGate !== "none" && rawReviewGate !== "agent_auto" && rawReviewGate !== "full") {
@@ -696,6 +704,7 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
     ...(normalizedSfx.length ? { sfxTracks: normalizedSfx.map(({ audio, startSec, volume }) => ({ audio, startSec, volume })) } : {}),
     ...(normalizedDub.length ? { dubTracks: normalizedDub.map(({ audio, startSec, durationSec, volume, replaceMode }) => ({ audio, startSec, ...(durationSec != null ? { durationSec } : {}), volume, replaceMode })) } : {}),
     ...(audioLimiter !== undefined ? { audioLimiter } : {}),
+    ...(roomTone && roomTone !== "none" ? { roomTone } : {}),
   };
 
   return {

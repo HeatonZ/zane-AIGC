@@ -93,10 +93,19 @@ def effective_episode_audio_cuts(
     return {"effectiveJCutSec": effective_j, "effectiveLCutSec": effective_l}
 
 
+ROOM_TONE_PRESETS: dict[str, str] = {
+    "quiet_room": "anoisesrc=color=brown:r=48000:a=0.008,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,highpass=f=45,lowpass=f=220",
+    "night_exterior": "anoisesrc=color=pink:r=48000:a=0.006,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,highpass=f=60,lowpass=f=460",
+    "tension_drone": "anoisesrc=color=brown:r=48000:a=0.014,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,highpass=f=36,lowpass=f=135",
+}
+
+
 def needs_nle_pipeline(plan: dict[str, Any]) -> bool:
-    """Return True when the episode compose plan requests trimming, J/L-cut, FX, dubbing, overlays, audio mixing, or peak limiting."""
+    """Return True when the episode compose plan requests trimming, J/L-cut, FX, dubbing, overlays, room tone, audio mixing, or peak limiting."""
     if not isinstance(plan, dict):
         return False
+    if str(plan.get("roomTone") or "").strip().lower() in ROOM_TONE_PRESETS:
+        return True
     if plan.get("keepOriginalAudio") is False:
         return True
     if plan.get("audioLimiter") is True:
@@ -392,6 +401,7 @@ def build_episode_ffmpeg_args(
     sfx_tracks: list[EpisodeSfxSpec] | None = None,
     dub_tracks: list[EpisodeDubSpec] | None = None,
     audio_limiter: bool = True,
+    room_tone: str = "none",
     font_path: str | None = None,
     filter_script_path: Path | None = None,
 ) -> tuple[list[str], float]:
@@ -546,6 +556,18 @@ def build_episode_ffmpeg_args(
         orig_a_label = "acat_duck"
 
     audio_mix_labels: list[str] = [f"[{orig_a_label}]"]
+    safe_room_tone = str(room_tone or "none").strip().lower()
+    if safe_room_tone in ROOM_TONE_PRESETS:
+        rt_fade = min(0.3, max(0.05, total_duration * 0.08))
+        rt_fade_out_st = max(0.0, total_duration - rt_fade)
+        filters.append(
+            f"{ROOM_TONE_PRESETS[safe_room_tone]},"
+            f"atrim=start=0:duration={total_duration:.3f},asetpts=PTS-STARTPTS,"
+            f"afade=t=in:st=0:d={rt_fade:.3f},"
+            f"afade=t=out:st={rt_fade_out_st:.3f}:d={rt_fade:.3f}"
+            f"[aroom]"
+        )
+        audio_mix_labels.append("[aroom]")
     if bgm_input_idx is not None:
         bgm_vol = max(0.0, min(2.0, float(bgm_volume)))
         fade_dur = min(0.8, max(0.2, total_duration * 0.1))
@@ -558,7 +580,16 @@ def build_episode_ffmpeg_args(
             f"afade=t=out:st={fade_st:.3f}:d={fade_dur:.3f}"
             f"[abgm]"
         )
-        audio_mix_labels.append("[abgm]")
+        has_dialogue_bed = keep_original_audio or bool(dub_list)
+        if has_dialogue_bed:
+            filters.append(f"[{orig_a_label}]asplit=2[adlg_main][adlg_sc]")
+            filters.append(
+                "[abgm][adlg_sc]sidechaincompress=threshold=0.03:ratio=5:attack=15:release=250[abgm_duck]"
+            )
+            audio_mix_labels[0] = "[adlg_main]"
+            audio_mix_labels.append("[abgm_duck]")
+        else:
+            audio_mix_labels.append("[abgm]")
 
     for s_pos, (in_idx, sfx) in enumerate(sfx_indices):
         delay_ms = max(0, int(round(max(0.0, sfx.start_sec) * 1000)))

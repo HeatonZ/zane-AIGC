@@ -374,5 +374,32 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured[captured.index("--text-chunk-size") + 1], "80")
         self.assertEqual(captured[captured.index("--text-chunk-mode") + 1], "endline")
 
+    async def test_voice_clone_forwards_emotion_and_freeform_instruct(self):
+        captured_emo = []
+        async def spawn_emo(argv, **_kw):
+            captured_emo.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn_emo):
+            res_emo = await self.provider().execute(
+                self.ctx(inputs={**self.inputs, "mode": "voice_clone", "reference_text": "参考句子", "emotion": "冷笑"})
+            )
+        self.assertEqual(res_emo.status, "completed", res_emo.error_message)
+        self.assertIn("template_name=emotion", captured_emo)
+        self.assertIn("emotion=冷笑", captured_emo)
+
+        captured_ins = []
+        async def spawn_ins(argv, **_kw):
+            captured_ins.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn_ins):
+            res_ins = await self.provider().execute(
+                self.ctx(inputs={**self.inputs, "mode": "voice_clone", "reference_text": "参考句子", "instruct": "压低声音、语尾微颤"})
+            )
+        self.assertEqual(res_ins.status, "completed", res_ins.error_message)
+        self.assertIn("template_name=freeform", captured_ins)
+        self.assertIn("instruct=压低声音、语尾微颤", captured_ins)
+
 if __name__ == "__main__":
     unittest.main()

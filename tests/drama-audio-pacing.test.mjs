@@ -90,12 +90,19 @@ describe("drama_studio audio & pacing upgrades", () => {
     const vbSrc = readFileSync("scene-packages/drama_studio/lib/actions/voice_batch.mjs", "utf8");
     assert.match(vbSrc, /reference_text:\s*referenceText/);
     assert.match(vbSrc, /inputValues\?\.reference_text \?\? null/);
+    assert.match(vbSrc, /instruct:\s*actingInstruct/);
+    assert.match(vbSrc, /inputValues\?\.instruct \?\? null/);
     assert.match(vbSrc, /rec\.voice_speech_end_sec\s*=\s*data\.voice_speech_end_sec/);
+
+    const saSrc = readFileSync("scene-packages/drama_studio/lib/segment_audio.mjs", "utf8");
+    assert.match(saSrc, /instruct:\s*actingInstruct/);
 
     const asmSrc = readFileSync("scene-packages/drama_studio/lib/actions/assemble.mjs", "utf8");
     assert.match(asmSrc, /autoTrimSpeechTail/);
     assert.match(asmSrc, /isPureInnerMonologueSegment\(seg\)\s*\?\s*0\.15\s*:\s*0/);
     assert.match(asmSrc, /item\.tail_pad_sec \?\? item\.tailPadSec/);
     assert.match(asmSrc, /isLastClip \? Math\.max\(voiceTailPadSec, 0\.65\) : voiceTailPadSec/);
+    assert.match(asmSrc, /roomTone/);
+    assert.match(asmSrc, /quiet_room/);
   });
 });

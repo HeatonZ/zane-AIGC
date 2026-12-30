@@ -1307,6 +1307,8 @@ async def _compose_episode_ffmpeg(
         orig_vol = float(plan.get("originalVolume")) if isinstance(plan.get("originalVolume"), (int, float)) else 1.0
         bgm_vol = float(plan.get("bgmVolume")) if isinstance(plan.get("bgmVolume"), (int, float)) else 0.22
         audio_limiter = plan.get("audioLimiter") is not False
+        raw_room_tone = str(plan.get("roomTone") or "none").strip().lower()
+        room_tone = raw_room_tone if raw_room_tone in {"quiet_room", "night_exterior", "tension_drone"} else "none"
 
         cmd, est_dur = build_episode_ffmpeg_args(
             ffmpeg=ffmpeg,
@@ -1324,6 +1326,7 @@ async def _compose_episode_ffmpeg(
             sfx_tracks=sfx_specs,
             dub_tracks=dub_specs,
             audio_limiter=audio_limiter,
+            room_tone=room_tone,
             font_path=resolve_cjk_font_path(),
             filter_script_path=work_dir / "episode_filter.ffscript",
         )
@@ -1373,6 +1376,7 @@ async def _compose_episode_ffmpeg(
         "dubCount": len(dub_specs),
         "clipAudio": clip_audio,
         "audioLimiter": audio_limiter,
+        **({"roomTone": room_tone} if room_tone != "none" else {}),
         **effective_episode_audio_cuts(clip_specs, keep_original_audio=keep_orig, original_volume=orig_vol),
         **({"editingPlan": editing_receipt} if editing_receipt is not None else {}),
         **({"qc": qc} if qc is not None else {}),
