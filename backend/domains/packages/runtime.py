@@ -21,6 +21,7 @@ from zipfile import ZipFile
 from backend.contracts.registry import OperationResult
 from backend.core.error_text import extract_error_code
 from backend.core.errors import ApiError
+from backend.core.logging import log
 from backend.core.media import SECURITY_MEDIA_HEADERS, detect_media_mime_type, serve_media_file
 from backend.core.security import Principal, resolve_contained_path
 from backend.domains.assets.service import AssetService, MAX_REFERENCE_IMAGE_BYTES
@@ -170,6 +171,7 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
                 request = SubmitRunRequest(runId=run_id, sceneId=entry["sceneId"], sceneVersion=version,
                                            runTitle=str(payload.get("title") or "")[:200],
                                            workflow=workflow, inputValues=inputs)
+                limit_retries = 0
                 while run is None:
                     if gate is not None:
                         await wait_for_admission(None, scene_timeout)
@@ -179,7 +181,10 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
                     try:
                         run = await self._runs.submit_run(
                             request, owner_user_id=execution.owner_user_id,
-                            enforce_user_cap=bool(execution.principal),
+                            enforce_user_cap=bool(
+                                execution.principal
+                                and (grant is not None or getattr(execution.principal, "role", None) != "admin")
+                            ),
                             principal=execution.principal, package_run_id=execution.package_run_id,
                             **({"episode_admission": grant} if grant is not None else {}),
                             **({"release_parent_permit": permit} if permit is not None else {}),
@@ -192,7 +197,22 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
                         if exc.code == "USER_RUN_LIMIT_REACHED":
                             if execution.is_cancel_requested is not None and execution.is_cancel_requested():
                                 raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消") from exc
-                            await asyncio.sleep(_USER_RUN_LIMIT_RETRY_DELAY_SECONDS)
+                            if limit_retries == 0:
+                                log(
+                                    "warn",
+                                    "package.run.user_limit_wait",
+                                    packageId=execution.package_id,
+                                    packageRunId=execution.package_run_id,
+                                    sceneId=entry["sceneId"],
+                                )
+                            delay = min(
+                                max(_USER_RUN_LIMIT_RETRY_DELAY_SECONDS, 15.0),
+                                _USER_RUN_LIMIT_RETRY_DELAY_SECONDS * (2 ** min(limit_retries, 3)),
+                            )
+                            limit_retries += 1
+                            await asyncio.sleep(delay)
+                            if execution.is_cancel_requested is not None and execution.is_cancel_requested():
+                                raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消") from exc
                             continue
                         if gate is None or not gate.allows_waiting_after_rejection(exc):
                             raise

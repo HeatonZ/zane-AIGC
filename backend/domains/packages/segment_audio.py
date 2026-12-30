@@ -16,6 +16,9 @@ from backend.core.errors import ApiError
 from backend.engine.providers.video_postproc import run_process
 from backend.engine.tela_foundation import read_tela_artifact_meta
 
+_MIN_SEGMENT_DURATION_SEC = 1.0
+_MIN_CLIP_DURATION_TOLERANCE_SEC = 0.05
+
 
 @asynccontextmanager
 async def execution_cancel(execution):
@@ -680,8 +683,8 @@ async def _probe_tracks(host, plan, execution, work, cancel) -> dict[str, Any]:
 
 async def _prepare(host, plan, execution, work, cancel, attempt):
     target = plan.get("targetDurationSec")
-    if type(target) not in (int, float) or not math.isfinite(target) or not 1.5 <= target <= 120:
-        raise ApiError(400, "INVALID_EXPORT_PLAN", "音轨目标需要真实帧格预期时长 1.5–120s")
+    if type(target) not in (int, float) or not math.isfinite(target) or not _MIN_SEGMENT_DURATION_SEC <= target <= 120:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "音轨目标需要真实帧格预期时长 1–120s")
     policy = plan.get("longAudioPolicy", "reject")
     if policy not in ("reject", "atempo"):
         raise ApiError(400, "INVALID_EXPORT_PLAN", "长对白只支持 reject 或显式 atempo")
@@ -926,8 +929,8 @@ async def _mix(host, plan, execution, work, cancel, attempt):
         seconds, count, video = await _probe(host, path, cancel)
         if clip_audio_mode != "forced" and count:
             raise ApiError(502, "H3_RAW_AUDIO_PRESENT", "H3 raw 含音轨，禁止混音/交付")
-        if not video or seconds < 3:
-            raise ApiError(400, "INVALID_EXPORT_SOURCE", "H3每镜必须至少3s")
+        if not video or seconds < (_MIN_SEGMENT_DURATION_SEC - _MIN_CLIP_DURATION_TOLERANCE_SEC):
+            raise ApiError(400, "INVALID_EXPORT_SOURCE", "H3每镜必须至少1s")
         paths.append((path, count))
         duration += seconds
         children.append({"runId": run.runId, "stepIds": tela_steps, "provider": meta["provider"],

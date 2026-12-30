@@ -544,6 +544,70 @@ class AutoUpdaterTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(resp.status_code, 200)
                 self.assertEqual(resp.json()["state"], "up_to_date")
 
+    async def test_fetch_failure_logs_category_and_scrubbed_summary(self) -> None:
+        from backend.core.log_buffer import LogFilter
+        from backend.core.logging import configure_logging, reset_logging_for_tests
+        from backend.hotupdate.snapshot import HotUpdateError
+
+        cases = [
+            (
+                HotUpdateError(
+                    "HOT_UPDATE_FETCH_FAILED",
+                    r"git fetch failed: fatal: unable to access 'https://u:pw@github.com/org/repo.git/': Could not resolve host: github.com",
+                    "fetch",
+                ),
+                "network_error",
+            ),
+            (
+                HotUpdateError(
+                    "HOT_UPDATE_FETCH_FAILED",
+                    "git fetch failed: fatal: Authentication failed for 'https://token@github.com/org/repo.git/'",
+                    "fetch",
+                ),
+                "auth_failed",
+            ),
+            (
+                subprocess.TimeoutExpired(cmd=["git", "fetch"], timeout=30),
+                "timeout",
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            sha = _init_repo(repo)
+            host = types.SimpleNamespace(
+                settings=types.SimpleNamespace(source_root=repo),
+                current=types.SimpleNamespace(source_sha=sha),
+            )
+            for exc, expected_category in cases:
+                runtime = configure_logging(db_enabled=False, stderr=False)
+                try:
+                    def _boom(*_args: Any, _exc: Exception = exc) -> str:
+                        raise _exc
+
+                    updater = AutoUpdater(
+                        host,
+                        AutoUpdaterConfig(enabled=True, remote="origin", branch="main"),
+                        fetch_fn=_boom,
+                    )
+                    status = await updater.check_once(manual=True)
+                    self.assertEqual(status["state"], "fetch_failed")
+                    entries = runtime.buffer.query(
+                        LogFilter(event="hotupdate.auto.fetch_failed"), limit=5
+                    ).entries
+                    self.assertEqual(len(entries), 1)
+                    fields = entries[0].fields
+                    self.assertNotIn("error", fields)
+                    self.assertEqual(fields["errorCategory"], expected_category)
+                    self.assertEqual(fields["remote"], "origin")
+                    self.assertEqual(fields["branch"], "main")
+                    self.assertTrue(fields["errorSummary"])
+                    self.assertNotIn("u:pw@", fields["errorSummary"])
+                    self.assertNotIn("token@", fields["errorSummary"])
+                finally:
+                    reset_logging_for_tests()
+
     @staticmethod
     async def _noop(_claimed: Any) -> None:
         return None
