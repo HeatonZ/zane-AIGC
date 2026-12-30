@@ -551,6 +551,7 @@ def main(argv: list[str] | None = None) -> int:
                         for srv in servers:
                             srv.should_exit = True
 
+                    auto_updater = None
                     if baseline is not None and args.auto_update_enabled:
                         from backend.hotupdate.auto_updater import AutoUpdater, AutoUpdaterConfig
 
