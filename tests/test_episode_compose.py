@@ -366,6 +366,31 @@ class EpisodeComposeTest(unittest.TestCase):
         self.assertIn("acompressor=", pfc)
         self.assertIn("alimiter=limit=0.794:attack=1:release=50:level=false", pfc)
 
+    def test_room_tone_and_bgm_sidechain_ducking(self) -> None:
+        self.assertTrue(needs_nle_pipeline({
+            "segments": [{"runId": "r1"}],
+            "roomTone": "tension_drone",
+        }))
+        cmd, _dur = build_episode_ffmpeg_args(
+            ffmpeg="ffmpeg",
+            clips=[EpisodeClipSpec(path=Path("s01.mp4"), duration_sec=3.04, has_audio=True)],
+            output_path=Path("out.mp4"),
+            width=768,
+            height=1344,
+            fps=24.0,
+            keep_original_audio=True,
+            bgm_path=Path("bgm.wav"),
+            bgm_volume=0.25,
+            room_tone="tension_drone",
+            audio_limiter=True,
+        )
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("anoisesrc=", fc)
+        self.assertIn("[aroom]", fc)
+        self.assertIn("asplit=2[adlg_main][adlg_sc]", fc)
+        self.assertIn("sidechaincompress=", fc)
+        self.assertIn("[abgm_duck]", fc)
+
 
 if __name__ == "__main__":
     unittest.main()

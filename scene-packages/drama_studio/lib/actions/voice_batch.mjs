@@ -137,6 +137,10 @@ function buildRequestedTracks(rawTracks, dialogueBySpeaker) {
     if (voiceDescription) record.overrides.voice_description = voiceDescription;
     const referenceText = String(item.reference_text || "").trim();
     if (referenceText) record.overrides.reference_text = referenceText;
+    const instruct = String(item.instruct || "").trim();
+    if (instruct) record.overrides.instruct = instruct;
+    const emotion = String(item.emotion || "").trim();
+    if (emotion) record.overrides.emotion = emotion;
     merged.set(speaker, record);
   }
   return [...merged.values()].map((record) => ({
@@ -189,6 +193,9 @@ function resolveVoiceInput({ text, speaker, overrides, characterIndex, voiceInde
         || "",
       ).trim().slice(0, 120)
     : "";
+  const actingInstruct = mode === "voice_clone"
+    ? String(overrides.instruct || overrides.emotion || "").trim().slice(0, 160)
+    : "";
 
   return {
     inputValues: {
@@ -198,6 +205,7 @@ function resolveVoiceInput({ text, speaker, overrides, characterIndex, voiceInde
         ? {
             reference_audio: references,
             ...(referenceText ? { reference_text: referenceText } : {}),
+            ...(actingInstruct ? { instruct: actingInstruct } : {}),
           }
         : { voice_description: voiceDescription }),
     },
@@ -254,6 +262,7 @@ function lineVoiceFingerprint({ speaker, line, mode, inputValues }) {
     String(mode || ""),
     inputValues?.reference_audio ?? null,
     inputValues?.reference_text ?? null,
+    inputValues?.instruct ?? null,
     inputValues?.voice_description ?? null,
   ]));
 }
@@ -310,7 +319,11 @@ async function renderSegmentVoiceTracks({
       const entry = entries[idx];
       const speaker = String(entry.speaker || "").trim();
       const line = String(entry.line || "").trim();
-      const overrides = entry.voice_desc ? { voice_description: entry.voice_desc } : {};
+      const overrides = {
+        ...(entry.voice_desc ? { voice_description: entry.voice_desc } : {}),
+        ...(entry.emotion ? { emotion: entry.emotion } : {}),
+        ...(entry.instruct ? { instruct: entry.instruct } : {}),
+      };
       const resolved = resolveVoiceInput({
         text: line,
         speaker,

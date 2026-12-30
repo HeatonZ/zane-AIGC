@@ -184,10 +184,15 @@ export async function prepareDialogue({ framework, inputs, entries, voiceEntries
       checkAbort(signal);
       const ref = bindings[index].reference;
       const referenceText = bindings[index].referenceText || "";
+      const actingInstruct = String(entry.instruct || entry.emotion || "").trim().slice(0, 160);
       const voice = await runBoundScene(framework, { scene: "voice", title: `${title} ${entry.speaker || "对白"}`, signal,
         inputValues: { text: entry.line, mode: ref ? "voice_clone" : "voice_design",
           ...(ref
-            ? { reference_audio: [ref], ...(referenceText ? { reference_text: referenceText } : {}) }
+            ? {
+                reference_audio: [ref],
+                ...(referenceText ? { reference_text: referenceText } : {}),
+                ...(actingInstruct ? { instruct: actingInstruct } : {}),
+              }
             : { voice_description: entry.voice_desc || `${entry.speaker || "角色"}，清晰自然，${entry.emotion || "情绪克制"}` }) } });
       checkAbort(signal);
       if (!voice.audios?.length) throw new Error("DIALOGUE_AUDIO_MISSING: audio.cpp 子 run 未返回完整台词 WAV");

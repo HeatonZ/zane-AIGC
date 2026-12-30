@@ -118,8 +118,9 @@ class AudioCppTtsProvider:
             reference_text = ctx.inputs.get("reference_text")
             voice_description = ctx.inputs.get("voice_description")
             instruct = ctx.inputs.get("instruct")
+            emotion = ctx.inputs.get("emotion")
             voice_id = ctx.inputs.get("voice_id")
-            for name, value in (("reference_text", reference_text), ("voice_description", voice_description), ("instruct", instruct), ("voice_id", voice_id)):
+            for name, value in (("reference_text", reference_text), ("voice_description", voice_description), ("instruct", instruct), ("emotion", emotion), ("voice_id", voice_id)):
                 if value is not None and not isinstance(value, str):
                     raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", f"{name} 必须为字符串")
             seed = ctx.inputs.get("seed")
@@ -197,6 +198,10 @@ class AudioCppTtsProvider:
                     argv.extend(["--voice-ref", str(ref_path)])
                     if reference_text:
                         argv.extend(["--reference-text", reference_text])
+                    if emotion and emotion.strip():
+                        argv.extend(["--request-option", "template_name=emotion", "--request-option", f"emotion={emotion.strip()[:80]}"])
+                    elif instruct and instruct.strip():
+                        argv.extend(["--request-option", "template_name=freeform", "--request-option", f"instruct={instruct.strip()[:160]}"])
                 elif mode == "voice_design":
                     prompt = voice_description.strip() if voice_description and voice_description.strip() else instruct.strip()
                     argv.extend(["--request-option", f"instruct={prompt}"])

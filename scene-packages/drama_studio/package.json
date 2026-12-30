@@ -1133,6 +1133,19 @@
         "required": false
       },
       {
+        "key": "room_tone",
+        "type": "select",
+        "label": "环境底噪床（assemble_episode 可选；外轨对白无 BGM 时默认 quiet_room 桥接切镜防断电感）",
+        "required": false,
+        "defaultValue": "quiet_room",
+        "options": [
+          "none",
+          "quiet_room",
+          "night_exterior",
+          "tension_drone"
+        ]
+      },
+      {
         "key": "emit_editing_plan",
         "type": "boolean",
         "label": "同时导出 zane.editing_plan/v1 编辑计划（assemble_episode 可选，默认关闭）",
@@ -1734,6 +1747,7 @@
                 "auto_j_cut_sec",
                 "auto_trim_voice_tail",
                 "voice_tail_pad_sec",
+                "room_tone",
                 "allow_partial",
                 "review_gate",
                 "editing_plan",
@@ -2382,6 +2396,7 @@
             "auto_j_cut_sec",
             "auto_trim_voice_tail",
             "voice_tail_pad_sec",
+            "room_tone",
             "audio_limiter",
             "emit_editing_plan",
             "emit_otio",
@@ -2419,6 +2434,7 @@
             "auto_j_cut_sec",
             "auto_trim_voice_tail",
             "voice_tail_pad_sec",
+            "room_tone",
             "audio_limiter",
             "emit_otio"
           ],
