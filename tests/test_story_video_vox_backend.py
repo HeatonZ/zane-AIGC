@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -23,6 +24,7 @@ from backend.domains.packages.vox_assets import (
 )
 from backend.domains.packages.vox_audio import (
     generate_vox_sfx_pack,
+    mix_vox_master_audio,
     parse_ebur128_stats,
     prepare_vox_narration,
 )
@@ -300,6 +302,60 @@ class StoryVideoVoxBackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["exportBackend"], "vox")
             self.assertEqual(result["templateVersion"], VOX_TEMPLATE_VERSION)
             self.assertEqual(result["integratedLufs"], -16.1)
+
+    async def test_mix_vox_master_audio_declares_mp4_container_before_output(self) -> None:
+        """The mux step writes into ``<target>.mp4.part``; ffmpeg cannot infer the container."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = root / "vox_raw.mp4"
+            raw.write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+            narr = root / "n.wav"
+            _write_test_wav(narr)
+            out = root / "story.mp4.part"
+            captured: list[list[str]] = []
+
+            async def fake_run_process(cmd, cwd=None, timeout_seconds=None):
+                captured.append(list(cmd))
+                if cmd[0] == "ffmpeg" and "ebur128=peak=true" not in cmd:
+                    Path(cmd[-1]).write_bytes(b"\x00\x00\x00\x18ftypmp42mixed")
+                return 0, b"", b""
+
+            with patch("backend.domains.packages.vox_audio.run_process", side_effect=fake_run_process):
+                await mix_vox_master_audio(
+                    "ffmpeg", raw, narr, None, out, duration_sec=2.0,
+                )
+
+            mux_cmd = [c for c in captured if "ebur128=peak=true" not in c][0]
+            self.assertEqual(mux_cmd[-1], str(out))
+            self.assertEqual(mux_cmd[-3:], ["-f", "mp4", str(out)])
+
+    async def test_mix_vox_master_audio_writes_partial_named_target_with_real_ffmpeg(self) -> None:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("ffmpeg not installed in PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = root / "vox_raw.mp4"
+            code = subprocess.run(
+                [
+                    ffmpeg, "-nostdin", "-v", "error", "-y",
+                    "-f", "lavfi", "-i", "color=c=black:s=160x240:r=25",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+                    "-t", "1.5", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-shortest", str(raw),
+                ],
+                capture_output=True,
+            ).returncode
+            self.assertEqual(code, 0)
+            narr = root / "n.wav"
+            _write_test_wav(narr)
+            out = root / "story.mp4.part"
+            stats = await mix_vox_master_audio(
+                ffmpeg, raw, narr, None, out, duration_sec=1.5,
+            )
+            self.assertTrue(out.is_file() and out.stat().st_size > 0)
+            self.assertIn(b"ftyp", out.read_bytes()[:64])
+            self.assertIsInstance(stats["blackFrameCount"], int)
 
 
 if __name__ == "__main__":

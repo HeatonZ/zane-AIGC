@@ -441,6 +441,10 @@ async def mix_vox_master_audio(
         "-ar", str(SAMPLE_RATE),
         "-movflags", "+faststart",
         "-shortest",
+        # The caller streams into ``<target>.mp4.part`` so a half-written export is
+        # never published; ffmpeg cannot infer the container from that suffix, so the
+        # muxer must be named explicitly or every vox export fails at this step.
+        "-f", "mp4",
         str(out_mp4),
     ])
 
