@@ -281,9 +281,56 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
             raise ApiError(409, "RUN_CANCELLED", "本次场景子任务已取消")
         run_snap = getattr(run, "snapshot", None)
         error_code = extract_error_code(run_snap.get("error")) if isinstance(run_snap, dict) else None
-        return {"runId": run.runId, "sceneId": run.sceneId, "versionId": resolved_version_id,
-                "status": run.status, "error": run.error, "errorCode": error_code,
-                "outputs": self._outputs(run) if run.status == "completed" else []}
+        degraded_steps: list[dict[str, Any]] = []
+        if run.status == "completed":
+            for step in getattr(run, "steps", None) or []:
+                if not isinstance(step, dict) or step.get("status") != "failed":
+                    continue
+                step_err = step.get("error")
+                step_err_msg = step_err if isinstance(step_err, str) else (
+                    step.get("errorMessage") or (step_err.get("message") if isinstance(step_err, dict) else None)
+                )
+                step_err_code = step.get("errorCode") or (
+                    step_err.get("code") if isinstance(step_err, dict) else extract_error_code(step_err_msg)
+                )
+                degraded_steps.append({
+                    "stepId": step.get("stepId") or step.get("id") or "",
+                    "errorCode": step_err_code,
+                    "errorMessage": str(step_err_msg or "")[:240],
+                })
+        result_payload: dict[str, Any] = {
+            "runId": run.runId,
+            "sceneId": run.sceneId,
+            "versionId": resolved_version_id,
+            "status": run.status,
+            "error": run.error,
+            "errorCode": error_code,
+            "outputs": self._outputs(run) if run.status == "completed" else [],
+        }
+        if degraded_steps:
+            log(
+                "warn",
+                "package.run.child_degraded",
+                packageId=execution.package_id,
+                packageRunId=execution.package_run_id,
+                runId=run.runId,
+                sceneId=run.sceneId,
+                failedStepIds=[item["stepId"] for item in degraded_steps],
+            )
+            reject_degraded = (
+                payload.get("rejectDegradedFallback") is True
+                or inputs.get("allow_local_fallback") is False
+            )
+            if reject_degraded:
+                raise ApiError(
+                    502,
+                    "UPSTREAM_DEGRADED_FALLBACK_REJECTED",
+                    "上游主生图通道失败并触发了本机降级，已按配置拒绝静默降级",
+                    details={"degradedSteps": degraded_steps},
+                )
+            result_payload["degraded"] = True
+            result_payload["degradedSteps"] = degraded_steps
+        return result_payload
 
     async def _cancel(self, run_id: str, execution: PackageExecution, *, missing_ok: bool = True) -> None:
         try:
