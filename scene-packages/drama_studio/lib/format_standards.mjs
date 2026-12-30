@@ -1640,8 +1640,11 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
       const trackGap = Number.isFinite(Number(seg.voice_track_gap_sec)) && Number(seg.voice_track_gap_sec) >= 0
         ? Math.min(2, Number(seg.voice_track_gap_sec))
         : 0;
-      const slot = Math.max(0.8, clipDur / lines.length);
-      let lineCursor = cursor;
+      const segLeadIn = Math.max(0, Math.min(1.5, Number(seg.audioReceipt?.leadInSec ?? seg.voice_lead_in_sec ?? 0) || 0));
+      const usableStart = segLeadIn > 0 ? Math.min(cursor + clipDur - 0.15, cursor + segLeadIn) : cursor;
+      const usableDur = Math.max(0.2, cursor + clipDur - usableStart);
+      const slot = Math.max(0.8, usableDur / lines.length);
+      let lineCursor = usableStart;
       lines.forEach((item, lineIdx) => {
         let startSec;
         let endSec;
@@ -1651,8 +1654,8 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
           endSec = Math.round(Math.min(cursor + clipDur, lineCursor + lineDur) * 100) / 100;
           lineCursor = Math.min(cursor + clipDur, lineCursor + lineDur + trackGap);
         } else {
-          startSec = Math.round((cursor + lineIdx * slot) * 100) / 100;
-          endSec = Math.round(Math.min(cursor + clipDur, cursor + (lineIdx + 1) * slot - 0.05) * 100) / 100;
+          startSec = Math.round((usableStart + lineIdx * slot) * 100) / 100;
+          endSec = Math.round(Math.min(cursor + clipDur, usableStart + (lineIdx + 1) * slot - 0.05) * 100) / 100;
         }
         if (endSec > startSec + 0.1) {
           const isInner = item.mode === "inner_monologue";
@@ -1680,6 +1683,7 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
             color: isInner ? "#D8ECFF" : effectiveSubStyle.color,
             segment: segId,
             autoSegmentSubtitle: true,
+            ...(segLeadIn > 0 ? { leadInSec: segLeadIn } : {}),
           });
         }
       });

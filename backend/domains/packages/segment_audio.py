@@ -373,14 +373,25 @@ async def _prepare(host, plan, execution, work, cancel, attempt):
     if not isinstance(tracks, list) or len(tracks) > 100:
         raise ApiError(400, "INVALID_EXPORT_PLAN", "完整台词音轨需要数组，最多100条")
     gap = plan.get("trackGapSec", 0)
+    lead_in = plan.get("leadInSec", 0)
     gain_db = plan.get("trackGainDb", 0)
     if type(gap) not in (int, float) or not math.isfinite(gap) or not 0 <= gap <= 2:
         raise ApiError(400, "INVALID_EXPORT_PLAN", "trackGapSec 必须为 0–2 秒")
+    if type(lead_in) not in (int, float) or not math.isfinite(lead_in) or not 0 <= lead_in <= 1.5:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "leadInSec 必须为 0–1.5 秒")
     if type(gain_db) not in (int, float) or not math.isfinite(gain_db) or not -24 <= gain_db <= 6:
         raise ApiError(400, "INVALID_EXPORT_PLAN", "trackGainDb 必须为 -24–6 dB")
     sfx_sources, sfx_paths = await _prepare_sfx(host, plan, execution, work, cancel, target)
     paths, sources = await _verify_dialogue_tracks(host, tracks, execution, work, cancel)
-    before = sum(s["durationSec"] for s in sources) + gap * max(0, len(sources) - 1)
+    raw_before = sum(s["durationSec"] for s in sources) + gap * max(0, len(sources) - 1)
+    if paths and float(lead_in) > 0:
+        if raw_before + float(lead_in) > target and raw_before <= target and policy != "atempo":
+            effective_lead_in = max(0.0, round(target - raw_before - 0.02, 3))
+        else:
+            effective_lead_in = float(lead_in)
+    else:
+        effective_lead_in = 0.0
+    before = effective_lead_in + raw_before
     if before > target and policy != "atempo":
         raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", f"完整对白 {before:.6f}s 超过帧格片长 {target:.6f}s，H3 尚未调用")
     factor = before / (target - 0.05) if before > target else 1.0
@@ -395,7 +406,7 @@ async def _prepare(host, plan, execution, work, cancel, attempt):
         gain = 10 ** (gain_db / 20)
         filters = []
         starts = []
-        cursor = 0.0
+        cursor = effective_lead_in
         for idx, source in enumerate(sources):
             delay_ms = max(0, int(round(cursor * 1000)))
             starts.append(delay_ms / 1000)
@@ -455,7 +466,7 @@ async def _prepare(host, plan, execution, work, cancel, attempt):
         "speechEndSec": speech_end, "atempoFactor": factor,
         "preparedAudioDurationSec": prepared_duration, "sfxMixFilter": sfx_graph,
         "targetDurationSec": target, "dialogueFingerprint": fingerprint, "sampleRate": 48000, "channels": 2,
-        "gainDb": gain_db, "trackGapSec": gap, "resample": "aresample=48000",
+        "gainDb": gain_db, "trackGapSec": gap, "leadInSec": round(effective_lead_in, 6), "resample": "aresample=48000",
         "pad": f"apad=whole_dur={target:.9f}",
         "limiter": "alimiter=limit=0.794:attack=1:release=50:level=false:latency=true"}
     ref = None

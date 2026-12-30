@@ -29,12 +29,13 @@ export function frameDuration(seconds) {
   return (5 + Math.ceil((Math.ceil(Math.max(2, seconds) * 24) - 5) / 17) * 17) / 24;
 }
 
-export function recommendedSecondsForAudio(audioDurationSec, { padSec = 0.4, minSeconds = 3, maxSeconds = 30 } = {}) {
+export function recommendedSecondsForAudio(audioDurationSec, { padSec = 0.4, leadInSec = 0, minSeconds = 3, maxSeconds = 30 } = {}) {
   const safeAudio = Number.isFinite(Number(audioDurationSec)) ? Math.max(0, Number(audioDurationSec)) : 0;
   const safePad = Number.isFinite(Number(padSec)) ? Math.max(0, Number(padSec)) : 0.4;
+  const safeLeadIn = Number.isFinite(Number(leadInSec)) ? Math.max(0, Math.min(1.5, Number(leadInSec))) : 0;
   const safeMin = Math.max(2, Math.round(Number(minSeconds) || 3));
   const safeMax = Math.max(safeMin, Math.round(Number(maxSeconds) || 30));
-  const requiredSeconds = safeAudio + safePad;
+  const requiredSeconds = safeLeadIn + safeAudio + safePad;
   for (let s = safeMin; s <= safeMax; s += 1) {
     const fd = frameDuration(s);
     if (fd >= requiredSeconds) {
@@ -130,7 +131,7 @@ export function silentH3Prompt(prompt, { stripDialogue = false, forcedAudio = fa
     .replace(/^overall_soundscape:.*$/gm, "overall_soundscape: N/A; silent visual track, external audio.cpp dialogue added in post-production.")
     .replace(/^non_diegetic_music:.*$/gm, "non_diegetic_music: N/A");
   if (forcedAudio) {
-    return text.trim() + "\n\n【声驱口型拍摄】本段已传入 audio.cpp 真实完整对白音轨（forced audio）；角色须严格随输入音轨的起止、重音与停顿自然开口吐字、停顿换气并在句末静音段自然闭合嘴唇，保持自然神态与肢体表演，不额外生成背景音乐或无关音效。";
+    return text.trim() + "\n\n【声驱口型拍摄】本段已传入 audio.cpp 真实完整对白音轨（forced audio）；开头静音段先自然入画、眼神落定并保持闭唇微息，角色须严格随输入音轨的起止、重音与停顿自然开口吐字、停顿换气并在句末静音段自然闭合嘴唇，保持自然神态与肢体表演，不额外生成背景音乐或无关音效。";
   }
   if (stripDialogue) {
     text = text
@@ -158,7 +159,7 @@ export function dialogueVoiceBindings(entries, voiceEntries) {
   });
 }
 
-export async function prepareDialogue({ framework, inputs, entries, voiceEntries, duration, title, signal, reusedTracks = null, trackGapSec = 0 }) {
+export async function prepareDialogue({ framework, inputs, entries, voiceEntries, duration, title, signal, reusedTracks = null, trackGapSec = 0, leadInSec = 0 }) {
   checkAbort(signal);
   const canReuse = Array.isArray(reusedTracks) && entries.length > 0 && reusedTracks.length === entries.length;
   const tracks = [];
@@ -198,9 +199,11 @@ export async function prepareDialogue({ framework, inputs, entries, voiceEntries
     startSec: Number(t.start_sec ?? t.startSec ?? 0), volume: Number(t.volume ?? 0.85),
     ...(t.source !== undefined ? { source: t.source } : {}) }));
   const gap = Number.isFinite(Number(trackGapSec)) ? Math.max(0, Math.min(2, Number(trackGapSec))) : 0;
+  const safeLeadIn = Number.isFinite(Number(leadInSec)) ? Math.max(0, Math.min(1.5, Number(leadInSec))) : 0;
   const prepared = await framework.localExport.writePlan({ kind: "segment-audio", phase: "prepare", tracks, sfxTracks,
     targetDurationSec: duration, longAudioPolicy: inputs.long_audio_policy ?? "reject", title,
-    ...(gap > 0 ? { trackGapSec: gap } : {}) });
+    ...(gap > 0 ? { trackGapSec: gap } : {}),
+    ...(safeLeadIn > 0 ? { leadInSec: safeLeadIn } : {}) });
   if (signal?.aborted) {
     if (prepared?.ticket) {
       await framework.localExport.writePlan({ kind: "segment-audio", phase: "cleanup", ticket: prepared.ticket });

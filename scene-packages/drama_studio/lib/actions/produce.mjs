@@ -630,6 +630,10 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const voicePadSec = Number.isFinite(Number(rawVoicePad)) && rawVoicePad !== null && rawVoicePad !== ""
     ? Math.max(0, Math.min(3, Number(rawVoicePad)))
     : 0.4;
+  const rawLeadIn = inputs.voice_lead_in_sec ?? plannedSeg?.voice_lead_in_sec;
+  const voiceLeadInSec = (rawLeadIn !== undefined && rawLeadIn !== null && rawLeadIn !== "" && Number.isFinite(Number(rawLeadIn)))
+    ? Math.max(0, Math.min(1.5, Number(rawLeadIn)))
+    : 0.25;
   const rawTrackGap = inputs.track_gap_sec ?? plannedSeg?.voice_track_gap_sec;
   const trackGapSec = Number.isFinite(Number(rawTrackGap)) && rawTrackGap !== null && rawTrackGap !== ""
     ? Math.max(0, Math.min(2, Number(rawTrackGap)))
@@ -648,7 +652,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     ? Math.round((lockedVoice.totalDurationSec + voiceGapTotal) * 1000000) / 1000000
     : null;
   const voiceDrivenSeconds = voiceTotalDuration != null
-    ? recommendedSecondsForAudio(voiceTotalDuration, { padSec: voicePadSec }).targetSeconds
+    ? recommendedSecondsForAudio(voiceTotalDuration, { padSec: voicePadSec, leadInSec: voiceLeadInSec }).targetSeconds
     : null;
   const hasExplicitTargetSeconds = inputs.target_seconds !== undefined
     && inputs.target_seconds !== null
@@ -665,6 +669,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     voiceDurationSec: voiceTotalDuration,
     voiceDrivenSeconds,
     voicePadSec,
+    voiceLeadInSec,
     trackGapSec,
     appliedVoiceDuration: !hasExplicitTargetSeconds && inputs.auto_duration_from_voice !== false && voiceDrivenSeconds != null,
   };
@@ -1124,7 +1129,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     if (segmentAudioMode !== "script" && segmentAudioMode !== "native") {
       prepared = await prepareDialogue({ framework, inputs, entries: dialogueInfo.entries, voiceEntries: voiceRefEntries,
         duration: plannedDurations.reduce((sum, sec) => sum + frameDuration(sec), 0), title: `${label} ${segment}`, signal,
-        reusedTracks: lockedVoice.matched ? lockedVoice.tracks : null, trackGapSec });
+        reusedTracks: lockedVoice.matched ? lockedVoice.tracks : null, trackGapSec,
+        leadInSec: (segmentAudioMode === "external" && dialogueInfo.entries.length > 0) ? voiceLeadInSec : 0 });
       if (useForcedAudio && !isPerPanelRoute && prepared?.forcedAudioRef?.previewUrl) {
         sceneInputs.audio = "forced";
         sceneInputs.audio_input = [prepared.forcedAudioRef.previewUrl];
@@ -1435,6 +1441,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         audioReceipt: segmentAudioReceipt,
         ...(Number.isFinite(Number(segmentAudioReceipt?.speechEndSec)) && Number(segmentAudioReceipt.speechEndSec) > 0
           ? { voice_speech_end_sec: Number(segmentAudioReceipt.speechEndSec) }
+          : {}),
+        ...(segmentAudioMode === "external" && dialogueInfo.entries.length > 0
+          ? { voice_lead_in_sec: Number.isFinite(Number(segmentAudioReceipt?.leadInSec)) ? Number(segmentAudioReceipt.leadInSec) : voiceLeadInSec }
           : {}),
         dialogueFingerprint: segmentAudioReceipt?.dialogueFingerprint ?? null,
         productionRoute,

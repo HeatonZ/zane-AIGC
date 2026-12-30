@@ -1120,11 +1120,11 @@
       {
         "key": "voice_tail_pad_sec",
         "type": "number",
-        "label": "自动裁尾保留气口秒数（assemble_episode 可选，默认 0.2，范围 0.05–1.5）",
+        "label": "自动裁尾保留气口秒数（assemble_episode 可选，默认 0.35，末镜自动留 0.65s 尾钩；clips 可逐镜指定 tail_pad_sec；范围 0.05–1.5）",
         "required": false,
         "minimum": 0.05,
         "maximum": 1.5,
-        "defaultValue": 0.2
+        "defaultValue": 0.35
       },
       {
         "key": "audio_limiter",
@@ -1440,6 +1440,15 @@
         "minimum": 0,
         "maximum": 3,
         "defaultValue": 0.4
+      },
+      {
+        "key": "voice_lead_in_sec",
+        "type": "number",
+        "label": "对白开场前置入画呼吸秒数（render_voice_tracks / produce_segment 可选，默认 0.25s，避免第 0 帧立刻开口；范围 0–1.5）",
+        "required": false,
+        "minimum": 0,
+        "maximum": 1.5,
+        "defaultValue": 0.25
       },
       {
         "key": "animatic_shots",
@@ -1760,6 +1769,7 @@
                 "granularity",
                 "segments",
                 "pad_sec",
+                "voice_lead_in_sec",
                 "track_gap_sec",
                 "apply_recommended_duration",
                 "voice_tracks",
@@ -2147,6 +2157,7 @@
             "require_locked_voice",
             "force_regenerate_voice",
             "voice_pad_sec",
+            "voice_lead_in_sec",
             "track_gap_sec",
             "generate_sfx",
             "sfx_tracks",
@@ -2235,6 +2246,7 @@
             "granularity",
             "segments",
             "pad_sec",
+            "voice_lead_in_sec",
             "track_gap_sec",
             "apply_recommended_duration",
             "voice_tracks",

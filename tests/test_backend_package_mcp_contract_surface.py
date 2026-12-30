@@ -99,9 +99,11 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # refresh projected_actions/combined only.
     # integer field projection fixes render_animatic.fps type, and voice_tail_pad_sec is added
     # to assemble_episode / export_editing_plan; refresh projected_actions/combined only.
-    "combined": "8db745cc3780dcb9879ea3a87b7ce3a20190ab352c8985fa7034aba1d44cb714",
+    # voice_lead_in_sec (default 0.25s) added to render_voice_tracks / produce_segment and
+    # voice_tail_pad_sec default updated to 0.35s (0.65s final-shot hold); refresh projected_actions/combined only.
+    "combined": "2e4dd98ff9e676d6ba1f39e08d798a38a03874a9ed69b2936f33b545fa2d245f",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "99a0152a1eca222920567122b8570cd57cf9303e5867134df016552decca22ce",
+    "projected_actions": "b7b4b2bccbdd206c0633dde7c407d64263b06dfad5bd191f6aca7ed473601c26",
     "projected_resources": "7b93c39ed9eeeaff2c029b4c87574b7d4042fd208bd41e60d61bb64b47162fcd",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
