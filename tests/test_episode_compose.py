@@ -149,7 +149,9 @@ class EpisodeComposeTest(unittest.TestCase):
             video_height=768,
             video_width=1344,
         )
-        # Should adaptively wrap or keep within frame width and include line_spacing
+        # Keep normal/long short-drama subtitles on one single line with auto-fit font size
+        text_part_w = wrapped_f.split("text='", 1)[1].split("':fontsize=", 1)[0]
+        self.assertNotIn("\n", text_part_w)
         self.assertIn("line_spacing=8", wrapped_f)
 
         portrait_f = build_drawtext_filter(
@@ -158,9 +160,12 @@ class EpisodeComposeTest(unittest.TestCase):
             video_height=1280,
             video_width=720,
         )
-        self.assertIn("\n", portrait_f)
+        text_part_p = portrait_f.split("text='", 1)[1].split("':fontsize=", 1)[0]
+        self.assertNotIn("\n", text_part_p)
         self.assertIn("fontcolor=#D8ECFF", portrait_f)
-        self.assertIn("fontsize=40", portrait_f)
+        fs_p = int(portrait_f.split("fontsize=", 1)[1].split(":", 1)[0])
+        self.assertLessEqual(fs_p, 37)
+        self.assertGreaterEqual(fs_p, 16)
 
     def test_video_qc_detects_long_silence_gaps(self) -> None:
         stderr = (
@@ -279,13 +284,11 @@ class EpisodeComposeTest(unittest.TestCase):
         self.assertIn("borderw=3", filt)
         self.assertIn("shadowcolor=", filt)
         self.assertIn("line_spacing=8", filt)
-        self.assertIn("\\n", filt.replace("\n", "\\n"))
         text_part = filt.split("text='", 1)[1].split("':fontsize=", 1)[0]
-        lines = text_part.split("\n")
-        self.assertGreaterEqual(len(lines), 2)
-        for seg_line in lines[1:]:
-            self.assertNotIn(seg_line[0], "。，、！？；：”’》）】,.!?;:)]}")
-        self.assertEqual(lines[0], "从你把杯子转了半圈开始，")
+        self.assertNotIn("\n", text_part)
+        fs = int(filt.split("fontsize=", 1)[1].split(":", 1)[0])
+        self.assertLessEqual(fs, 40)
+        self.assertGreaterEqual(fs, 16)
 
         inner_f = build_drawtext_filter(
             EpisodeOverlaySpec(kind="inner_monologue", text=line, start_sec=0.0, end_sec=3.0, font_size=40),
@@ -296,6 +299,35 @@ class EpisodeComposeTest(unittest.TestCase):
         self.assertNotIn("box=1", inner_f)
         self.assertIn("fontcolor=#D8ECFF", inner_f)
         self.assertIn("borderw=3", inner_f)
+        self.assertNotIn("\n", inner_f.split("text='", 1)[1].split("':fontsize=", 1)[0])
+
+        # Extreme overflow (>42 CJK chars on 720px) still wraps safely without leading punctuation
+        huge = "从你把杯子转了半圈开始，我就已经换掉了桌上那枚U盘，" * 3
+        huge_f = build_drawtext_filter(
+            EpisodeOverlaySpec(kind="text", text=huge, start_sec=0.0, end_sec=5.0, position="bottom", font_size=40),
+            font_path=None,
+            video_height=1280,
+            video_width=720,
+        )
+        huge_text = huge_f.split("text='", 1)[1].split("':fontsize=", 1)[0]
+        huge_lines = huge_text.split("\n")
+        self.assertGreaterEqual(len(huge_lines), 2)
+        for seg_line in huge_lines[1:]:
+            self.assertNotIn(seg_line[0], "。，、！？；：”’》）】,.!?;:)]}")
+
+    def test_build_story_ass_keeps_dialogue_single_line_with_autofit(self) -> None:
+        from backend.domains.packages.story_video_compose import SubtitleCue, build_story_ass
+
+        line = "从你把杯子转了半圈开始，我就换掉了桌上的U盘。"
+        ass = build_story_ass(
+            [SubtitleCue(start=0.0, end=3.8, text=line)],
+            width=768,
+            height=1344,
+            subtitle_cfg={"position": "bottom", "size": "medium"},
+        )
+        dlg = [ln for ln in ass.splitlines() if ln.startswith("Dialogue:")][0]
+        self.assertNotIn(r"\N", dlg)
+        self.assertIn(r"{\fs", dlg)
 
 
 if __name__ == "__main__":

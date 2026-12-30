@@ -214,11 +214,21 @@ def build_story_ass(
     ])
     lines = [header]
     for cue in cues:
-        wrapped = wrap_subtitle_text(cue.text, width=width, font_size=font_size)
-        if not wrapped or cue.end <= cue.start:
+        if cue.end <= cue.start:
             continue
+        single_line = " ".join(p.strip() for p in str(cue.text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n") if p.strip())
+        escaped = _escape_ass_text(single_line)
+        if not escaped:
+            continue
+        total_units = sum(0.55 if ord(c) < 128 else 1.0 for c in escaped)
+        fit_size = int((width * 0.90) / max(1.0, total_units))
+        if fit_size >= 18:
+            target_fs = min(font_size, fit_size)
+            rendered = f"{{\\fs{target_fs}}}{escaped}" if target_fs < font_size else escaped
+        else:
+            rendered = f"{{\\fs18}}{wrap_subtitle_text(single_line, width=width, font_size=18)}"
         lines.append(
-            f"Dialogue: 0,{_format_ass_time(cue.start)},{_format_ass_time(cue.end)},Default,,0,0,0,,{wrapped}"
+            f"Dialogue: 0,{_format_ass_time(cue.start)},{_format_ass_time(cue.end)},Default,,0,0,0,,{rendered}"
         )
     if len(lines) == 1:
         return ""
