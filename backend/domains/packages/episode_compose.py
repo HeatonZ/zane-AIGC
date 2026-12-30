@@ -123,6 +123,7 @@ def needs_nle_pipeline(plan: dict[str, Any]) -> bool:
                 seg.get("trimStart") is not None
                 or seg.get("trimEnd") is not None
                 or seg.get("durationSec") is not None
+                or seg.get("autoTrimSpeechTail") is True
                 or (isinstance(seg.get("jCutSec"), (int, float)) and float(seg["jCutSec"]) > 0)
                 or (isinstance(seg.get("lCutSec"), (int, float)) and float(seg["lCutSec"]) > 0)
             ):
@@ -458,11 +459,15 @@ def build_episode_ffmpeg_args(
             keep_clip_audio = clip.has_audio and (keep_original_audio if clip.keep_audio is None else clip.keep_audio)
             if keep_clip_audio:
                 vol = max(0.0, min(3.0, float(original_volume)))
+                fade_d = min(0.015, clip_dur * 0.2)
+                fade_out_st = max(0.0, clip_dur - fade_d)
                 a_chain = (
                     f"[{idx}:a]"
                     f"atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS,"
                     f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                    f"volume={vol:.3f}"
+                    f"volume={vol:.3f},"
+                    f"afade=t=in:st=0:d={fade_d:.3f},"
+                    f"afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}"
                     f"[a{idx}]"
                 )
             else:
@@ -592,8 +597,14 @@ def build_episode_ffmpeg_args(
         a_label = "amixout"
 
     if audio_limiter:
-        # Hard peak ceiling at -2.0 dB (linear 0.794) with fast 1ms attack so lossy AAC inter-sample peaks stay cleanly below -0.3 dB
-        filters.append(f"[{a_label}]alimiter=limit=0.794:attack=1:release=50:level=false[aout]")
+        # Gentle broadcast voice polish (sub-bass cut + light dynamic smoothing) followed by -2.0 dB peak ceiling
+        filters.append(
+            f"[{a_label}]"
+            f"highpass=f=75,"
+            f"acompressor=threshold=-20dB:ratio=2.2:attack=8:release=120:makeup=3dB,"
+            f"alimiter=limit=0.794:attack=1:release=50:level=false"
+            f"[aout]"
+        )
         a_label = "aout"
     filter_graph = ";".join(filters)
     if filter_script_path is not None:

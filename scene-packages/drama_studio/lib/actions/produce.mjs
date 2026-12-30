@@ -1433,6 +1433,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         audioMode: segmentAudioMode,
         lipSyncMode: effectiveLipSyncMode,
         audioReceipt: segmentAudioReceipt,
+        ...(Number.isFinite(Number(segmentAudioReceipt?.speechEndSec)) && Number(segmentAudioReceipt.speechEndSec) > 0
+          ? { voice_speech_end_sec: Number(segmentAudioReceipt.speechEndSec) }
+          : {}),
         dialogueFingerprint: segmentAudioReceipt?.dialogueFingerprint ?? null,
         productionRoute,
         panelSplitMode,

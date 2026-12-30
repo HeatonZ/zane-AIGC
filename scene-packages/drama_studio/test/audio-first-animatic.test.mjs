@@ -316,8 +316,9 @@ describe("Audio-First segment pre-dubbing & animatic", () => {
     });
     const trimmedPlan = mock.exportPlans.findLast((p) => p.kind === "episode-video");
     expect(trimmedPlan.segments[0].trimStart).toBe(0);
-    expect(trimmedPlan.segments[0].trimEnd).toBe(1.5);
-    expect(trimmedPlan.segments[0].durationSec).toBe(1.5);
+    expect(trimmedPlan.segments[0].trimEnd).toBe(1.3);
+    expect(trimmedPlan.segments[0].durationSec).toBe(1.3);
+    expect(trimmedPlan.segments[0].autoTrimSpeechTail).toBe(true);
     expect(trimmedPlan.overlays[0].startSec).toBe(0);
     expect(trimmedPlan.overlays[0].endSec).toBe(1.1);
 

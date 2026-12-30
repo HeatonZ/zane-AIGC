@@ -96,15 +96,18 @@ function syncEpisodeCharacterVoices(epChars = [], updatedRefs = [], seriesName =
     if (!matched?.voiceRef) return item;
     const nextVoiceRef = matched.voiceRef;
     const nextVoiceNote = matched.voiceNote;
+    const nextVoiceSampleText = matched.voiceSampleText;
     const sameRef = JSON.stringify(item.voiceRef ?? null) === JSON.stringify(nextVoiceRef ?? null);
     const sameNote = (item.voiceNote ?? undefined) === (nextVoiceNote ?? undefined);
-    if (sameRef && sameNote) return item;
+    const sameSampleText = (item.voiceSampleText ?? undefined) === (nextVoiceSampleText ?? undefined);
+    if (sameRef && sameNote && sameSampleText) return item;
     changed = true;
     return toCompactAssetRef(item, item.assetName || "", {
       field: "character_assets",
       seriesName,
       voiceRef: nextVoiceRef,
       voiceNote: nextVoiceNote ?? "",
+      ...(nextVoiceSampleText !== undefined ? { voiceSampleText: nextVoiceSampleText } : {}),
     }) || item;
   });
   return { nextList: changed ? dedupeAssetRefs(nextList) : epChars, changed };
@@ -214,24 +217,41 @@ function extractContextLineForCharacter(charName, sources = []) {
 
 function extractSampleLineForCharacter(charName, script = "") {
   const cleanName = extractPureCharacterName(charName);
+  const continuation = "这件事没有回头路，现在轮到你把话说清楚。";
   if (cleanName && script) {
     const escaped = cleanName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const quotedRe = new RegExp(`${escaped}[^\\n「“"]{0,16}[：:]\\s*[「“"]([^」”"\\n]{6,48})[」”"]`, "g");
-    for (const m of String(script).matchAll(quotedRe)) {
-      const cand = String(m?.[1] || "").trim();
-      if (cand && /[\u4e00-\u9fff]/.test(cand) && !DIALOGUE_NON_SPEECH_RE.test(cand)) {
-        return cand;
+    const candidates = [];
+    const seen = new Set();
+    const pushCandidate = (raw) => {
+      const cand = String(raw || "").trim().replace(/^[「“"]+|[」”"]+$/g, "").trim();
+      if (!cand || seen.has(cand)) return;
+      if (!/[\u4e00-\u9fff]/.test(cand) || DIALOGUE_NON_SPEECH_RE.test(cand)) return;
+      seen.add(cand);
+      candidates.push(cand);
+    };
+    const quotedRe = new RegExp(`${escaped}[^\\n「“"]{0,16}[：:]\\s*[「“"]([^」”"\\n]{4,60})[」”"]`, "g");
+    for (const m of String(script).matchAll(quotedRe)) pushCandidate(m?.[1]);
+    const plainRe = new RegExp(`(?:^|\\n)\\s*${escaped}[^\\n]{0,12}[：:]\\s*([^\\n]{4,50})`, "g");
+    for (const m of String(script).matchAll(plainRe)) pushCandidate(m?.[1]);
+
+    if (candidates.length) {
+      let combined = "";
+      for (let i = 0; i < Math.min(3, candidates.length); i += 1) {
+        const piece = candidates[i];
+        const sep = combined && !/[。！？!?…]$/.test(combined) ? "。" : "";
+        const next = combined ? `${combined}${sep}${piece}` : piece;
+        if (next.length > 75 && combined.length >= 24) break;
+        combined = next;
+        if (combined.length >= 28) break;
       }
-    }
-    const plainRe = new RegExp(`(?:^|\\n)\\s*${escaped}[^\\n]{0,12}[：:]\\s*([^\\n]{6,40})`, "g");
-    for (const m of String(script).matchAll(plainRe)) {
-      const cand = String(m?.[1] || "").trim();
-      if (cand && /[\u4e00-\u9fff]/.test(cand) && !DIALOGUE_NON_SPEECH_RE.test(cand)) {
-        return cand;
+      if (combined.length < 24) {
+        const sep = !/[。！？!?…]$/.test(combined) ? "。" : "";
+        combined = `${combined}${sep}${continuation}`;
       }
+      return combined.slice(0, 80);
     }
   }
-  return `我是${cleanName || stripCharacterAssetSuffix(charName)}，今天这件事，我心里有数，不必多言。`;
+  return `我是${cleanName || stripCharacterAssetSuffix(charName)}，这件事从一开始就不简单，先把话说清楚，后面的账我们慢慢算。`.slice(0, 80);
 }
 
 const CHILD_AGE_RE = /(?<![0-9一二三四五六七八九十百千万两零])(10|[1-9]|[一二三四五六七八九十])\s*岁|奶团|奶娃|幼童|女童|男童|小女孩|小男孩|萝莉/;
@@ -338,12 +358,14 @@ async function ensureCharacterVoices({
         seriesName: series,
         voiceRef: prevBound.voiceRef,
         ...(prevBound.voiceNote ? { voiceNote: prevBound.voiceNote } : {}),
+        ...(prevBound.voiceSampleText ? { voiceSampleText: prevBound.voiceSampleText } : {}),
       }) || ref;
       updatedRefs.push(boundRef);
       characterVoices.push({
         character: displayName,
         voiceRef: prevBound.voiceRef,
         voiceNote: prevBound.voiceNote || "",
+        ...(prevBound.voiceSampleText ? { sampleText: prevBound.voiceSampleText } : {}),
         reused: true,
       });
       continue;
@@ -356,6 +378,7 @@ async function ensureCharacterVoices({
         seriesName: series,
         voiceRef: cached.voiceRef,
         voiceNote: cached.voiceNote,
+        ...(cached.sampleText ? { voiceSampleText: cached.sampleText } : {}),
       }) || ref;
       updatedRefs.push(boundRef);
       characterVoices.push({ character: displayName, ...cached, reused: true });
@@ -400,6 +423,7 @@ async function ensureCharacterVoices({
         seriesName: series,
         voiceRef: savedVoiceRef,
         voiceNote,
+        voiceSampleText: plan.text,
       }) || ref;
       updatedRefs.push(boundRef);
       const voiceEntry = {

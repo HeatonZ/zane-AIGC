@@ -152,8 +152,9 @@ export function dialogueVoiceBindings(entries, voiceEntries) {
   return entries.map(entry => {
     const explicit = entry.audio_index ? voiceEntries[entry.audio_index - 1] : null;
     const matched = explicit || matchSpeakerToIndexedRef(entry.speaker, voiceEntries)?.entry;
+    const referenceText = String(matched?.voiceSampleText || matched?.ref?.voiceSampleText || "").trim().slice(0, 120);
     return { speaker: entry.speaker || "", line: entry.line,
-      mode: matched?.ref ? "voice_clone" : "voice_design", reference: matched?.ref ?? null };
+      mode: matched?.ref ? "voice_clone" : "voice_design", reference: matched?.ref ?? null, referenceText };
   });
 }
 
@@ -181,9 +182,12 @@ export async function prepareDialogue({ framework, inputs, entries, voiceEntries
     for (const [index, entry] of entries.entries()) {
       checkAbort(signal);
       const ref = bindings[index].reference;
+      const referenceText = bindings[index].referenceText || "";
       const voice = await runBoundScene(framework, { scene: "voice", title: `${title} ${entry.speaker || "对白"}`, signal,
         inputValues: { text: entry.line, mode: ref ? "voice_clone" : "voice_design",
-          ...(ref ? { reference_audio: [ref] } : { voice_description: entry.voice_desc || `${entry.speaker || "角色"}，清晰自然，${entry.emotion || "情绪克制"}` }) } });
+          ...(ref
+            ? { reference_audio: [ref], ...(referenceText ? { reference_text: referenceText } : {}) }
+            : { voice_description: entry.voice_desc || `${entry.speaker || "角色"}，清晰自然，${entry.emotion || "情绪克制"}` }) } });
       checkAbort(signal);
       if (!voice.audios?.length) throw new Error("DIALOGUE_AUDIO_MISSING: audio.cpp 子 run 未返回完整台词 WAV");
       tracks.push({ audio: voice.audios[0], runId: voice.runId, speaker: entry.speaker || "", line: entry.line });

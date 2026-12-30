@@ -196,7 +196,9 @@ test("strip asset suffixes & enforce child voice age without wiping other cast m
   });
   const voiceCalls = mock.sceneCalls.filter((c) => c.scene === "voice");
   expect(voiceCalls).toHaveLength(1);
-  expect(voiceCalls[0].inputValues.text).toBe("长老，我要是过了怎么算？");
+  expect(voiceCalls[0].inputValues.text).toContain("长老，我要是过了怎么算？");
+  expect(voiceCalls[0].inputValues.text.length).toBeGreaterThanOrEqual(24);
+  expect(voiceCalls[0].inputValues.text).not.toContain("「");
   expect(voiceCalls[0].inputValues.text).not.toContain("定妆四视图设定页");
   expect(voiceCalls[0].inputValues.voice_description).toContain("童声");
   expect(voiceCalls[0].inputValues.voice_description).toContain("5岁");

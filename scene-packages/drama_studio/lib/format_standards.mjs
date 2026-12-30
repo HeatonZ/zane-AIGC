@@ -1678,6 +1678,8 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
             position: effectiveSubStyle.position,
             fontSize: effectiveSubStyle.fontSize,
             color: isInner ? "#D8ECFF" : effectiveSubStyle.color,
+            segment: segId,
+            autoSegmentSubtitle: true,
           });
         }
       });

@@ -338,6 +338,57 @@ class HostTicketTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(max(abs(v) for v in samples[3000:40000]), 100)
         self.assertGreater(max(abs(v) for v in samples[120000:135000]), 100)
 
+    async def test_detect_speech_end_and_probe_prepare_and_voice_polish(self):
+        import shutil
+        import subprocess
+        from backend.domains.packages.segment_audio import detect_speech_end
+
+        ffmpeg = shutil.which("ffmpeg")
+        self.assertIsNotNone(ffmpeg)
+        wav = self.root / "tail_silence.wav"
+        # 1.0s active tone + 1.5s trailing silence = 2.5s total
+        subprocess.run(
+            [
+                ffmpeg, "-nostdin", "-v", "error", "-y",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=1.0",
+                "-af", "apad=whole_dur=2.5",
+                "-c:a", "pcm_s16le", str(wav),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        speech_end = await detect_speech_end(ffmpeg, wav, 2.5)
+        self.assertGreaterEqual(speech_end, 0.85)
+        self.assertLessEqual(speech_end, 1.15)
+
+        # Verify _mix applies broadcast voice polish (highpass + acompressor + alimiter)
+        first, _ = self.source("polished-a", "audio", 1)
+        prepared = await self.runtime.write_export(
+            {
+                "kind": "segment-audio",
+                "phase": "prepare",
+                "targetDurationSec": 3,
+                "tracks": [{"audio": first, "runId": "polished-a", "speaker": "A", "line": "完整台词"}],
+            },
+            self.execution,
+        )
+        self.assertIn("speechEndSec", prepared["audioReceipt"])
+        self.assertGreater(prepared["audioReceipt"]["speechEndSec"], 0)
+        url, _raw = self.source("polished-v", "video", 3)
+        mixed = await self.runtime.write_export(
+            {
+                "kind": "segment-audio",
+                "phase": "mix",
+                "ticket": prepared["ticket"],
+                "clips": [{"runId": "polished-v", "files": [url]}],
+            },
+            self.execution,
+        )
+        # Verify losslessMixRef stays bit-exact (voice polish lives in episode_compose master stage)
+        mix_filter = mixed["audioReceipt"]["mixFilter"]
+        self.assertIn("alimiter=", mix_filter)
+        self.assertNotIn("acompressor=", mix_filter)
+
     async def test_postprocessed_scene_uses_server_side_h3_sidecar_not_delivery_path(self):
         prepared, _ = await self.prepare()
         url, raw = self.source("video", "video", 3)
