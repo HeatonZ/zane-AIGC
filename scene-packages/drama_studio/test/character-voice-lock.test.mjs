@@ -664,7 +664,7 @@ test("voice plan skips visual art specs, detects child inside series_bible parag
   expect(elderCall.inputValues.text).not.toContain("】");
 });
 
-test("assemble_episode uses qc.probe.durationSec for timeline anchoring and blocks failed visualReview unless allow_blocker_segments=true", async () => {
+test("assemble_episode uses qc.probe.durationSec for timeline anchoring", async () => {
   const mock = createMockFramework();
   const pkg = createPackage(mock.framework);
   const series = "合片时长与穿帮门禁测试";
@@ -681,7 +681,7 @@ test("assemble_episode uses qc.probe.durationSec for timeline anchoring and bloc
       target_seconds: 10,
       qc: { probe: { durationSec: 12.25 }, passed: true },
       activeTakeId: "t1",
-      takes: [{ takeId: "t1", status: "completed", visualReview: { ok: true, passed: true, score: 88 } }],
+      takes: [{ takeId: "t1", status: "completed" }],
     },
     s02: {
       segment: "s02",
@@ -691,24 +691,16 @@ test("assemble_episode uses qc.probe.durationSec for timeline anchoring and bloc
       target_seconds: 15,
       qc: { probe: { durationSec: 15.08 }, passed: true },
       activeTakeId: "t2",
-      takes: [{ takeId: "t2", status: "completed", visualReview: { ok: true, passed: false, score: 55, blockerCount: 1 } }],
+      takes: [{ takeId: "t2", status: "completed" }],
     },
   };
   await mock.framework.store.set(epKey, entry.value, { expectedRevision: entry.revision });
-
-  await expect(
-    pkg.run({
-      action: "assemble_episode",
-      inputs: { series, episode_no: "1", sfx_tracks: [{ audio: "/fixture/sfx.wav", segment: "s02", at_sec: 1 }] },
-    }),
-  ).rejects.toThrow(/合片拦截.*s02/);
 
   const res = await pkg.run({
     action: "assemble_episode",
     inputs: {
       series,
       episode_no: "1",
-      allow_blocker_segments: true,
       sfx_tracks: [{ audio: "/fixture/sfx.wav", segment: "s02", at_sec: 1 }],
     },
   });

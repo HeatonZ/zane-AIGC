@@ -2599,7 +2599,7 @@ describe("drama_studio full pipeline", () => {
     expect(runSegAction.inputFields).toContain("require_storyboard_image");
     const reviewAction = mcpActions.find(a => a.action === "review_segment");
     expect(reviewAction.toolName).toBe("review_segment");
-    expect(reviewAction.inputFields).toEqual(["series", "episode_no", "segment", "take_id", "auto_review", "director_notes", "review_verdict", "review_scope"]);
+    expect(reviewAction.inputFields).toEqual(["series", "episode_no", "segment", "take_id", "director_notes", "review_verdict", "review_scope"]);
 
     // 3. design_visual_assets 别名能正常路由至视觉资产定妆
     const mock = createMockFramework(makeStandardHandlers());
@@ -4439,12 +4439,14 @@ describe("drama_studio full pipeline", () => {
     expect(insp.outputs.plannedDurationSec).toBe(600);
   });
 
-  test("v3.13.0 manifest strictly describes real dynamic video, voice-lock, postproc, .otio, and native audio features without Remotion overlap", async () => {
+  test("v3.14.0 manifest strictly describes real dynamic video, voice-lock, postproc, .otio, and native audio features without auto review executors", async () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     const spec = pkgJson.zaneScenePackage;
-    expect(spec.version).toBe("3.13.0");
+    expect(spec.version).toBe("3.14.0");
+    expect(spec.executors.some((e) => e.key === "visual_review" || e.key === "audio_review")).toBe(false);
+    expect(spec.inputs.some((f) => f.key === "auto_review")).toBe(false);
     expect(spec.title).toBe("短剧工坊");
     for (const text of [spec.summary, spec.description, spec.mcp.description]) {
       expect(text).not.toContain("Remotion");

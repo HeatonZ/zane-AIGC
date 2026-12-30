@@ -459,11 +459,6 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(payload["inputValues"]["text"],"The block is steady.")
                 return {"status":"completed","runId":"synthetic-voice-run","outputs":[
                     {"type":"audio_list","key":"audio","value":["/fixture/voice.wav"]}]}
-            if entry["key"] == "audio_review":
-                self.assertEqual(payload["inputValues"]["video"],["/fixture/mixed-synthetic-video-run.mp4"])
-                return {"status":"completed","runId":"synthetic-review-run","outputs":[
-                    {"type":"json","key":"review","value":{"passed": True, "score": 90,
-                        "transcript": [{"text": "The block is steady."}], "defects": []}}]}
             self.assertEqual(payload["inputValues"]["audio"],"none")
             return {"status":"completed","runId":"synthetic-video-run","outputs":[
                 {"type":"video_list","key":"video","value":[{"url":"/test/clip.mp4","kind":"video"}]}]}
@@ -480,10 +475,9 @@ class OperatorEpisodeTests(unittest.IsolatedAsyncioTestCase):
         made = await self.wait_outcome(got.json())
         self.assertEqual(made.status,"completed",made.snapshot.get("error"))
         self.assertGreater(made.settled_credits,0)
-        self.assertEqual(scenes,[("voice","card:sample-a","card:sample-a"),("video","card:sample-a","card:sample-a"),
-                                 ("audio_review","card:sample-a","card:sample-a")])
+        self.assertEqual(scenes,[("voice","card:sample-a","card:sample-a"),("video","card:sample-a","card:sample-a")])
         self.assertTrue((await self.post("/actions",gen)).json()["replayed"])
-        self.assertEqual(len(scenes),3)
+        self.assertEqual(len(scenes),2)
         exports_before_assembly = len(exports)  # native generation may also create a synthetic QC preview
         detail = (await self.post("/inspect",await self.selected())).json()
         asm = {k:v for k,v in gen.items() if k != "segment"} | {

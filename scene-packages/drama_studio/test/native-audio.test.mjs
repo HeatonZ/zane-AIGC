@@ -17,11 +17,6 @@ async function setup() {
         { key: "meta", type: "json", value: JSON.stringify({ audio: "native", audioStreamCount: 1 }) },
       ] };
     },
-    audio_review: async ({ runId }) => ({
-      runId,
-      status: "completed",
-      outputs: [{ key: "json", type: "json", value: JSON.stringify({ passed: true, score: 90, defects: [], transcript: [], dialogue_coverage: 1 }) }],
-    }),
   });
   mock.framework.localExport.writePlan = async (plan) => {
     mock.exportPlans.push(structuredClone(plan));
@@ -48,7 +43,7 @@ async function setup() {
     order,
     inputs: {
       series: "test", episode_no: "1", segment: "s01", target_seconds: 3,
-      brief: "近景，两人交谈。", auto_review: true, audio_mode: "native",
+      brief: "近景，两人交谈。", audio_mode: "native",
       character_assets: [
         { assetId: "a", assetVersion: 1, assetName: "test-A", voiceRef: { assetId: "voice-a", assetVersion: 1 } },
         { assetId: "b", assetVersion: 1, assetName: "test-B", voiceRef: { assetId: "voice-b", assetVersion: 1 } },
@@ -85,7 +80,7 @@ test("native produce skips voice/audio.cpp mix and records the H3 native audio r
   expect(result.outputs.result[0]).toContain("/media/raw.mp4");
   expect(result.outputs.receipt.audioMode).toBe("native");
   expect(result.outputs.receipt.audioReceipt).toEqual({ mode: "native", source: "h3_native", rawAudioStreamCount: 1 });
-  expect(mock.sceneCalls.some((call) => call.scene === "audio_review")).toBe(true);
+  expect(mock.sceneCalls.some((call) => call.scene === "audio_review" || call.scene === "visual_review")).toBe(false);
   const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
   expect(record.audioMode).toBe("native");
   expect(record.audioReceipt).toEqual({ mode: "native", source: "h3_native", rawAudioStreamCount: 1 });
@@ -104,7 +99,7 @@ test("per_panel route rejects native audio before any scene call", async () => {
 
 test("assemble passes native segments through with original audio and without raw subclip expansion", async () => {
   const { pkg, mock, inputs } = await setup();
-  await pkg.run({ action: "produce_segment", inputs: { ...inputs, auto_review: false }, runId: "native-parent" });
+  await pkg.run({ action: "produce_segment", inputs, runId: "native-parent" });
   const key = episodeStoreKey("test", "1");
   const doc = await mock.framework.store.get(key);
   doc.value.segments.s01.subClips = [{ runId: "old-raw", files: ["/old-raw.mp4"] }];
