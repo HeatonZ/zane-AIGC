@@ -1,7 +1,7 @@
 {
   "name": "zane-aigc-studio",
   "private": true,
-  "version": "0.16.60",
+  "version": "0.16.61",
   "type": "module",
   "scripts": {
     "dev": "vite",
