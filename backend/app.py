@@ -39,6 +39,15 @@ if TYPE_CHECKING:
 AuthResolver = Callable[[Request], Awaitable[Principal | None]]
 StaticProxyFn = Callable[[str, str], Awaitable["ProxiedAsset | None"]]
 
+_POLLING_HTTP_PATHS = frozenset({
+    "/api/workspace/status",
+    "/api/v1/self/runtime-release",
+    "/api/v1/maintenance/logs",
+    "/api/v1/maintenance/logs/ops",
+    "/api/v1/settings/task-concurrency",
+})
+_SLOW_POLLING_HTTP_MS = 500.0
+
 
 @dataclass(frozen=True, slots=True)
 class ProxiedAsset:
@@ -361,8 +370,16 @@ def create_app(
             # static asset requests are also noise; failures still get recorded.
             health_probe = path in ("/api/health", "/api/ready")
             log_health = os.environ.get("ZANE_LOG_HEALTH", "").strip().lower() in {"1", "true", "yes", "on"}
-            if (is_api or response.status_code >= 400) and (not health_probe or log_health):
-                duration_ms = round((time.perf_counter() - request.state.log_started_at) * 1000, 2)
+            duration_ms = round((time.perf_counter() - request.state.log_started_at) * 1000, 2)
+            log_polling = os.environ.get("ZANE_LOG_POLLING", "").strip().lower() in {"1", "true", "yes", "on"}
+            suppressed_polling = (
+                request.method == "GET"
+                and path in _POLLING_HTTP_PATHS
+                and 200 <= response.status_code < 300
+                and duration_ms < _SLOW_POLLING_HTTP_MS
+                and not log_polling
+            )
+            if (is_api or response.status_code >= 400) and (not health_probe or log_health) and not suppressed_polling:
                 content_type = response.headers.get("content-type", "")
                 log(
                     "warn" if response.status_code >= 400 else "info",
