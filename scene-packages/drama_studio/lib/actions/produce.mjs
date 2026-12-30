@@ -707,7 +707,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const seconds = Number.isFinite(wanted) && wanted >= 1 && wanted <= 120
     ? Math.round(wanted)
     : formatPreset.recommendedSegmentSeconds;
-  sceneInputs.time = Math.min(30, Math.max(2, seconds));
+  sceneInputs.time = Math.min(30, Math.max(1, seconds));
   const maxRecommendedSec = Number(formatPreset.maxRecommendedSegmentSeconds || 0);
   const durationWarning = (maxRecommendedSec > 0 && sceneInputs.time > maxRecommendedSec)
     ? `本段目标时长 ${sceneInputs.time}s 超出当前体裁（${formatPreset.key}）推荐上限（≤${maxRecommendedSec}s），过长单段容易导致人物/画风漂移与拖沓，建议控制在 ${formatPreset.recommendedSegmentSeconds}s 左右（每段 1–4 镜硬切，单段不超过 ${maxRecommendedSec}s）。`
