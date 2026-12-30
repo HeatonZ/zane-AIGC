@@ -716,7 +716,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     log("warn", "单段时长超出体裁推荐快切上限", { episode: label, segment, seconds: sceneInputs.time, maxRecommendedSec });
   }
   const requestedShotMode = typeof inputs.shot_mode === "string" ? inputs.shot_mode.trim().toLowerCase() : "";
-  const shotMode = (requestedShotMode === "fast_cut" || requestedShotMode === "single_shot" || sceneInputs.time <= 3)
+  const shotMode = (requestedShotMode === "fast_cut" || requestedShotMode === "single_shot")
     ? "fast_cut"
     : "standard";
 
@@ -842,6 +842,10 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       if (shotMode === "fast_cut") {
         parts.push(
           `【${sceneInputs.time} 秒单镜头快切纪律】本段为高频正反打/爽点快切单镜头：严格只拍 1 个高冲击单一景别与 1 个利落情绪/动作爆点，起手即进入高张力表演，严禁在 ${sceneInputs.time} 秒内自行多切镜导致人物瞬移或崩脸。`,
+        );
+      } else if (sceneInputs.time <= 3 && lockedShotCount <= 1) {
+        parts.push(
+          `【${sceneInputs.time} 秒单镜头纪律】本段为 ${sceneInputs.time} 秒单镜头：保持单一清晰景别与自然表演节奏（留出合理呼吸、眼神与微表情停顿，不要强行催促起手抢戏），严禁在 ${sceneInputs.time} 秒内自行多切镜导致人物瞬移或崩脸。`,
         );
       } else if (lockedShotCount > 0) {
         parts.push(
