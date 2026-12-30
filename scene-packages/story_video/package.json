@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "故事分镜工坊",
-    "version": "3.11.0",
+    "version": "3.11.1",
     "summary": "纯工具化电影级故事分镜工坊：支持结构化镜头卡（景别/机位/光影/纵深/动作）、角色/场景/道具资产库、跨镜连续性锚定与多样运镜；既可一键合成 MP4，也可作为外部 Remotion/剪辑 Agent 的分镜与配音素材底座。",
     "description": "面向 Agent 与创作者的纯工具化故事分镜工坊（纯 Bun + ESM）：\n\n1. 剧情与创作完全由调用方主导：create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED），工坊不做剧情代写、不做赛道写作规范强制校验、也不再设置叙事硬门禁。\n2. 一键直出（create_story_video）：传入文案（或配音）、分镜图/提示词或结构化分镜镜头卡（storyboard_frames）与可选配乐，直接合成 MP4（可选 with_cover 同时出封面），仅返回非阻断的口播与节奏工程提示。\n3. 系列与故事账本（create_series / update_series / create_story / update_story / inspect_story / review_story）：系列级画风锁、音色、角色/场景/道具参考图与跨镜连续性设置配置一次，全系列自动继承；inspect_story 提供单次只读全景进度与素材清单查询，既支持下一步建议，也可直接导出已选分镜图、道具/角色参考图、旁白与配乐链接，作为外部 Remotion / 剪辑 Agent 的素材生产底座。\n4. 角色/场景/道具资产与版本回滚（generate_assets / manage_assets）：沉淀主角（支持 turnaround 三视图设定页）、场景与关键道具（prop_assets）基准图，支持按镜精准绑定、防误绑与历史版本回滚。\n5. 逐镜分镜抽卡、运镜与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：每镜支持景别/机位/光影/纵深/微表情动作、上一镜连续性锁与独立运镜（默认 cinematic 6 种轮换，亦支持 zoom_in / zoom_out / pan_left / pan_right / tilt_up / tilt_down / dramatic_push / ken_burns / static），单张分镜图与封面均可独立重抽多版选片，旁白与配乐缓存复用。\n6. 默认参数与提示：默认 image_mp=1（走 auto 智能路由，2/4 走本地高清生图）；默认 style_preset 为「电影级叙事分镜」；默认 motion 为 cinematic；默认 audio.cpp voice_design 中文声音描述；招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
     "adminRuns": {
@@ -18,7 +18,7 @@
       },
       {
         "key": "music",
-        "sceneId": "music_minimax_music3",
+        "sceneId": "music_audiocpp",
         "versionId": "latest"
       },
       {
@@ -726,7 +726,7 @@
     },
     "mcp": {
       "enabled": true,
-      "description": "故事分镜工坊（v3.11.0）：纯工具化电影级分镜图与资产生产底座，剧情与结构化分镜镜头卡由调用方 Agent 自主传入，工坊负责系列账本、角色/场景/道具资产库（prop_assets）、按镜防误绑与上一镜连续性锚定、逐镜出图/选片、配音/配乐缓存、封面制作、多样镜头运镜（默认 cinematic）与合片。既可调用 assemble_story 一键合片，也适合通过 inspect_story 读取已选分镜图、角色/场景/道具图、旁白与配乐链接，作为外部 Remotion / 剪辑 Agent 的素材生产底座。create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED）；异常口播体检只写 warnings 绝不阻断出片。默认 image_mp=1（auto 智能路由）、style_preset=电影级叙事分镜；文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
+      "description": "故事分镜工坊（v3.11.1）：纯工具化电影级分镜图与资产生产底座，剧情与结构化分镜镜头卡由调用方 Agent 自主传入，工坊负责系列账本、角色/场景/道具资产库（prop_assets）、按镜防误绑与上一镜连续性锚定、逐镜出图/选片、配音/配乐缓存、封面制作、多样镜头运镜（默认 cinematic）与合片。既可调用 assemble_story 一键合片，也适合通过 inspect_story 读取已选分镜图、角色/场景/道具图、旁白与配乐链接，作为外部 Remotion / 剪辑 Agent 的素材生产底座。create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED）；异常口播体检只写 warnings 绝不阻断出片。默认 image_mp=1（auto 智能路由）、style_preset=电影级叙事分镜；文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
       "resources": [
         {
           "key": "story-state",

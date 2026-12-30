@@ -152,7 +152,7 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
     expect(Array.isArray(res.outputs.warnings)).toBe(true);
     const manifest = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     expect(res.outputs.packageVersion).toBe(manifest.zaneScenePackage.version);
-    expect(res.outputs.packageVersion).toBe("3.11.0");
+    expect(res.outputs.packageVersion).toBe("3.11.1");
     expect(fw.sceneCalls).toHaveLength(0);
   });
 
@@ -216,7 +216,7 @@ describe("story_video v3.8.0 — retired built-in story creation", () => {
   test("v3.11.0 manifest completely removes retired text-planning/review bindings and unifies executors to latest", () => {
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     const spec = pkgJson.zaneScenePackage;
-    expect(spec.version).toBe("3.11.0");
+    expect(spec.version).toBe("3.11.1");
     for (const text of [spec.summary, spec.description, spec.mcp.description]) {
       expect(text).not.toMatch(/内置编剧|topic_ideation|story_creation|long_text_adaptation|story_logic_review|STORY_CREATION_RETIRED|auto_story_review/);
     }

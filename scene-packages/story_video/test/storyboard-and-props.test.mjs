@@ -366,7 +366,7 @@ describe("story_video v3.11.0 — full storyboard studio rebrand & defaults", ()
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     const spec = pkgJson.zaneScenePackage;
 
-    expect(spec.version).toBe("3.11.0");
+    expect(spec.version).toBe("3.11.1");
     expect(spec.title).toBe("故事分镜工坊");
     expect(spec.adminRuns.label).toBe("故事分镜工坊");
     expect(spec.mcp.description).toContain("Remotion");
