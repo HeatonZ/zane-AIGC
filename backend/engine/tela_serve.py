@@ -870,6 +870,44 @@ class TelaServeManager:
                 log("warn", "tela.serve.free_failed", errorType=type(err).__name__)
                 return False
 
+    def _own_live_unparked(self) -> bool:
+        return self._process is not None and self._process.poll() is None and not self._parked
+
+    def has_stale_peers(self) -> bool:
+        """Return True if another generation's TelaServeManager still owns a live process."""
+        for other in list(TELA_SERVE_YIELDERS):
+            if other is self:
+                continue
+            proc = getattr(other, "_process", None)
+            if proc is not None and proc.poll() is None:
+                return True
+        return False
+
+    def has_resident_vram(self) -> bool:
+        """Return True if this manager or any peer generation may hold GPU VRAM."""
+        return self._own_live_unparked() or self.has_stale_peers()
+
+    def resident_devices(self) -> set[int] | None:
+        """Return CUDA device indices holding resident Tela VRAM, or None if unknown."""
+        if self.has_stale_peers():
+            return None
+        if not self._own_live_unparked():
+            return set()
+        identity = self._identity
+        options = identity.get("startup_options") if isinstance(identity, dict) else None
+        if not isinstance(options, (list, tuple)):
+            return None
+        for entry in options:
+            if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+                continue
+            key, val = entry
+            if str(key) == "device":
+                try:
+                    return {int(val)}
+                except (TypeError, ValueError):
+                    return None
+        return None
+
     async def yield_own_gpu(self) -> None:
         """停掉本实例的空闲 serve，不递归遍历注册表。供其他 generation 让渡时调用。"""
         if getattr(self, "_pending", 0):

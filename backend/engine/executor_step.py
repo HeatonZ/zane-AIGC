@@ -22,6 +22,13 @@ from .contracts import (
     step_capability_id,
 )
 from .executor_eval import _cancelled_wait_outcome, _evaluate_condition, _match_step_fallback, _resolve_for_each_concurrency, _resolve_input_entry, _resolve_ref
+from .gpu_vram import (
+    async_query_free_vram_mb,
+    is_gpu_oom_outcome,
+    is_skip_yield_enabled,
+    resolve_gpu_vram_requirement,
+    resolve_vram_headroom_mb,
+)
 from .queue import StoredRun, _iso
 from .scheduler import StepWaitCancelled
 
@@ -105,6 +112,11 @@ class _WorkflowStepExecutionMixin:
                 # video_postprocess must hold the exclusive GPU lock even though the
                 # adapter itself is a CPU sandbox.
                 gpu_mode = resolve_gpu_mode(provider, config)
+                vram_req = None
+                if gpu_mode != "none":
+                    vram_req = await resolve_gpu_vram_requirement(provider, config, resolved_inputs)
+                    if vram_req is not None and vram_req.cpu_only:
+                        gpu_mode = "none"
                 if gpu_mode == "none":
                     async with self._scheduler.acquire_general(cancel_event=cancel_event):
                         if on_running is not None:
@@ -113,19 +125,135 @@ class _WorkflowStepExecutionMixin:
                 async with self._scheduler.acquire_gpu(
                     gpu_mode, base_url=base_url, cancel_event=cancel_event
                 ):
-                    if self._tela_serve_manager is not None and cap_id != "core.tela":
-                        await self._tela_serve_manager.yield_gpu()
+                    tela_mgr = self._tela_serve_manager if cap_id != "core.tela" else None
+                    comfy_provider = None
                     if cap_id != "core.comfyui":
                         try:
                             comfy_provider = self._providers.get("core.comfyui")
                         except ApiError:
                             comfy_provider = None
-                        yield_fn = getattr(comfy_provider, "yield_gpu", None)
-                        if callable(yield_fn):
-                            await yield_fn()
+                    comfy_yield_fn = getattr(comfy_provider, "yield_gpu", None)
+
+                    async def _yield_gpu(*, yield_tela: bool = True, yield_comfy: bool = True) -> None:
+                        if yield_tela and tela_mgr is not None:
+                            await tela_mgr.yield_gpu()
+                        if yield_comfy and callable(comfy_yield_fn):
+                            await comfy_yield_fn()
+
+                    tela_has_stale_peers = (
+                        bool(getattr(tela_mgr, "has_stale_peers", lambda: False)())
+                        if tela_mgr is not None
+                        else False
+                    )
+                    if tela_mgr is None:
+                        tela_has_vram = False
+                    elif callable(getattr(tela_mgr, "has_resident_vram", None)):
+                        tela_has_vram = bool(tela_mgr.has_resident_vram())
+                    else:
+                        tela_has_vram = True
+
+                    if not callable(comfy_yield_fn):
+                        comfy_has_vram = False
+                    elif callable(getattr(comfy_provider, "has_resident_vram", None)):
+                        comfy_has_vram = bool(comfy_provider.has_resident_vram())
+                    else:
+                        comfy_has_vram = True
+
+                    skip_tela_diff_device = False
+                    if (
+                        tela_mgr is not None
+                        and not tela_has_stale_peers
+                        and vram_req is not None
+                        and vram_req.device is not None
+                    ):
+                        devices_fn = getattr(tela_mgr, "resident_devices", None)
+                        if callable(devices_fn):
+                            tela_devs = devices_fn()
+                            if (
+                                isinstance(tela_devs, set)
+                                and len(tela_devs) > 0
+                                and vram_req.device not in tela_devs
+                            ):
+                                skip_tela_diff_device = True
+
+                    skipped_yield = False
+                    free_vram_mb: int | None = None
+                    need_tela_check = tela_has_vram and not skip_tela_diff_device
+                    can_probe_skip = (
+                        vram_req is not None
+                        and vram_req.allow_skip_yield
+                        and vram_req.device is not None
+                        and vram_req.required_mb is not None
+                        and is_skip_yield_enabled()
+                        and not tela_has_stale_peers
+                        and (need_tela_check or comfy_has_vram)
+                    )
+                    if can_probe_skip:
+                        headroom_mb = resolve_vram_headroom_mb()
+                        threshold_mb = vram_req.required_mb + headroom_mb
+                        free_vram_mb = await async_query_free_vram_mb(vram_req.device)
+                        if free_vram_mb is not None and free_vram_mb >= threshold_mb:
+                            skipped_yield = True
+                            log(
+                                "info",
+                                "gpu.yield_skipped",
+                                runId=str(run.run_id),
+                                stepId=str(step["id"]),
+                                capability=cap_id,
+                                label=vram_req.label or cap_id,
+                                device=vram_req.device,
+                                freeVramMb=free_vram_mb,
+                                requiredVramMb=vram_req.required_mb,
+                                headroomMb=headroom_mb,
+                                thresholdMb=threshold_mb,
+                            )
+                        else:
+                            log(
+                                "info",
+                                "gpu.yield_required",
+                                runId=str(run.run_id),
+                                stepId=str(step["id"]),
+                                capability=cap_id,
+                                label=vram_req.label or cap_id,
+                                device=vram_req.device,
+                                freeVramMb=free_vram_mb,
+                                requiredVramMb=vram_req.required_mb,
+                                headroomMb=headroom_mb,
+                                thresholdMb=threshold_mb,
+                                reason="probe_unavailable" if free_vram_mb is None else "insufficient_vram",
+                            )
+                            await _yield_gpu(yield_tela=not skip_tela_diff_device, yield_comfy=True)
+                    else:
+                        await _yield_gpu(yield_tela=not skip_tela_diff_device, yield_comfy=True)
+
                     if on_running is not None:
                         await on_running()
-                    return await provider.execute(pctx)
+                    outcome = await provider.execute(pctx)
+                    if (
+                        skipped_yield
+                        and vram_req is not None
+                        and vram_req.retry_on_oom
+                        and outcome.status == "failed"
+                        and not outcome.outcome_unknown
+                        and not cancel_event.is_set()
+                        and is_gpu_oom_outcome(outcome)
+                    ):
+                        log(
+                            "warn",
+                            "gpu.yield_oom_retry",
+                            runId=str(run.run_id),
+                            stepId=str(step["id"]),
+                            capability=cap_id,
+                            label=vram_req.label or cap_id,
+                            device=vram_req.device,
+                            freeVramMb=free_vram_mb,
+                            requiredVramMb=vram_req.required_mb,
+                            errorCode=outcome.error_code,
+                        )
+                        await _yield_gpu(yield_tela=True, yield_comfy=True)
+                        if not cancel_event.is_set():
+                            outcome = await provider.execute(pctx)
+                    return outcome
                 try:
                     return await run_under_pool()
                 except StepWaitCancelled:

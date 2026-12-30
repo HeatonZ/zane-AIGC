@@ -361,6 +361,10 @@ class ComfyUiProvider:
         except (Exception, asyncio.CancelledError):
             pass
 
+    def has_resident_vram(self) -> bool:
+        """Return True if any ComfyUI instance was used since the last GPU yield."""
+        return bool(self._dirty_base_urls)
+
     async def yield_gpu(self) -> None:
         """Ask ComfyUI instances used since the last yield to unload models and free VRAM."""
         if not self._dirty_base_urls:
