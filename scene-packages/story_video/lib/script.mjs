@@ -5,6 +5,7 @@ import {
   DEFAULT_IMAGE_STYLE,
   SYMBOLIC_PROP_GUARD,
   composeShotPrompt,
+  isVoxStylePreset,
   resolveEffectiveStyle,
   resolveStylePreset,
 } from "./style_presets.mjs";
@@ -61,8 +62,11 @@ export function buildPropReferencePrompt(propPrompt, style, { stylePreset = "", 
   const clean = String(propPrompt ?? "").trim();
   const styleText = resolveImageStyle(style, stylePreset, styleLock);
   const neg = String(styleNegative ?? "").trim();
+  const useVox = isVoxStylePreset(stylePreset, styleText, styleLock);
   const parts = [
-    `关键道具基准设定图，干净中性摄影棚展示背景，道具 3/4 主视角完整呈现，轮廓比例、材质肌理与核心结构细节锐利清晰，柔和主光与轮廓光突出立体质感，用于锁定跨镜头道具一致性：${clean}，统一画风：${styleText}，满幅构图无黑边，画面无文字`,
+    useVox
+      ? `关键道具干净抠像基准图，纯净统一浅暖米白纯色摄影棚背景（#F4F1EA，零杂物零阴影干扰），道具完整居中、四周留白充足、边缘轮廓锐利清晰，柔和均匀无色偏布光，便于后续透明底抠像与 Vox 滑入/双证对比合成：${clean}，统一画风：${styleText}，满幅构图无黑边，画面无文字`
+      : `关键道具基准设定图，干净中性摄影棚展示背景，道具 3/4 主视角完整呈现，轮廓比例、材质肌理与核心结构细节锐利清晰，柔和主光与轮廓光突出立体质感，用于锁定跨镜头道具一致性：${clean}，统一画风：${styleText}，满幅构图无黑边，画面无文字`,
   ];
   if (symbolicPropMode) {
     parts.push(`；${SYMBOLIC_PROP_GUARD}`);

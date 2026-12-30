@@ -333,6 +333,7 @@ def build_story_ffmpeg_args(
     output_path: Path,
     filter_script_path: Path | None = None,
     image_motions: list[str] | None = None,
+    bgm_sidechain: bool = False,
 ) -> list[str]:
     """Construct the FFmpeg CLI arguments for composing images + voiceover + BGM + ASS subtitles."""
     n_imgs = len(image_paths)
@@ -437,9 +438,18 @@ def build_story_ffmpeg_args(
             f"volume={vol:.3f},afade=t=in:st=0:d=0.6,"
             f"afade=t=out:st={fade_out_start:.3f}:d=1.5[bgm]"
         )
-        filters.append(
-            "[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
-        )
+        if bgm_sidechain:
+            filters.append("[voice]asplit=2[voice_main][voice_sc]")
+            filters.append(
+                "[bgm][voice_sc]sidechaincompress=threshold=0.025:ratio=7.5:attack=15:release=420:makeup=1[bgm_duck]"
+            )
+            filters.append(
+                "[voice_main][bgm_duck]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+            )
+        else:
+            filters.append(
+                "[voice][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0[aout]"
+            )
         a_map = "[aout]"
     else:
         a_map = "[voice]"

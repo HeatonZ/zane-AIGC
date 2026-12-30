@@ -15,7 +15,16 @@ import {
   splitSubtitleCues,
 } from "./script.mjs";
 import { normalizeMediaList, runBoundScene, runImageScene } from "./sdk.mjs";
-import { assetRefIdentity, filterAssetsForShot, normalizeBool, normalizeRatioOption, toRuntimeMediaRef } from "./state.mjs";
+import {
+  assetRefIdentity,
+  filterAssetsForShot,
+  normalizeBool,
+  normalizeExportBackend,
+  normalizeExportBackendFallback,
+  normalizeRatioOption,
+  normalizeVoxSpec,
+  toRuntimeMediaRef,
+} from "./state.mjs";
 import {
   resolveEffectiveNegative,
   resolveAudioCppVoiceInstruct,
@@ -88,6 +97,15 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     ? String(inputs.transition || "crossfade")
     : "crossfade";
   const bgmVolume = clampBgmVolume(inputs.bgm_volume);
+  const exportBackend = normalizeExportBackend(inputs.export_backend, "ffmpeg");
+  const exportBackendFallback = normalizeExportBackendFallback(inputs.export_backend_fallback, "none");
+  const bgmSidechain = inputs.bgm_sidechain !== undefined && inputs.bgm_sidechain !== null && inputs.bgm_sidechain !== ""
+    ? normalizeBool(inputs.bgm_sidechain, exportBackend === "vox")
+    : exportBackend === "vox";
+  const voxNarrationPacing = inputs.vox_narration_pacing !== undefined && inputs.vox_narration_pacing !== null && inputs.vox_narration_pacing !== ""
+    ? normalizeBool(inputs.vox_narration_pacing, exportBackend === "vox")
+    : exportBackend === "vox";
+  const voxSpec = normalizeVoxSpec(inputs.vox_spec);
   const rawImageMp = String(inputs.image_mp ?? "1").trim();
   const imageMp = VALID_IMAGE_MP.has(rawImageMp) ? rawImageMp : "1";
   const voiceInstruct = resolveAudioCppVoiceInstruct({
@@ -321,7 +339,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     coverRunId = coverRes.runId;
   }
 
-  // 4. 调用后端受控 ffmpeg 合成完整 MP4（按真实音频时长对齐图片、居中大字幕与 BGM）
+  // 4. 调用后端受控 ffmpeg / vox(Remotion) 合成完整 MP4
   const composed = await framework.localExport.writePlan({
     kind: "story-video",
     images,
@@ -329,6 +347,15 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     ...(bgmAudio ? { bgmAudio, bgmVolume } : {}),
     ...(imageMotions ? { imageMotions } : {}),
     ...(imageWeights ? { imageWeights } : {}),
+    ...(exportBackend !== "ffmpeg" ? { exportBackend } : {}),
+    ...(exportBackendFallback !== "none" ? { exportBackendFallback } : {}),
+    ...(bgmSidechain ? { bgmSidechain: true } : {}),
+    ...(exportBackend === "vox" ? { voxNarrationPacing } : {}),
+    ...(voxSpec ? { voxSpec } : {}),
+    ...(exportBackend === "vox" && uploadedPropAssets.length ? { propAssets: uploadedPropAssets } : {}),
+    ...(exportBackend === "vox" && uploadedReferenceImages.length ? { characterAssets: uploadedReferenceImages } : {}),
+    ...(exportBackend === "vox" && inputs.title ? { storyTitle: String(inputs.title).trim() } : {}),
+    ...(exportBackend === "vox" && stylePreset ? { stylePreset } : {}),
     cues: splitSubtitleCues(storyLines).map((text) => ({ text })),
     subtitleBurn: autoSubtitles,
     ratio,
@@ -339,8 +366,9 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       size: subtitleSize,
       color: subtitleColor,
     },
-    fps: 30,
+    fps: exportBackend === "vox" ? 25 : 30,
   });
+  const resolvedBackend = composed.exportBackend || exportBackend;
 
   log?.("info", "故事视频合成完成", {
     url: composed.url,
@@ -367,6 +395,13 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       imageCount: composed.imageCount,
       subtitleCount: composed.subtitleCount,
       hasBgm: Boolean(composed.hasBgm),
+      ...(exportBackend !== "ffmpeg" || composed.exportBackend ? { exportBackend: resolvedBackend } : {}),
+      ...(composed.exportFallbackReason ? { exportFallbackReason: composed.exportFallbackReason } : {}),
+      ...(composed.templateVersion ? { templateVersion: composed.templateVersion } : {}),
+      ...(composed.integratedLufs !== undefined ? { integratedLufs: composed.integratedLufs } : {}),
+      ...(composed.truePeakDbfs !== undefined ? { truePeakDbfs: composed.truePeakDbfs } : {}),
+      ...(composed.blackFrameCount !== undefined ? { blackFrameCount: composed.blackFrameCount } : {}),
+      ...(composed.timings ? { timings: composed.timings } : {}),
       subtitle: {
         position: subtitlePosition,
         size: subtitleSize,
@@ -395,6 +430,12 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       ...(bgmFallbackReason ? { bgmFallbackReason } : {}),
       receipt: {
         mode: "one_click_storyboard_video",
+        ...(exportBackend !== "ffmpeg" || composed.exportBackend ? { exportBackend: resolvedBackend } : {}),
+        ...(composed.exportFallbackReason ? { exportFallbackReason: composed.exportFallbackReason } : {}),
+        ...(composed.templateVersion ? { templateVersion: composed.templateVersion } : {}),
+        ...(composed.integratedLufs !== undefined ? { integratedLufs: composed.integratedLufs } : {}),
+        ...(composed.truePeakDbfs !== undefined ? { truePeakDbfs: composed.truePeakDbfs } : {}),
+        ...(composed.blackFrameCount !== undefined ? { blackFrameCount: composed.blackFrameCount } : {}),
         imageCount: composed.imageCount,
         hasBgm: Boolean(composed.hasBgm),
         hasCover: Boolean(coverImage),

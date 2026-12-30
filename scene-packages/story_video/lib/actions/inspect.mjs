@@ -121,6 +121,10 @@ export async function inspectStory({ framework, inputs = {} }) {
               voice: seriesDoc.voice || "",
               voiceInstruct: seriesDoc.voice_instruct || "",
               bgmMode: seriesDoc.bgm_mode || "none",
+              bgmSidechain: Boolean(seriesDoc.bgm_sidechain),
+              exportBackend: seriesDoc.export_backend || "ffmpeg",
+              exportBackendFallback: seriesDoc.export_backend_fallback || "none",
+              voxNarrationPacing: seriesDoc.vox_narration_pacing ?? null,
               motion: seriesDoc.motion || "ken_burns",
               transition: seriesDoc.transition || "crossfade",
             }
@@ -211,10 +215,24 @@ export async function inspectStory({ framework, inputs = {} }) {
         imageMp: ctx.image_mp,
         voice: ctx.voice,
         bgmMode: ctx.bgm_mode,
+        bgmSidechain: Boolean(ctx.bgm_sidechain),
+        exportBackend: ctx.export_backend,
+        exportBackendFallback: ctx.export_backend_fallback,
+        voxNarrationPacing: Boolean(ctx.vox_narration_pacing),
         autoSubtitles: Boolean(ctx.auto_subtitles),
         motion: ctx.motion,
         transition: ctx.transition,
       },
+      hasVoxSpec: Boolean(storyDoc.vox_spec),
+      voxSpecSummary: storyDoc.vox_spec && typeof storyDoc.vox_spec === "object"
+        ? {
+            title: storyDoc.vox_spec.title || "",
+            shotCount: Array.isArray(storyDoc.vox_spec.shots) ? storyDoc.vox_spec.shots.length : 0,
+            templateKinds: Array.isArray(storyDoc.vox_spec.shots)
+              ? Array.from(new Set(storyDoc.vox_spec.shots.map((s) => s?.kind).filter(Boolean)))
+              : [],
+          }
+        : null,
       assets: {
         characters: (ctx.character_assets || []).map(compactAssetInfo).filter(Boolean),
         scenes: (ctx.scene_assets || []).map(compactAssetInfo).filter(Boolean),

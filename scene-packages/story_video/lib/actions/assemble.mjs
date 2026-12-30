@@ -13,6 +13,9 @@ import {
   getSelectedFrameImage,
   loadDoc,
   normalizeBool,
+  normalizeExportBackend,
+  normalizeExportBackendFallback,
+  normalizeVoxSpec,
   resolveInheritedContext,
   safeId,
   seriesStoreKey,
@@ -104,6 +107,20 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
   }
 
   const storyLines = Array.isArray(storyDoc.storyLines) ? storyDoc.storyLines : [];
+  const exportBackend = normalizeExportBackend(inputs.export_backend ?? ctx.export_backend, "ffmpeg");
+  const exportBackendFallback = normalizeExportBackendFallback(
+    inputs.export_backend_fallback ?? ctx.export_backend_fallback,
+    "none",
+  );
+  const bgmSidechain = inputs.bgm_sidechain !== undefined && inputs.bgm_sidechain !== null && inputs.bgm_sidechain !== ""
+    ? normalizeBool(inputs.bgm_sidechain, exportBackend === "vox")
+    : Boolean(ctx.bgm_sidechain);
+  const voxNarrationPacing = inputs.vox_narration_pacing !== undefined && inputs.vox_narration_pacing !== null && inputs.vox_narration_pacing !== ""
+    ? normalizeBool(inputs.vox_narration_pacing, exportBackend === "vox")
+    : Boolean(ctx.vox_narration_pacing);
+  const incomingVoxSpec = normalizeVoxSpec(inputs.vox_spec);
+  const voxSpec = incomingVoxSpec || (storyDoc.vox_spec && typeof storyDoc.vox_spec === "object" ? storyDoc.vox_spec : null);
+
   const composed = await framework.localExport.writePlan({
     kind: "story-video",
     images,
@@ -111,6 +128,18 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
     ...(bgmAudio ? { bgmAudio, bgmVolume: ctx.bgm_volume } : {}),
     ...(imageMotions ? { imageMotions } : {}),
     ...(imageWeights ? { imageWeights } : {}),
+    exportBackend,
+    exportBackendFallback,
+    bgmSidechain,
+    voxNarrationPacing,
+    ...(voxSpec ? { voxSpec } : {}),
+    frameIds: activeFrames.map((f) => String(f.frameId || "").trim()).filter(Boolean),
+    frameTexts: activeFrames.map((f) => String(f.text || "").trim()),
+    framePrompts: activeFrames.map((f) => String(f.prompt || "").trim()),
+    ...(ctx.prop_assets?.length ? { propAssets: ctx.prop_assets } : {}),
+    ...(ctx.character_assets?.length ? { characterAssets: ctx.character_assets } : {}),
+    ...(storyDoc.title ? { storyTitle: storyDoc.title } : {}),
+    ...(ctx.style_preset ? { stylePreset: ctx.style_preset } : {}),
     cues: splitSubtitleCues(storyLines).map((text) => ({ text })),
     subtitleBurn: autoSubtitles,
     ratio: ctx.ratio,
@@ -121,9 +150,10 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
       size: ctx.subtitle_size,
       color: ctx.subtitle_color,
     },
-    fps: 30,
+    fps: exportBackend === "vox" ? 25 : 30,
   });
 
+  const resolvedBackend = composed.exportBackend || exportBackend;
   const totalChars = storyLines.reduce((sum, line) => sum + line.replace(/\s+/g, "").length, 0);
   const charsPerSec = composed.duration > 0 ? Number((totalChars / composed.duration).toFixed(2)) : 0;
   const finalVideo = {
@@ -135,6 +165,14 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
     subtitleCount: composed.subtitleCount,
     autoSubtitles,
     hasBgm: Boolean(composed.hasBgm),
+    exportBackend: resolvedBackend,
+    ...(composed.exportFallbackReason ? { exportFallbackReason: composed.exportFallbackReason } : {}),
+    ...(composed.templateVersion ? { templateVersion: composed.templateVersion } : {}),
+    ...(composed.integratedLufs !== undefined ? { integratedLufs: composed.integratedLufs } : {}),
+    ...(composed.truePeakDbfs !== undefined ? { truePeakDbfs: composed.truePeakDbfs } : {}),
+    ...(composed.blackFrameCount !== undefined ? { blackFrameCount: composed.blackFrameCount } : {}),
+    ...(composed.shotCount !== undefined ? { shotCount: composed.shotCount } : {}),
+    ...(composed.timings ? { timings: composed.timings } : {}),
     speechRate: { totalChars, duration: composed.duration, charsPerSec },
     cues: Array.isArray(composed.cues) ? composed.cues : [],
     runId: runId || null,
@@ -146,6 +184,7 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
     storyStoreKey(series, episodeNo),
     () => createEmptyStory(series, episodeNo),
     (doc) => {
+      if (incomingVoxSpec) doc.vox_spec = incomingVoxSpec;
       doc.finalVideo = finalVideo;
       doc.updatedAt = finalVideo.updatedAt;
     },
@@ -168,6 +207,13 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
       subtitleCount: composed.subtitleCount,
       autoSubtitles,
       hasBgm: Boolean(composed.hasBgm),
+      exportBackend: resolvedBackend,
+      ...(composed.exportFallbackReason ? { exportFallbackReason: composed.exportFallbackReason } : {}),
+      ...(composed.templateVersion ? { templateVersion: composed.templateVersion } : {}),
+      ...(composed.integratedLufs !== undefined ? { integratedLufs: composed.integratedLufs } : {}),
+      ...(composed.truePeakDbfs !== undefined ? { truePeakDbfs: composed.truePeakDbfs } : {}),
+      ...(composed.blackFrameCount !== undefined ? { blackFrameCount: composed.blackFrameCount } : {}),
+      ...(composed.timings ? { timings: composed.timings } : {}),
       reusedVoice,
       ...(coverUrl ? { cover: coverUrl } : {}),
       speechRate: finalVideo.speechRate,
@@ -175,6 +221,12 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
       ...(bgmFallbackReason ? { bgmFallbackReason } : {}),
       receipt: {
         mode: "assemble_story",
+        exportBackend: resolvedBackend,
+        ...(composed.exportFallbackReason ? { exportFallbackReason: composed.exportFallbackReason } : {}),
+        ...(composed.templateVersion ? { templateVersion: composed.templateVersion } : {}),
+        ...(composed.integratedLufs !== undefined ? { integratedLufs: composed.integratedLufs } : {}),
+        ...(composed.truePeakDbfs !== undefined ? { truePeakDbfs: composed.truePeakDbfs } : {}),
+        ...(composed.blackFrameCount !== undefined ? { blackFrameCount: composed.blackFrameCount } : {}),
         imageCount: images.length,
         reusedVoice,
         hasBgm: Boolean(composed.hasBgm),
@@ -182,7 +234,7 @@ export async function assembleStory({ framework, inputs = {}, log, runId }) {
         duration: composed.duration,
         visualVerified: false,
       },
-      message: `已完成「${series} 第${episodeNo}篇」整片合成（${composed.duration}s，${images.length} 张分镜图${reusedVoice ? "，已复用缓存旁白" : ""}）。`,
+      message: `已完成「${series} 第${episodeNo}篇」整片合成（${resolvedBackend}，${composed.duration}s，${images.length} 张分镜图${reusedVoice ? "，已复用缓存旁白" : ""}）。`,
     },
   };
 }

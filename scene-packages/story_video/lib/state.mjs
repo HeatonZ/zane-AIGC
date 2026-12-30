@@ -47,6 +47,46 @@ export function normalizeBool(value, fallback = false) {
   return fallback;
 }
 
+export function normalizeExportBackend(value, fallback = "ffmpeg") {
+  const s = String(value ?? "").trim().toLowerCase();
+  if (s === "vox" || s === "ffmpeg") return s;
+  return fallback;
+}
+
+export function normalizeExportBackendFallback(value, fallback = "none") {
+  const s = String(value ?? "").trim().toLowerCase();
+  if (s === "none" || s === "ffmpeg") return s;
+  return fallback;
+}
+
+export function normalizeVoxSpec(raw) {
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    let parsed;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      const err = new Error("vox_spec 不是合法的 JSON 对象");
+      err.code = "INVALID_VOX_SPEC";
+      throw err;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      const err = new Error("vox_spec 必须是 JSON 对象");
+      err.code = "INVALID_VOX_SPEC";
+      throw err;
+    }
+    return parsed;
+  }
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return structuredClone(raw);
+  }
+  const err = new Error("vox_spec 必须是对象或 JSON 字符串");
+  err.code = "INVALID_VOX_SPEC";
+  throw err;
+}
+
 export function safeId(value, label) {
   const text = String(value ?? "").trim();
   if (!text) throw new Error(`${label}不能为空`);
@@ -189,6 +229,10 @@ export function createEmptySeries(series) {
     bgm_mode: "none",
     bgm_prompt: "",
     bgm_volume: 0.18,
+    bgm_sidechain: false,
+    export_backend: "",
+    export_backend_fallback: "none",
+    vox_narration_pacing: null,
     motion: "cinematic",
     transition: "crossfade",
     character_prompt: "",
@@ -241,6 +285,11 @@ export function createEmptyStory(series, episodeNo) {
     bgm_mode: "",
     bgm_prompt: "",
     bgm_volume: null,
+    bgm_sidechain: null,
+    export_backend: "",
+    export_backend_fallback: "",
+    vox_narration_pacing: null,
+    vox_spec: null,
     motion: "",
     transition: "",
     character_prompt: "",
@@ -533,6 +582,10 @@ export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
     bgm_mode: pickStr("bgm_mode", "none"),
     bgm_prompt: pickStr("bgm_prompt", ""),
     bgm_volume: Math.max(0.05, Math.min(0.5, pickNum("bgm_volume", 0.18))),
+    export_backend: normalizeExportBackend(pickStr("export_backend", "ffmpeg"), "ffmpeg"),
+    export_backend_fallback: normalizeExportBackendFallback(pickStr("export_backend_fallback", "none"), "none"),
+    bgm_sidechain: pickBool("bgm_sidechain", normalizeExportBackend(pickStr("export_backend", "ffmpeg"), "ffmpeg") === "vox"),
+    vox_narration_pacing: pickBool("vox_narration_pacing", normalizeExportBackend(pickStr("export_backend", "ffmpeg"), "ffmpeg") === "vox"),
     motion: pickStr("motion", "cinematic"),
     transition: pickStr("transition", "crossfade"),
     character_prompt: pickStr("character_prompt", ""),
@@ -640,6 +693,7 @@ export async function syncStorySummary(framework, storyDoc, log) {
       hasBgm: Boolean(storyDoc.bgm?.audio),
       hasFinalVideo: Boolean(storyDoc.finalVideo?.url),
       finalVideoUrl: storyDoc.finalVideo?.url || null,
+      exportBackend: storyDoc.finalVideo?.exportBackend || null,
       duration: storyDoc.finalVideo?.duration || null,
       frames: frames.map((f) => ({
         frameId: f.frameId,
