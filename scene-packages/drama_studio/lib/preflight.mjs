@@ -12,7 +12,7 @@ const SUPPORTED_PREV_FRAME_MODES = new Set(["reference", "first_frame", "keyfram
 const CANONICAL_RATIO_VALUES = new Set(Object.values(CANONICAL_RATIO_MAP));
 
 export class PreflightError extends Error {
-  constructor(code, reason, { fixHint = "", suggestedInputs = null } = {}) {
+  constructor(code, reason, { fixHint = "", suggestedInputs = null, suggestedAssets = null } = {}) {
     const suffix = fixHint ? `｜修复建议：${fixHint}` : "";
     super(`[PREFLIGHT:${code}] ${reason}${suffix}`);
     this.name = "PreflightError";
@@ -20,11 +20,13 @@ export class PreflightError extends Error {
     this.reason = reason;
     this.fixHint = fixHint;
     this.suggestedInputs = suggestedInputs;
+    this.suggestedAssets = suggestedAssets;
     this.preflight = {
       code,
       reason,
       fix_hint: fixHint,
       ...(suggestedInputs ? { suggested_inputs: suggestedInputs } : {}),
+      ...(suggestedAssets?.length ? { suggested_assets: suggestedAssets } : {}),
     };
   }
 }
@@ -106,6 +108,30 @@ export function resolveSelectedAssets(assetList, selectors, { fieldLabel, inputK
     }
   }
   if (missing.length) {
+    const missingBaseKeys = missing.map((sel) => {
+      const k = extractAssetEntityKey({ assetName: sel }, seriesName);
+      return { selector: sel, baseKey: k.includes("::") ? k.split("::")[0] : k };
+    });
+    const ranked = list.map((ref, idx) => {
+      const id = (typeof ref === "object" && (ref.entityId || ref.assetId)) || `idx_${idx + 1}`;
+      const key = extractAssetEntityKey(ref, seriesName);
+      const baseKey = key.includes("::") ? key.split("::")[0] : key;
+      const name = (typeof ref === "object" && (ref.assetName || ref.name)) || key || id;
+      const hit = baseKey ? missingBaseKeys.find((m) => m.baseKey && m.baseKey === baseKey) : null;
+      return { ref, id, name, baseKey, matchedSelector: hit?.selector || null, score: hit ? 1 : 0, idx };
+    }).sort((a, b) => (b.score - a.score) || (a.idx - b.idx));
+    const suggestedAssets = ranked
+      .filter((item) => item.score > 0 || ranked.every((r) => r.score === 0))
+      .slice(0, 3)
+      .map((item) => ({
+        id: item.id,
+        name: item.name,
+        baseKey: item.baseKey,
+        ...(item.matchedSelector ? { matchedSelector: item.matchedSelector } : {}),
+      }));
+    const suggestedIds = ranked.slice(0, 2).map((item) => (
+      typeof item.ref === "object" ? (item.ref.entityId || item.ref.assetId || item.ref.assetName) : item.ref
+    ));
     const availText = available.length ? available.join("、") : "当前剧集/分集尚未录入此类资产";
     throw new PreflightError(
       "UNKNOWN_ASSET_REF",
@@ -116,9 +142,8 @@ export function resolveSelectedAssets(assetList, selectors, { fieldLabel, inputK
           : (inputKey === "props"
             ? "请先调用 design_visual_assets(asset_scope='仅核心道具', target_props=[...]) 生成道具参考图，或调用 manage_assets(asset_op='upsert', asset_type='prop') 录入，或直接传 prop_assets / 移除 props 参数。"
             : `请先调用 design_visual_assets 或 manage_assets(asset_op='upsert') 录入${fieldLabel || "对应资产"}，或移除 ${inputKey} 参数。`),
-        suggestedInputs: available.length
-          ? { [inputKey || "cast"]: list.slice(0, 2).map((ref) => (typeof ref === "object" ? (ref.entityId || ref.assetId || ref.assetName) : ref)) }
-          : null,
+        suggestedInputs: available.length ? { [inputKey || "cast"]: suggestedIds } : null,
+        suggestedAssets: available.length ? suggestedAssets : null,
       },
     );
   }

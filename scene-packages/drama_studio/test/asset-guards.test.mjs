@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import createPackage from "../index.mjs";
+import { resolveSelectedAssets } from "../lib/preflight.mjs";
 import {
   auditEpisodeAssetCoverage,
   episodeStoreKey,
@@ -240,4 +241,28 @@ test("重画分镜时同步覆盖旧 brief 与旧 dialogue_lines，避免台词�
   expect(s01?.brief).not.toContain("旧剧情");
   expect(s01?.dialogue_lines).toEqual([]);
   expect(s01?.target_seconds).toBe(7);
+});
+
+test("resolveSelectedAssets 对 UNKNOWN_ASSET_REF 优先推荐同主体 baseKey 候选且不静默替换变体", () => {
+  const props = [
+    { assetId: "prop-bone", assetName: "穿书-骨龄石" },
+    { assetId: "prop-orb-idle", assetName: "穿书-测灵球（未激活版）" },
+  ];
+  let caught = null;
+  try {
+    resolveSelectedAssets(props, ["测灵球（雷灵根爆发版）"], {
+      fieldLabel: "道具资产（props）",
+      inputKey: "props",
+      seriesName: "穿书",
+    });
+  } catch (err) {
+    caught = err;
+  }
+  expect(caught).not.toBeNull();
+  expect(caught.code).toBe("UNKNOWN_ASSET_REF");
+  expect(caught.suggestedInputs.props[0]).toBe("prop-orb-idle");
+  expect(caught.preflight.suggested_assets[0]).toMatchObject({
+    id: "prop-orb-idle",
+    matchedSelector: "测灵球（雷灵根爆发版）",
+  });
 });

@@ -333,6 +333,20 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
             asset_id, version = value.get("assetId"), value.get("assetVersion")
             if isinstance(asset_id, str) and asset_id and type(version) is int and version > 0:
                 return {"assetId": asset_id, "assetVersion": version}
+            has_locator = any(k in value for k in ("locator", "path", "url", "dataUrl"))
+            if (
+                isinstance(asset_id, str)
+                and asset_id.strip()
+                and not has_locator
+                and ("assetVersion" not in value or version is None)
+                and execution.owner_user_id is not None
+                and hasattr(self._assets, "find_owned_summary")
+            ):
+                summary = await self._assets.find_owned_summary(
+                    asset_id.strip(), owner_user_id=execution.owner_user_id
+                )
+                if summary is not None and not summary.archived and int(summary.currentVersion or 0) >= 1:
+                    return {"assetId": summary.assetId, "assetVersion": int(summary.currentVersion)}
         if isinstance(value, str):
             asset_match = _ASSET_MEDIA_URL.fullmatch(value.strip())
             if asset_match is not None and int(asset_match.group(2)) > 0:
@@ -500,12 +514,31 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
         if len(content) > max_bytes:
             mb = max(1, max_bytes // (1024 * 1024))
             raise ApiError(413, "ASSET_MEDIA_TOO_LARGE", f"来源{kind_label}超过 {mb}MB")
-        saved = await self._assets.upload_asset(
-            raw_bytes=content, raw_filename_header=path.name, asset_id=None,
-            name=str(request.get("name") or path.name), kind=resolved_kind, project=execution.package_id,
-            owner_user_id=execution.owner_user_id, expected_revision=None, enforce_quota=False,
-        )
-        return {"reference": saved.reference}
+        req_asset_id = request.get("assetId") if isinstance(request.get("assetId"), str) and request.get("assetId").strip() else None
+        req_revision = request.get("revision") if type(request.get("revision")) is int else None
+        for attempt in range(3):
+            try:
+                saved = await self._assets.upload_asset(
+                    raw_bytes=content, raw_filename_header=path.name, asset_id=req_asset_id,
+                    name=str(request.get("name") or path.name), kind=resolved_kind, project=execution.package_id,
+                    owner_user_id=execution.owner_user_id, expected_revision=req_revision, enforce_quota=False,
+                )
+                return {"reference": saved.reference}
+            except ApiError as exc:
+                if (
+                    exc.code != "ASSET_REVISION_CONFLICT"
+                    or not req_asset_id
+                    or attempt >= 2
+                    or execution.owner_user_id is None
+                    or not hasattr(self._assets, "find_owned_summary")
+                ):
+                    raise
+                refreshed = await self._assets.find_owned_summary(
+                    req_asset_id, owner_user_id=execution.owner_user_id
+                )
+                if refreshed is None:
+                    raise
+                req_revision = int(refreshed.revision)
 
     async def _export_source(self, source: Any, kind: str, execution: PackageExecution) -> tuple[bytes, str]:
         match = _ARCHIVE_URL.fullmatch(source) if isinstance(source, str) else None
