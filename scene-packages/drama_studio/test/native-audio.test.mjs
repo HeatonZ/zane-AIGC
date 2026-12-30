@@ -139,6 +139,7 @@ test("assemble passes native segments through with original audio and without ra
   const plan = mock.exportPlans.find((item) => item.segments);
   expect(plan.segments).toHaveLength(1);
   expect(plan.segments[0]).toMatchObject({
+    segment: "s01",
     audioMode: "native",
     keepOriginalAudio: true,
     requiresDialogue: false,

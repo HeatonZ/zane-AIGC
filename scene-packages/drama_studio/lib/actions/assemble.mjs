@@ -339,6 +339,7 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
       && seg.dialogueFingerprint === seg.audioReceipt?.dialogueFingerprint;
     if (seg.audioMode === "native") {
       return [{
+        segment: seg.segment,
         runId: seg.sceneRunId,
         files: prioritizeUpscaledFiles(seg.files),
         audioMode: "native",
