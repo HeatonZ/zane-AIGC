@@ -24,6 +24,7 @@ import httpx
 from PIL import Image, UnidentifiedImageError
 
 from backend.core.errors import ApiError
+from backend.core.logging import log
 from backend.engine.contracts import ExternalReceiptState, ProviderContext, ProviderOutcome
 from backend.engine.http_client import ExternalTransportError, SafeHttpClient
 
@@ -49,6 +50,19 @@ _MCP_TOTAL_IMAGE_MAX_BYTES = 64 * 1024 * 1024
 _MCP_RESPONSE_MAX_BYTES = 96 * 1024 * 1024
 _TASK_ID_RE = re.compile(r"(?:call\s+generation_result\s+with\s+id\s+)?['\"]?([A-Za-z0-9_.:-]{8,})['\"]?", re.IGNORECASE)
 _PENDING_TEXT_RE = re.compile(r"queued|running|pending|still", re.IGNORECASE)
+_CONTENT_POLICY_RE = re.compile(
+    r"防护限制|青少年与儿童形象|content_policy_violation|safety\s+system|violates\s+our\s+usage\s+policies|content\s+policy",
+    re.IGNORECASE,
+)
+_TRANSIENT_POLL_ERROR_RE = re.compile(
+    r"\b(?:502|503|504)\b|bad\s+gateway|gateway\s+timeout|service\s+unavailable|\beof\b|connection\s+reset",
+    re.IGNORECASE,
+)
+_MAX_TRANSIENT_POLL_ERRORS = 3
+
+
+def _is_content_policy_error(text: str) -> bool:
+    return bool(text and _CONTENT_POLICY_RE.search(text))
 
 
 def _render_mcp_arguments(value: Any, inputs: dict[str, Any], depth: int = 0) -> Any:
@@ -652,6 +666,7 @@ class McpToolProvider:
         image_paths: list[str],
     ) -> _McpCallResult:
         deadline = asyncio.get_running_loop().time() + poll_timeout_seconds
+        consecutive_transient_errors = 0
         while True:
             if ctx.cancel_event.is_set():
                 raise asyncio.CancelledError("Run cancelled during MCP task polling")
@@ -671,7 +686,23 @@ class McpToolProvider:
                 raise asyncio.CancelledError("Run cancelled during MCP task polling")
             except asyncio.TimeoutError:
                 pass
-            result = await client.call_tool(task_result_tool, {task_id_argument: task_id})
+            try:
+                result = await client.call_tool(task_result_tool, {task_id_argument: task_id})
+            except ExternalTransportError as err:
+                remaining_after = deadline - asyncio.get_running_loop().time()
+                if consecutive_transient_errors < _MAX_TRANSIENT_POLL_ERRORS and remaining_after > poll_interval_seconds:
+                    consecutive_transient_errors += 1
+                    log(
+                        "warn",
+                        "mcp.task_poll_retry",
+                        stepId=ctx.step_id,
+                        itemKey=ctx.item_key,
+                        taskId=task_id,
+                        attempt=consecutive_transient_errors,
+                        errorCode=err.code,
+                    )
+                    continue
+                raise
             text = _content_text(result.as_result)
             status = ""
             structured = result.structured_content or {}
@@ -679,8 +710,28 @@ class McpToolProvider:
                 status = structured["status"].strip().lower()
             if result.is_error:
                 if status in {"queued", "running", "pending"} or _PENDING_TEXT_RE.search(text):
+                    consecutive_transient_errors = 0
+                    continue
+                if _is_content_policy_error(text):
+                    raise ApiError(
+                        400,
+                        "UPSTREAM_CONTENT_POLICY_REJECTED",
+                        f"上游内容安全拦截（请调整提示词后重试）：{_safe_provider_message(text)}",
+                    )
+                if _TRANSIENT_POLL_ERROR_RE.search(text) and consecutive_transient_errors < _MAX_TRANSIENT_POLL_ERRORS:
+                    consecutive_transient_errors += 1
+                    log(
+                        "warn",
+                        "mcp.task_poll_retry",
+                        stepId=ctx.step_id,
+                        itemKey=ctx.item_key,
+                        taskId=task_id,
+                        attempt=consecutive_transient_errors,
+                        errorCode="TRANSIENT_POLL_ERROR",
+                    )
                     continue
                 raise ApiError(502, "MCP_TASK_RESULT_UNAVAILABLE", _safe_provider_message(text or "MCP 任务结果不可用"))
+            consecutive_transient_errors = 0
             if status in {"queued", "running", "pending", "processing"}:
                 continue
             if _collect_image_candidates(result.as_result, image_paths):
@@ -874,7 +925,14 @@ class McpToolProvider:
                 result = await client.call_tool(tool_name, args)
                 if result.is_error:
                     self._write_marker(marker_path, {"status": "failed", "toolName": tool_name})
-                    return _provider_failure("MCP_TOOL_ERROR", _safe_provider_message(_content_text(result.as_result), connection["token"]))
+                    raw_msg = _content_text(result.as_result)
+                    safe_msg = _safe_provider_message(raw_msg, connection["token"])
+                    if _is_content_policy_error(raw_msg):
+                        return _provider_failure(
+                            "UPSTREAM_CONTENT_POLICY_REJECTED",
+                            f"上游内容安全拦截（不可自动重试，请调整人物年龄/服饰/动作描述）：{safe_msg}",
+                        )
+                    return _provider_failure("MCP_TOOL_ERROR", safe_msg)
                 if str(ctx.config.get("asyncMode", "auto")) != "none":
                     task_id = _extract_task_id(result.as_result, str(ctx.config.get("taskIdPath") or ""))
                 if task_id:
@@ -893,7 +951,15 @@ class McpToolProvider:
             if result is None:
                 return _provider_failure("MCP_PROTOCOL_ERROR", "MCP 没有返回生成结果", outcome_unknown=submitted)
             if result.is_error:
-                return _provider_failure("MCP_TASK_RESULT_UNAVAILABLE", "MCP 任务结果不可用", outcome_unknown=submitted)
+                detail = _content_text(result.as_result)
+                safe_detail = _safe_provider_message(detail or "MCP 任务结果不可用", connection.get("token") or "")
+                if _is_content_policy_error(detail):
+                    return _provider_failure(
+                        "UPSTREAM_CONTENT_POLICY_REJECTED",
+                        f"上游内容安全拦截（不可自动重试，请调整人物年龄/服饰/动作描述）：{safe_detail}",
+                        outcome_unknown=False,
+                    )
+                return _provider_failure("MCP_TASK_RESULT_UNAVAILABLE", safe_detail, outcome_unknown=submitted)
             images = await self._archive_images(ctx, result, connection, image_paths, image_hosts)
             text = _content_text(result.as_result)
             raw_result: Any = result.structured_content
