@@ -162,11 +162,18 @@ describe("produce_segment 显式空 dialogue 与最短时长", () => {
   test("省略 dialogue 时仍沿用存档台词，不被空数组规则误伤", async () => {
     const { mock } = makeMock();
     const { pkg } = await seedStoredSegment(mock, storedDialogueSegment());
-    const dry = await pkg.run({
+    const dryExternal = await pkg.run({
       action: "produce_segment",
       inputs: { ...explicitEmptyInputs, dialogue: undefined, dry_run: true },
     });
-    expect(dry.outputs.sceneInputsPreview.prompt).toContain("归我，还是归族里？");
+    expect(dryExternal.outputs.voiceBindings[0].line).toBe("归我，还是归族里？");
+    expect(dryExternal.outputs.sceneInputsPreview.prompt).toMatch(/<d\b/i);
+    expect(dryExternal.outputs.sceneInputsPreview.audio).toBe("forced");
+    const dryScript = await pkg.run({
+      action: "produce_segment",
+      inputs: { ...explicitEmptyInputs, dialogue: undefined, audio_mode: "script", dry_run: true },
+    });
+    expect(dryScript.outputs.sceneInputsPreview.prompt).toContain("归我，还是归族里？");
   });
 
   test("不传 beats 时，显式 dialogue: [] 也不使用存档 panels 里派生的旧台词", async () => {

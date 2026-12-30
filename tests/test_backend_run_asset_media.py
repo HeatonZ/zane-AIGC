@@ -466,6 +466,67 @@ class _AssetSubmitTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual([p.read_bytes() for p in resolved], [self.v2])
 
+    async def test_video_and_audio_asset_refs_cross_run_and_data_urls_materialize(self) -> None:
+        mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 32
+        wav_bytes = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00"
+        await self._upload_image("VID_FIXTURE", mp4_bytes, "clip.mp4", kind="video")
+        await self._upload_image("AUD_FIXTURE", wav_bytes, "voice.wav", kind="audio")
+
+        fields = [
+            {"key": "video", "type": "video_list"},
+            {"key": "audio", "type": "audio_list"},
+        ]
+        src_run = await self._submit(
+            {
+                "video": [{"assetId": "VID_FIXTURE", "assetVersion": 1}],
+                "audio": [{"assetId": "AUD_FIXTURE", "assetVersion": 1}],
+            },
+            fields=fields,
+        )
+        src_inputs = await self._submission(src_run.runId)
+        src_dir = self.data_dir / "runs" / src_run.runId
+        resolved_vids = resolve_media_files(src_inputs["video"], kind="video", run_dir=src_dir, max_items=2)
+        resolved_auds = resolve_media_files(src_inputs["audio"], kind="audio", run_dir=src_dir, max_items=2)
+        self.assertEqual([p.read_bytes() for p in resolved_vids], [mp4_bytes])
+        self.assertEqual([p.read_bytes() for p in resolved_auds], [wav_bytes])
+
+        # Cross-run URLs, asset media URLs, and inline data URLs all materialize for video/audio.
+        src_vid_url = src_inputs["video"][0]["locator"]["value"]
+        src_aud_url = src_inputs["audio"][0]["locator"]["value"]
+        self_aud_url = src_aud_url.replace("/api/v1/runs/", "/api/v1/self/runs/")
+        vid_data_url = "data:video/mp4;base64," + base64.b64encode(mp4_bytes).decode("ascii")
+        aud_data_url = "data:audio/wav;base64," + base64.b64encode(wav_bytes).decode("ascii")
+        dst_run = await self._submit(
+            {
+                "video": [
+                    f"http://127.0.0.1:8799{src_vid_url}",
+                    "/api/v1/self/assets/VID_FIXTURE/versions/1/media",
+                    vid_data_url,
+                ],
+                "audio": [
+                    self_aud_url,
+                    "http://127.0.0.1:8799/api/v1/assets/AUD_FIXTURE/versions/1/media",
+                    aud_data_url,
+                ],
+            },
+            fields=fields,
+        )
+        dst_inputs = await self._submission(dst_run.runId)
+        dst_dir = self.data_dir / "runs" / dst_run.runId
+        self.assertEqual(
+            [p.read_bytes() for p in resolve_media_files(dst_inputs["video"], kind="video", run_dir=dst_dir, max_items=5)],
+            [mp4_bytes, mp4_bytes, mp4_bytes],
+        )
+        self.assertEqual(
+            [p.read_bytes() for p in resolve_media_files(dst_inputs["audio"], kind="audio", run_dir=dst_dir, max_items=5)],
+            [wav_bytes, wav_bytes, wav_bytes],
+        )
+
+        # Kind mismatch: passing an image asset into a video_list field is rejected.
+        with self.assertRaises(ApiError) as caught:
+            await self._submit({"video": [{"assetId": "CHAR_FIXTURE", "assetVersion": 1}]}, fields=fields)
+        self.assertEqual(caught.exception.code, "INVALID_ASSET_MEDIA")
+
 
 
 if __name__ == "__main__":

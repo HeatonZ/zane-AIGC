@@ -348,9 +348,14 @@ def _to_archive_item(r: StoredLegacyArchive) -> LegacyArchiveItem:
 
 _SELF_MEDIA_URL_RE = re.compile(r"^/api/(?:v1/(?:self/)?|workflows/)runs/([^/]+)/media/([^/?#]+)$")
 _SELF_EXPORT_URL_RE = re.compile(r"^/api/v1/self/packages/[^/]+/runs/[^/]+/export(?:\?.*)?$")
+_ASSET_MEDIA_URL_RE = re.compile(r"^/api/v1/(?:self/)?assets/([^/?#]+)/versions/(\d+)/media(?:\?.*)?$")
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif", ".tif", ".tiff"}
 _VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".m4v"}
 _AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".flac", ".ogg", ".aac", ".opus"}
+_VIDEO_OUTPUT_ACTIONS = frozenset(
+    {"run_segment", "produce_segment", "upscale_segment", "trim_take", "assemble_episode", "render_animatic"}
+)
+_VIDEO_HINT_KEYS = frozenset({"mixedRef", "rawRef", "animatic", "video"})
 
 
 def _infer_media_kind(url: str, hint: Any = None) -> str | None:
@@ -368,12 +373,16 @@ def _infer_media_kind(url: str, hint: Any = None) -> str | None:
     return None
 
 
-def _normalize_self_media_url(raw: str) -> str | None:
+def _normalize_self_media_url(raw: str, *, allow_asset: bool = False) -> str | None:
     match = _SELF_MEDIA_URL_RE.match(raw)
     if match is not None:
         return f"/api/v1/self/runs/{match.group(1)}/media/{match.group(2)}"
     if _SELF_EXPORT_URL_RE.match(raw):
         return raw
+    if allow_asset:
+        asset_match = _ASSET_MEDIA_URL_RE.match(raw)
+        if asset_match is not None and int(asset_match.group(2)) > 0:
+            return f"/api/v1/assets/{asset_match.group(1)}/versions/{int(asset_match.group(2))}/media"
     return None
 
 
@@ -382,13 +391,16 @@ def _extract_self_output_media(snapshot: dict[str, Any]) -> list[SelfPackageRunO
     root = result.get("outputs") if isinstance(result, dict) and "outputs" in result else snapshot.get("outputs")
     if root is None:
         return []
+    action = str(root.get("action") or "") if isinstance(root, dict) else ""
+    result_is_video = action in _VIDEO_OUTPUT_ACTIONS
     found: list[SelfPackageRunOutputMedia] = []
     seen: set[str] = set()
 
     def _add(raw_url: Any, hint: Any = None) -> None:
         if not isinstance(raw_url, str):
             return
-        normalized = _normalize_self_media_url(raw_url.strip())
+        has_explicit_hint = hint in ("image", "video", "audio")
+        normalized = _normalize_self_media_url(raw_url.strip(), allow_asset=has_explicit_hint)
         if not normalized or normalized in seen:
             return
         kind = _infer_media_kind(normalized, hint)
@@ -407,13 +419,23 @@ def _extract_self_output_media(snapshot: dict[str, Any]) -> list[SelfPackageRunO
             next_hint = value.get("kind") or value.get("type") or hint
             if isinstance(value.get("url"), str):
                 _add(value["url"], next_hint)
+            if hint in ("image", "video", "audio") and isinstance(value.get("previewUrl"), str):
+                _add(value["previewUrl"], hint)
             locator = value.get("locator")
             if isinstance(locator, dict) and locator.get("type") == "url" and isinstance(locator.get("value"), str):
                 _add(locator["value"], next_hint)
             for key, child in value.items():
-                if key in ("url", "locator"):
+                if key in ("url", "previewUrl", "locator"):
                     continue
-                _walk(child, next_hint if key in ("value", "items", "media") else None)
+                if key in _VIDEO_HINT_KEYS:
+                    child_hint = "video"
+                elif key == "result" and result_is_video:
+                    child_hint = "video"
+                elif key in ("value", "items", "media"):
+                    child_hint = next_hint
+                else:
+                    child_hint = None
+                _walk(child, child_hint)
 
     _walk(root)
     return found

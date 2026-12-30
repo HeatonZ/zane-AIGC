@@ -254,6 +254,72 @@ class AudioCppAsrTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(checked.status_code, 200)
                 self.assertTrue(checked.json()["ready"])
                 self.assertIn("0.9.8", checked.json()["version"])
+    async def test_direct_data_url_and_http_url_inputs_without_prior_archiving(self):
+        import base64
+
+        data_url = "data:audio/wav;base64," + base64.b64encode(wav()).decode("ascii")
+
+        async def spawn(argv, **_kw):
+            audio_file = Path(argv[argv.index("--audio") + 1])
+            self.assertTrue(audio_file.is_file())
+            self.assertEqual(audio_file.read_bytes(), wav())
+            Path(argv[argv.index("--text-out") + 1]).write_text("zh\t直接输入成功\n", encoding="utf-8")
+            return 0, b"", b""
+
+        with patch.object(audiocpp_asr, "run_process", side_effect=spawn):
+            res_data = await self.provider().execute(
+                self.ctx(inputs={"audio": [data_url]}, config={"family": "ming3_audio"})
+            )
+        self.assertEqual(res_data.status, "completed", res_data.error_message)
+        self.assertEqual(res_data.outputs["text"], "直接输入成功")
+
+        class _FakeResp:
+            status_code = 200
+            headers = {"content-type": "video/mp4"}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            async def aiter_bytes(self, _size=65536):
+                yield b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
+
+        class _FakeClient:
+            def __init__(self, **_kw):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return False
+
+            def stream(self, _method, _url):
+                return _FakeResp()
+
+        with (
+            patch("backend.engine.archived_media.httpx.AsyncClient", _FakeClient),
+            patch.object(audiocpp_asr.DirectLlmProvider, "_extract_audio_track", return_value=wav()),
+            patch.object(audiocpp_asr, "run_process", side_effect=spawn),
+        ):
+            res_http = await self.provider().execute(
+                self.ctx(inputs={"video": ["http://127.0.0.1:8799/clip.mp4"]}, config={"family": "ming3_audio"})
+            )
+        self.assertEqual(res_http.status, "completed", res_http.error_message)
+        self.assertEqual(res_http.outputs["text"], "直接输入成功")
+
+    async def test_invalid_media_error_does_not_leak_tela_message(self):
+        outside = self.root / "outside.mp4"
+        outside.write_bytes(b"fake")
+        res = await self.provider().execute(
+            self.ctx(inputs={"video": [{"kind": "video", "locator": {"type": "path", "value": str(outside)}}]})
+        )
+        self.assertEqual(res.status, "failed")
+        self.assertEqual(res.error_code, "AUDIOCPP_ASR_INVALID_INPUT")
+        self.assertNotIn("Tela", res.error_message or "")
+
 
 
 if __name__ == "__main__":

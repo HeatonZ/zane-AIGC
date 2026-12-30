@@ -612,6 +612,10 @@ export async function generateAssets({ framework, inputs, log }) {
     ? ""
     : "【母图锁脸衍生硬约束】参考图中的主角定妆母图是全剧唯一颜值与五官基准：严禁篡改母图的五官骨相、瞳色、发型轮廓、年龄感与服饰主配色；必须 100% 忠实于母图衍生角色四视图、关键微表情设定与统一画风的主场景。";
 
+  const bibleLockGuidance = (!isReplacePromptMode && inherited.bible && !script.includes(inherited.bible))
+    ? `【已锁定剧集全局设定（角色外貌、服装款式/配色、场景与道具必须 100% 忠实于本段，严禁擅自更改服装款式、颜色或道具特征）】\n${inherited.bible}`
+    : "";
+
   let masterBatch = null;
   let finalBatch = null;
   if (voiceOnlyScope) {
@@ -637,7 +641,7 @@ export async function generateAssets({ framework, inputs, log }) {
   } else if (assetMode === "hero_master" || assetMode === "two_stage") {
     const masterMax = Math.min(4, Math.max(1, Number(inputs.master_max_assets || (assetMode === "hero_master" ? (inputs.max_assets || 2) : 2))));
     const masterInputs = {
-      script: [customPromptBlock, script, characterModelingGuidance, heroMasterGuidance].filter(Boolean).join("\n\n"),
+      script: [customPromptBlock, bibleLockGuidance, script, characterModelingGuidance, heroMasterGuidance].filter(Boolean).join("\n\n"),
       ...(effectiveStyle ? { style: effectiveStyle } : {}),
       asset_scope: "仅核心角色",
       character_layout: inputs.master_character_layout || "单人高精正面特写定妆母图（无拼格、光照通透、五官经得起大特写检验）",
@@ -707,6 +711,7 @@ export async function generateAssets({ framework, inputs, log }) {
     const sceneInputs = {
       script: [
         customPromptBlock,
+        bibleLockGuidance,
         script,
         propOnlyScope ? "" : characterModelingGuidance,
         isDeriveFromMasters ? deriveLockGuidance : "",

@@ -1632,14 +1632,37 @@ describe("drama_studio full pipeline", () => {
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
     expect(vCall.inputValues.audio_references).toBeUndefined();
     expect(vCall.inputValues.audio).toBe("none");
-    expect(vCall.inputValues.prompt).toContain("【本段角色原声对白与表演纪律（严禁第三人称旁白/解说）】");
-    expect(vCall.inputValues.prompt).toContain("婆婆（");
+    expect(vCall.inputValues.prompt).toMatch(/<d\b/i);
     expect(vCall.inputValues.prompt).toContain("房子是我儿子的，你净身出户！");
-    expect(vCall.inputValues.prompt).toContain("林晚（");
     expect(vCall.inputValues.prompt).toContain("看清楚，这栋楼写的是我的名字。");
+    expect(vCall.inputValues.prompt).toContain("声驱口型拍摄");
     expect(mock.sceneCalls.filter(c => c.scene === "voice")).toHaveLength(2);
     expect(segRes.outputs.receipt.dialogueLineCount).toBe(2);
     expect(segRes.outputs.receipt.audioRefCount).toBe(0);
+
+    // 显式 script 口型参考模式下仍保留原声对白与表演纪律提示词
+    const scriptDry = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "退婚宴原声版",
+        episode_no: "1",
+        segment: "s01",
+        audio_mode: "script",
+        dry_run: true,
+        brief: "林晚扯下头纱把结婚证拍在桌上，冷眼直视婆婆",
+        dialogue: [
+          { speaker: "婆婆", line: "房子是我儿子的，你净身出户！", emotion: "傲慢冷笑" },
+          { speaker: "林晚", line: "看清楚，这栋楼写的是我的名字。", emotion: "冷峻压迫" },
+        ],
+        target_seconds: 5,
+      },
+      runId: "an-4-script",
+    });
+    expect(scriptDry.outputs.sceneInputsPreview.prompt).toContain("【本段角色原声对白与表演纪律（严禁第三人称旁白/解说）】");
+    expect(scriptDry.outputs.sceneInputsPreview.prompt).toContain("婆婆（");
+    expect(scriptDry.outputs.sceneInputsPreview.prompt).toContain("房子是我儿子的，你净身出户！");
+    expect(scriptDry.outputs.sceneInputsPreview.prompt).toContain("林晚（");
+    expect(scriptDry.outputs.sceneInputsPreview.prompt).toContain("看清楚，这栋楼写的是我的名字。");
   });
 
   test("纯净声场禁配乐门禁：全链路禁 BGM 提示词、审计拦截配乐描述与合片默认拦截 bgm_audio（v0.4.18）", async () => {
@@ -1777,20 +1800,41 @@ describe("drama_studio full pipeline", () => {
 
     const vCall = mock.sceneCalls.find(c => c.scene === "video");
     const prompt = vCall.inputValues.prompt;
-    // 1. 第三人称旁白条目被拦截
+    // 1. 第三人称旁白条目被拦截；external 声驱模式保留 <d> 用于口型对齐，绝不泄漏 <Audio N>
     expect(prompt).not.toContain("婚礼进行到一半，新娘先掀了桌");
-    expect(segRes.outputs.receipt.narrationViolations?.length).toBe(1);
-    // 2. 婆婆与林晚分别精准绑定 <Picture M>；音色编号仅保留在无 H3 使用面
-    expect(prompt).toContain("画面对应 <Picture 2>；");
-    expect(prompt).toContain("画面对应 <Picture 1>；");
+    expect(prompt).toMatch(/<d\b/i);
     expect(prompt).not.toMatch(/<Audio\s+\d+>/);
-    // 3. 说话人防错位与闭嘴硬约束
-    expect(prompt).toContain("同一时刻画面中其余所有人物嘴唇必须完全闭合、严禁抢口型或替说");
-    expect(prompt).toContain("多角色轮流发声时严格按序号先后切换说话人与画面焦点");
-    // 4. 第一人称内心戏 (OS) 保留且强制本人声线 + 闭嘴
-    expect(prompt).toContain("【内心戏/OS】林晚");
-    expect(prompt).toContain("第一人称内心戏/心声（OS），必须使用该角色本人声线");
-    expect(prompt).toContain("嘴唇完全闭合、不得张口对嘴型");
+    expect(segRes.outputs.receipt.narrationViolations?.length).toBe(1);
+    // 2. script 口型参考模式下仍完整保留说话人防错位、闭嘴硬约束与内心戏 (OS) 提示词块
+    const scriptCheck = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "音色与内心戏测试剧",
+        episode_no: "1",
+        segment: "s01",
+        audio_mode: "script",
+        dry_run: true,
+        brief: "婆婆拍桌怒吼，林晚冷眼闭嘴心想反杀，随后开口反击",
+        dialogue: [
+          { speaker: "旁白", line: "婚礼进行到一半，新娘先掀了桌。" },
+          { speaker: "婆婆", line: "净身出户！一分钱也别想带走！", emotion: "尖酸怒吼" },
+          { speaker: "林晚", line: "三年前我忍了，今天轮到你们还债。", mode: "inner_monologue", emotion: "冷笑" },
+          "林晚（内心）：正好，省得我费口舌。",
+          { speaker: "林晚", line: "这栋楼，都是我的嫁妆。", emotion: "平静压迫" },
+        ],
+        target_seconds: 6,
+      },
+      runId: "vsm-3-script",
+    });
+    const scriptPrompt = scriptCheck.outputs.sceneInputsPreview.prompt;
+    expect(scriptPrompt).toContain("画面对应 <Picture 2>；");
+    expect(scriptPrompt).toContain("画面对应 <Picture 1>；");
+    expect(scriptPrompt).not.toMatch(/<Audio\s+\d+>/);
+    expect(scriptPrompt).toContain("同一时刻画面中其余所有人物嘴唇必须完全闭合、严禁抢口型或替说");
+    expect(scriptPrompt).toContain("多角色轮流发声时严格按序号先后切换说话人与画面焦点");
+    expect(scriptPrompt).toContain("【内心戏/OS】林晚");
+    expect(scriptPrompt).toContain("第一人称内心戏/心声（OS），必须使用该角色本人声线");
+    expect(scriptPrompt).toContain("嘴唇完全闭合、不得张口对嘴型");
     expect(segRes.outputs.receipt.speakerBindings.map(b => `${b.speaker}:${b.mode}:${b.picture}:${b.audio}`)).toEqual([
       "婆婆:dialogue:<Picture 2>:null",
       "林晚:inner_monologue:<Picture 1>:null",
@@ -3422,10 +3466,29 @@ describe("drama_studio full pipeline", () => {
     expect(vCall1.inputValues.prompt).toContain("non_diegetic_music: N/A");
     expect(vCall1.inputValues.prompt).toContain("[Shot 1]");
     expect(vCall1.inputValues.prompt).toContain("[Shot 2] At 00:04.000,");
-    expect(vCall1.inputValues.prompt).toContain("<Subject 1> (S1) says: <d>[Chinese] 这局你输定了。</d>");
-    expect(vCall1.inputValues.prompt).toContain("says in an off-screen voiceover (lips remain closed): <d>[Chinese] 底牌还没亮完呢。</d>");
+    expect(vCall1.inputValues.prompt).toMatch(/<d\b/i);
+    expect(vCall1.inputValues.prompt).toContain("声驱口型拍摄");
     expect(vCall1.inputValues.audio).toBe("none");
     expect(vCall1.inputValues.prompt).not.toMatch(/<Audio\s+\d+>/);
+    // native 路线下仍保留完整 MiniMax-H3 <d>[Chinese] ...</d> 对白与 OS voiceover 协议格式
+    const nativeDry = await pkg.run({
+      action: "run_segment",
+      inputs: {
+        series: "H3协议测试剧",
+        episode_no: "1",
+        segment: "s01",
+        audio_mode: "native",
+        dry_run: true,
+        target_seconds: 8,
+        beats: [
+          { start_sec: 0, duration_sec: 4, shot_type: "低机位近景", visual: "苏晚晴冷眼拍案而起", speaker: "苏晚晴", dialogue: "这局你输定了。" },
+          { start_sec: 4, duration_sec: 4, shot_type: "瞳孔特写", visual: "反派脸色骤变后退半步", speaker: "苏晚晴（内心OS）", dialogue: "底牌还没亮完呢。" },
+        ],
+      },
+      runId: "h3-3-native",
+    });
+    expect(nativeDry.outputs.sceneInputsPreview.prompt).toContain("<Subject 1> (S1) says: <d>[Chinese] 这局你输定了。</d>");
+    expect(nativeDry.outputs.sceneInputsPreview.prompt).toContain("says in an off-screen voiceover (lips remain closed): <d>[Chinese] 底牌还没亮完呢。</d>");
     expect(mock.sceneCalls.filter(c => c.scene === "voice").map(c => c.inputValues.reference_audio)).toEqual([
       [{ assetId: "voice-su", assetVersion: 1, assetName: "H3协议测试剧-苏晚晴" }],
       [{ assetId: "voice-su", assetVersion: 1, assetName: "H3协议测试剧-苏晚晴" }],

@@ -1634,10 +1634,26 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
     const singleSpeaker = speakers.length === 1 ? String(speakers[0] || "").trim() : "";
 
     if (lines.length) {
+      const voiceLines = Array.isArray(seg.voice_lines) ? seg.voice_lines : [];
+      const hasTimedVoiceLines = voiceLines.length === lines.length
+        && voiceLines.every((vl) => vl && Number.isFinite(Number(vl.durationSec)) && Number(vl.durationSec) > 0);
+      const trackGap = Number.isFinite(Number(seg.voice_track_gap_sec)) && Number(seg.voice_track_gap_sec) >= 0
+        ? Math.min(2, Number(seg.voice_track_gap_sec))
+        : 0;
       const slot = Math.max(0.8, clipDur / lines.length);
+      let lineCursor = cursor;
       lines.forEach((item, lineIdx) => {
-        const startSec = Math.round((cursor + lineIdx * slot) * 100) / 100;
-        const endSec = Math.round(Math.min(cursor + clipDur, cursor + (lineIdx + 1) * slot - 0.05) * 100) / 100;
+        let startSec;
+        let endSec;
+        if (hasTimedVoiceLines) {
+          const lineDur = Number(voiceLines[lineIdx].durationSec);
+          startSec = Math.round(lineCursor * 100) / 100;
+          endSec = Math.round(Math.min(cursor + clipDur, lineCursor + lineDur) * 100) / 100;
+          lineCursor = Math.min(cursor + clipDur, lineCursor + lineDur + trackGap);
+        } else {
+          startSec = Math.round((cursor + lineIdx * slot) * 100) / 100;
+          endSec = Math.round(Math.min(cursor + clipDur, cursor + (lineIdx + 1) * slot - 0.05) * 100) / 100;
+        }
         if (endSec > startSec + 0.1) {
           const isInner = item.mode === "inner_monologue";
           const spk = item.speaker || singleSpeaker;
@@ -1646,6 +1662,13 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
             if (!/^[（(]/.test(text)) text = `（${text}）`;
           } else if (effectiveSubStyle.speakerPrefix && spk && !/[：:]/.test(text)) {
             text = `${spk}：${text}`;
+          } else if (!effectiveSubStyle.speakerPrefix) {
+            if (spk) {
+              const escapedSpk = spk.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              text = text.replace(new RegExp(`^${escapedSpk}\\s*[：:]\\s*`), "").trim();
+            } else {
+              text = text.replace(/^[^\s：:，。！？；、“”"‘’()（）]{1,12}[：:]\s*/, "").trim();
+            }
           }
           overlays.push({
             type: isInner ? "inner_monologue" : "text",

@@ -691,6 +691,19 @@
         ]
       },
       {
+        "key": "lip_sync_mode",
+        "type": "select",
+        "label": "外轨口型驱动模式：auto=有开口台词默认走 H3 forced 声驱口型、纯内心OS/无台词走闭嘴无声；forced=强制走声驱口型；speak=仅传 <d> 口型表演不传音频；closed=强制闭嘴无声",
+        "required": false,
+        "defaultValue": "auto",
+        "options": [
+          "auto",
+          "forced",
+          "speak",
+          "closed"
+        ]
+      },
+      {
         "key": "long_audio_policy",
         "type": "select",
         "label": "长对白处理：reject（H3前拒绝）或显式 atempo（记录压缩因子）",
@@ -1096,6 +1109,13 @@
         "label": "自动 J-cut 秒数（assemble_episode 默认 0；仅第二业务分段起的首个 subclip，0 关闭，范围 0–2）",
         "required": false,
         "defaultValue": 0
+      },
+      {
+        "key": "auto_trim_voice_tail",
+        "type": "boolean",
+        "label": "自动裁掉锁定配音后的静音尾帧（assemble_episode 默认 true；仅对已锁定 voice_duration_sec 且未手工 trim 的外轨分段生效，保留 pad 余量，不截断对白）",
+        "required": false,
+        "defaultValue": true
       },
       {
         "key": "audio_limiter",
@@ -2109,6 +2129,7 @@
             "beats",
             "dialogue",
             "audio_mode",
+            "lip_sync_mode",
             "long_audio_policy",
             "pre_recorded_dialogue",
             "auto_duration_from_voice",
@@ -2336,6 +2357,7 @@
             "dub_tracks",
             "generate_sfx",
             "auto_j_cut_sec",
+            "auto_trim_voice_tail",
             "audio_limiter",
             "emit_editing_plan",
             "emit_otio",
@@ -2371,6 +2393,7 @@
             "dub_tracks",
             "generate_sfx",
             "auto_j_cut_sec",
+            "auto_trim_voice_tail",
             "audio_limiter",
             "emit_otio"
           ],

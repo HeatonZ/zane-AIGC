@@ -1,4 +1,4 @@
-"""Submit-time materialization of asset, cross-run, and inline image inputs into the current run's media archive."""
+"""Submit-time materialization of asset, cross-run, and inline media inputs into the current run's media archive."""
 from __future__ import annotations
 
 import base64
@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
+import inspect
 from pathlib import Path
 import re
 from typing import Any, Protocol
@@ -25,7 +26,8 @@ class AssetMediaReader(Protocol):
     ) -> AssetVersionBytes: ...
 
 
-CrossRunImageReader = Callable[[str, str], Awaitable[tuple[bytes, str]]]
+CrossRunImageReader = Callable[..., Awaitable[tuple[bytes, str]]]
+CrossRunMediaReader = CrossRunImageReader
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,14 +44,52 @@ _LEGACY_IMAGE_KEYS = frozenset(
         "reference_image", "reference_images", "references", "first_frame", "last_frame",
     }
 )
+_LEGACY_AUDIO_KEYS = frozenset(
+    {
+        "audio", "audios", "audio_list", "input_audio", "input_audios",
+        "reference_audio", "reference_audios", "voice_ref", "bgm", "narration_audio",
+    }
+)
+_LEGACY_VIDEO_KEYS = frozenset(
+    {
+        "video", "videos", "video_list", "input_video", "input_videos",
+        "reference_video", "reference_videos", "source_video",
+    }
+)
 _IMAGE_INPUT_TYPES = frozenset({"image", "image_list"})
+_MEDIA_TYPE_TO_KIND = {
+    "image": "image",
+    "image_list": "image",
+    "audio": "audio",
+    "audio_list": "audio",
+    "video": "video",
+    "video_list": "video",
+}
 _UNSAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _SAFE_SUFFIX_RE = re.compile(r"^\.[A-Za-z0-9]{1,8}$")
 _RUN_MEDIA_URL_RE = re.compile(r"^/api/(?:v1(?:/self)?|workflows)/runs/([^/]+)/media/([^/?#]+)$")
 _ASSET_MEDIA_URL_RE = re.compile(r"^/api/v1(?:/self)?/assets/([^/]+)/versions/(\d+)/media$")
 _DATA_URL_RE = re.compile(r"^data:([^;,]+);base64,(.+)$", re.IGNORECASE | re.DOTALL)
 MAX_INLINE_IMAGE_BYTES = 25 * 1024 * 1024
+MAX_INLINE_AUDIO_BYTES = 64 * 1024 * 1024
+MAX_INLINE_VIDEO_BYTES = 100 * 1024 * 1024
 MAX_CROSS_RUN_IMAGE_BYTES = 50 * 1024 * 1024
+MAX_CROSS_RUN_AUDIO_BYTES = 100 * 1024 * 1024
+MAX_CROSS_RUN_VIDEO_BYTES = 512 * 1024 * 1024
+
+_INLINE_LIMIT_BY_KIND = {
+    "image": MAX_INLINE_IMAGE_BYTES,
+    "audio": MAX_INLINE_AUDIO_BYTES,
+    "video": MAX_INLINE_VIDEO_BYTES,
+}
+_CROSS_RUN_LIMIT_BY_KIND = {
+    "image": MAX_CROSS_RUN_IMAGE_BYTES,
+    "audio": MAX_CROSS_RUN_AUDIO_BYTES,
+    "video": MAX_CROSS_RUN_VIDEO_BYTES,
+}
+_KIND_LABEL = {"image": "图片", "audio": "音频", "video": "视频"}
+_DEFAULT_EXT_BY_KIND = {"image": ".png", "audio": ".wav", "video": ".mp4"}
+
 _EXT_BY_MIME = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
@@ -59,56 +99,87 @@ _EXT_BY_MIME = {
     "image/bmp": ".bmp",
     "image/tiff": ".tiff",
     "image/svg+xml": ".svg",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/wave": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/mp3": ".mp3",
+    "audio/ogg": ".ogg",
+    "audio/flac": ".flac",
+    "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/m4a": ".m4a",
+    "audio/aac": ".aac",
+    "audio/webm": ".webm",
+    "video/mp4": ".mp4",
+    "video/webm": ".webm",
+    "video/quicktime": ".mov",
+    "video/x-matroska": ".mkv",
+    "video/x-msvideo": ".avi",
+    "video/mpeg": ".mpeg",
 }
 
-def _declared_image_keys(workflow: dict[str, Any]) -> set[str]:
-    keys: set[str] = set()
-    if not isinstance(workflow, dict):
-        return keys
-    fields = workflow.get("inputs")
-    if isinstance(fields, list):
-        for field in fields:
-            if not isinstance(field, dict):
-                continue
-            key = field.get("key")
-            field_type = str(field.get("type") or "").lower()
-            if isinstance(key, str) and key and field_type in _IMAGE_INPUT_TYPES:
-                keys.add(key)
-    steps = workflow.get("steps")
-    if isinstance(steps, list):
-        for step in steps:
-            if not isinstance(step, dict):
-                continue
-            cfg = step.get("capabilityConfig")
-            ref_mappings = cfg.get("referenceImages") if isinstance(cfg, dict) else None
-            if not isinstance(ref_mappings, list):
-                continue
-            mapped_input_keys = {
-                str(entry.get("inputKey") or "").strip()
-                for entry in ref_mappings
-                if isinstance(entry, dict) and str(entry.get("inputKey") or "").strip()
-            }
-            if not mapped_input_keys:
-                continue
-            step_inputs = step.get("inputs")
-            if not isinstance(step_inputs, list):
-                continue
-            for item in step_inputs:
-                if not isinstance(item, dict):
+
+def _declared_media_field_kinds(
+    workflow: dict[str, Any], input_values: dict[str, Any] | None = None
+) -> dict[str, str]:
+    field_kinds: dict[str, str] = {}
+    if isinstance(workflow, dict):
+        fields = workflow.get("inputs")
+        if isinstance(fields, list):
+            for field in fields:
+                if not isinstance(field, dict):
                     continue
-                if str(item.get("key") or "").strip() not in mapped_input_keys:
+                key = field.get("key")
+                field_type = str(field.get("type") or "").lower()
+                kind = _MEDIA_TYPE_TO_KIND.get(field_type)
+                if isinstance(key, str) and key and kind is not None:
+                    field_kinds[key] = kind
+        steps = workflow.get("steps")
+        if isinstance(steps, list):
+            for step in steps:
+                if not isinstance(step, dict):
                     continue
-                source_ref = str(item.get("sourceRef") or "").strip()
-                if source_ref.startswith("input."):
-                    root_key = source_ref[len("input.") :].split(".", 1)[0].strip()
-                    if root_key:
-                        keys.add(root_key)
-    return keys
+                cfg = step.get("capabilityConfig")
+                ref_mappings = cfg.get("referenceImages") if isinstance(cfg, dict) else None
+                if not isinstance(ref_mappings, list):
+                    continue
+                mapped_input_keys = {
+                    str(entry.get("inputKey") or "").strip()
+                    for entry in ref_mappings
+                    if isinstance(entry, dict) and str(entry.get("inputKey") or "").strip()
+                }
+                if not mapped_input_keys:
+                    continue
+                step_inputs = step.get("inputs")
+                if not isinstance(step_inputs, list):
+                    continue
+                for item in step_inputs:
+                    if not isinstance(item, dict):
+                        continue
+                    if str(item.get("key") or "").strip() not in mapped_input_keys:
+                        continue
+                    source_ref = str(item.get("sourceRef") or "").strip()
+                    if source_ref.startswith("input."):
+                        root_key = source_ref[len("input.") :].split(".", 1)[0].strip()
+                        if root_key and root_key not in field_kinds:
+                            field_kinds[root_key] = "image"
+    if isinstance(input_values, dict):
+        for key in input_values:
+            if key in field_kinds:
+                continue
+            if key in _LEGACY_IMAGE_KEYS:
+                field_kinds[key] = "image"
+            elif key in _LEGACY_AUDIO_KEYS:
+                field_kinds[key] = "audio"
+            elif key in _LEGACY_VIDEO_KEYS:
+                field_kinds[key] = "video"
+    return field_kinds
 
 
-def _is_non_image_media_dict(value: dict[str, Any]) -> bool:
+def _is_mismatched_media_dict(value: dict[str, Any], expected_kind: str) -> bool:
     raw_kind = value.get("kind") or value.get("mediaKind")
-    return isinstance(raw_kind, str) and raw_kind not in ("", "image", "media")
+    return isinstance(raw_kind, str) and raw_kind not in ("", expected_kind, "media")
 
 
 def _extract_api_path(raw: str) -> str | None:
@@ -124,10 +195,12 @@ def _extract_api_path(raw: str) -> str | None:
     return None
 
 
-def _extract_url_value(value: Any, *, include_preview_url: bool = False) -> str | None:
+def _extract_url_value(
+    value: Any, *, expected_kind: str = "image", include_preview_url: bool = False
+) -> str | None:
     if isinstance(value, str):
         return value
-    if not isinstance(value, dict) or _is_non_image_media_dict(value):
+    if not isinstance(value, dict) or _is_mismatched_media_dict(value, expected_kind):
         return None
     locator = value.get("locator")
     if isinstance(locator, dict):
@@ -141,8 +214,8 @@ def _extract_url_value(value: Any, *, include_preview_url: bool = False) -> str 
     return None
 
 
-def _asset_reference(value: Any, *, field: str) -> tuple[str, int] | None:
-    raw_url = _extract_url_value(value, include_preview_url=True)
+def _asset_reference(value: Any, *, field: str, expected_kind: str = "image") -> tuple[str, int] | None:
+    raw_url = _extract_url_value(value, expected_kind=expected_kind, include_preview_url=True)
     if isinstance(raw_url, str):
         api_path = _extract_api_path(raw_url)
         if api_path:
@@ -180,10 +253,10 @@ def _asset_reference(value: Any, *, field: str) -> tuple[str, int] | None:
     return asset_id, version
 
 
-def _inline_data_url(value: Any) -> str | None:
+def _inline_data_url(value: Any, *, expected_kind: str = "image") -> str | None:
     if isinstance(value, str):
         return value if value.lstrip().lower().startswith("data:") else None
-    if not isinstance(value, dict) or _is_non_image_media_dict(value):
+    if not isinstance(value, dict) or _is_mismatched_media_dict(value, expected_kind):
         return None
     raw_data_url = value.get("dataUrl")
     if isinstance(raw_data_url, str) and raw_data_url.lstrip().lower().startswith("data:"):
@@ -202,8 +275,12 @@ def _inline_data_url(value: Any) -> str | None:
     if isinstance(raw_url, str) and raw_url.lstrip().lower().startswith("data:"):
         return raw_url
     return None
-def _cross_run_media_ref(value: Any, *, current_run_id: str) -> tuple[str, str] | None:
-    url = _extract_url_value(value)
+
+
+def _cross_run_media_ref(
+    value: Any, *, current_run_id: str, expected_kind: str = "image"
+) -> tuple[str, str] | None:
+    url = _extract_url_value(value, expected_kind=expected_kind)
     if not isinstance(url, str):
         return None
     api_path = _extract_api_path(url)
@@ -219,79 +296,91 @@ def _cross_run_media_ref(value: Any, *, current_run_id: str) -> tuple[str, str] 
     if not filename or "/" in filename or "\\" in filename or filename in (".", "..") or "\0" in filename:
         raise ApiError(400, "INVALID_MEDIA_REFERENCE", "跨运行媒体文件名无效")
     return src_run_id, filename
-    return src_run_id, filename
 
 
-def _decode_image_data_url(data_url: str, *, field: str) -> tuple[bytes, str]:
+def _decode_media_data_url(
+    data_url: str, *, field: str, expected_kind: str = "image"
+) -> tuple[bytes, str]:
+    invalid_code = "INVALID_IMAGE_DATA_URL" if expected_kind == "image" else "INVALID_MEDIA_DATA_URL"
+    too_large_code = "IMAGE_TOO_LARGE" if expected_kind == "image" else "MEDIA_TOO_LARGE"
+    label = _KIND_LABEL[expected_kind]
+    max_bytes = _INLINE_LIMIT_BY_KIND[expected_kind]
+    max_mb = max(1, max_bytes // (1024 * 1024))
+
     match = _DATA_URL_RE.fullmatch(data_url.strip())
     if match is None:
         raise ApiError(
             400,
-            "INVALID_IMAGE_DATA_URL",
-            f"输入字段 {field} 的 data URL 格式无效，仅支持 base64 编码的图片",
+            invalid_code,
+            f"输入字段 {field} 的 data URL 格式无效，仅支持 base64 编码的{label}",
         )
     mime = match.group(1).strip().lower()
     ext = _EXT_BY_MIME.get(mime)
-    if not ext:
+    if not ext or not mime.startswith(f"{expected_kind}/"):
         raise ApiError(
             400,
-            "INVALID_IMAGE_DATA_URL",
-            f"输入字段 {field} 的 data URL 图片类型不支持：{mime}",
+            invalid_code,
+            f"输入字段 {field} 的 data URL {label}类型不支持：{mime}",
         )
     payload_b64 = re.sub(r"\s+", "", match.group(2))
     if not payload_b64:
         raise ApiError(
             400,
-            "INVALID_IMAGE_DATA_URL",
-            f"输入字段 {field} 的 base64 图片内容为空",
+            invalid_code,
+            f"输入字段 {field} 的 base64 {label}内容为空",
         )
-    if (len(payload_b64) * 3) // 4 > MAX_INLINE_IMAGE_BYTES + 4:
+    if (len(payload_b64) * 3) // 4 > max_bytes + 4:
         raise ApiError(
             413,
-            "IMAGE_TOO_LARGE",
-            f"输入字段 {field} 的内联图片超过 25MB 上限",
+            too_large_code,
+            f"输入字段 {field} 的内联{label}超过 {max_mb}MB 上限",
         )
     try:
         raw = base64.b64decode(payload_b64, validate=True)
     except (ValueError, binascii.Error) as exc:
         raise ApiError(
             400,
-            "INVALID_IMAGE_DATA_URL",
-            f"输入字段 {field} 的 base64 图片解码失败",
+            invalid_code,
+            f"输入字段 {field} 的 base64 {label}解码失败",
         ) from exc
     if not raw:
         raise ApiError(
             400,
-            "INVALID_IMAGE_DATA_URL",
-            f"输入字段 {field} 的 base64 图片内容为空",
+            invalid_code,
+            f"输入字段 {field} 的 base64 {label}内容为空",
         )
-    if len(raw) > MAX_INLINE_IMAGE_BYTES:
+    if len(raw) > max_bytes:
         raise ApiError(
             413,
-            "IMAGE_TOO_LARGE",
-            f"输入字段 {field} 的内联图片超过 25MB 上限",
+            too_large_code,
+            f"输入字段 {field} 的内联{label}超过 {max_mb}MB 上限",
         )
     return raw, ext
 
 
-def _safe_filename(payload: AssetVersionBytes) -> str:
+def _safe_filename(payload: AssetVersionBytes, *, expected_kind: str = "image") -> str:
     original = Path(str(payload.filename or "")).name
     stem = Path(original).stem
     suffix = Path(original).suffix.lower()
     if not _SAFE_SUFFIX_RE.fullmatch(suffix):
-        suffix = _EXT_BY_MIME.get(payload.mime_type.split(";")[0].strip().lower(), "")
-    safe_stem = _UNSAFE_NAME_RE.sub("-", stem).strip("-._")[:48] or "image"
+        suffix = _EXT_BY_MIME.get(
+            payload.mime_type.split(";")[0].strip().lower(),
+            _DEFAULT_EXT_BY_KIND.get(expected_kind, ""),
+        )
+    safe_stem = _UNSAFE_NAME_RE.sub("-", stem).strip("-._")[:48] or expected_kind
     safe_asset = _UNSAFE_NAME_RE.sub("-", payload.asset_id).strip("-._")[:40] or "asset"
     return f"{safe_asset}-v{payload.version}-{safe_stem}{suffix}"[:120]
 
 
-def _safe_cross_run_filename(src_run_id: str, filename: str) -> str:
+def _safe_cross_run_filename(
+    src_run_id: str, filename: str, *, expected_kind: str = "image"
+) -> str:
     original = Path(str(filename or "")).name
     stem = Path(original).stem
     suffix = Path(original).suffix.lower()
     if not _SAFE_SUFFIX_RE.fullmatch(suffix):
-        suffix = ".png"
-    safe_stem = _UNSAFE_NAME_RE.sub("-", stem).strip("-._")[:48] or "image"
+        suffix = _DEFAULT_EXT_BY_KIND.get(expected_kind, ".png")
+    safe_stem = _UNSAFE_NAME_RE.sub("-", stem).strip("-._")[:48] or expected_kind
     safe_run = _UNSAFE_NAME_RE.sub("-", src_run_id).strip("-._")[:12] or "run"
     return f"run-{safe_run}-{safe_stem}{suffix}"[:120]
 
@@ -310,22 +399,25 @@ def _cleanup(created_paths: list[Path], created_dirs: list[Path]) -> None:
 
 
 def contains_asset_references(input_values: dict[str, Any], workflow: dict[str, Any]) -> bool:
-    """Detect (and validate the shape of) asset references in image fields."""
+    """Detect (and validate the shape of) asset references in image/audio/video fields."""
     if not isinstance(input_values, dict):
         return False
-    image_keys = _declared_image_keys(workflow)
-    image_keys.update(key for key in _LEGACY_IMAGE_KEYS if key in input_values)
+    field_kinds = _declared_media_field_kinds(workflow, input_values)
 
-    def visit(value: Any, *, field: str) -> bool:
-        if _asset_reference(value, field=field) is not None:
+    def visit(value: Any, *, field: str, expected_kind: str) -> bool:
+        if _asset_reference(value, field=field, expected_kind=expected_kind) is not None:
             return True
         if isinstance(value, list):
-            return any(visit(item, field=field) for item in value)
+            return any(visit(item, field=field, expected_kind=expected_kind) for item in value)
         if isinstance(value, dict):
-            return any(visit(item, field=field) for item in value.values())
+            return any(visit(item, field=field, expected_kind=expected_kind) for item in value.values())
         return False
 
-    return any(visit(input_values[key], field=key) for key in image_keys if key in input_values)
+    return any(
+        visit(input_values[key], field=key, expected_kind=kind)
+        for key, kind in field_kinds.items()
+        if key in input_values
+    )
 
 
 def contains_inline_or_cross_run_media(
@@ -334,25 +426,44 @@ def contains_inline_or_cross_run_media(
     *,
     current_run_id: Any,
 ) -> bool:
-    """Detect inline data: URLs or cross-run /api/v1/runs/.../media/... URLs in image fields."""
+    """Detect inline data: URLs or cross-run /api/.../runs/.../media/... URLs in media fields."""
     if not isinstance(input_values, dict):
         return False
-    image_keys = _declared_image_keys(workflow)
-    image_keys.update(key for key in _LEGACY_IMAGE_KEYS if key in input_values)
+    field_kinds = _declared_media_field_kinds(workflow, input_values)
     current_id = str(current_run_id)
 
-    def visit(value: Any) -> bool:
-        if _inline_data_url(value) is not None:
+    def visit(value: Any, *, expected_kind: str) -> bool:
+        if _inline_data_url(value, expected_kind=expected_kind) is not None:
             return True
-        if _cross_run_media_ref(value, current_run_id=current_id) is not None:
+        if _cross_run_media_ref(value, current_run_id=current_id, expected_kind=expected_kind) is not None:
             return True
         if isinstance(value, list):
-            return any(visit(item) for item in value)
+            return any(visit(item, expected_kind=expected_kind) for item in value)
         if isinstance(value, dict):
-            return any(visit(item) for item in value.values())
+            return any(visit(item, expected_kind=expected_kind) for item in value.values())
         return False
 
-    return any(visit(input_values[key]) for key in image_keys if key in input_values)
+    return any(
+        visit(input_values[key], expected_kind=kind)
+        for key, kind in field_kinds.items()
+        if key in input_values
+    )
+
+
+def _run_reader_accepts_kind(run_reader: CrossRunMediaReader) -> bool:
+    try:
+        sig = inspect.signature(run_reader)
+    except (TypeError, ValueError):
+        return False
+    params = list(sig.parameters.values())
+    if any(p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD) for p in params):
+        return True
+    if "expected_kind" in sig.parameters:
+        return True
+    positional = [
+        p for p in params if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    return len(positional) >= 3
 
 
 async def materialize_asset_references(
@@ -360,79 +471,95 @@ async def materialize_asset_references(
     *,
     workflow: dict[str, Any],
     reader: AssetMediaReader | None = None,
-    run_reader: CrossRunImageReader | None = None,
+    run_reader: CrossRunMediaReader | None = None,
     principal: Principal | None = None,
     run_id: Any,
     data_dir: Path,
 ) -> MaterializedAssetMedia:
-    """Materialize asset refs, cross-run image URLs, and inline data URLs into this run's media archive."""
+    """Materialize asset refs, cross-run media URLs, and inline data URLs into this run's media archive."""
     values = deepcopy(input_values) if isinstance(input_values, dict) else {}
-    image_keys = _declared_image_keys(workflow)
-    image_keys.update(key for key in _LEGACY_IMAGE_KEYS if key in values)
-    if not image_keys:
+    field_kinds = _declared_media_field_kinds(workflow, values)
+    if not field_kinds:
         return MaterializedAssetMedia(values, (), (), ())
 
     current_id = str(run_id)
     files_to_write: dict[str, bytes] = {}
-    asset_filenames: dict[tuple[str, int], str] = {}
-    cross_run_filenames: dict[tuple[str, str], str] = {}
+    asset_filenames: dict[tuple[str, int, str], str] = {}
+    cross_run_filenames: dict[tuple[str, str, str], str] = {}
+    pass_kind_to_run_reader = run_reader is not None and _run_reader_accepts_kind(run_reader)
 
-    async def resolve_asset(ref: tuple[str, int]) -> str:
-        if ref not in asset_filenames:
+    async def resolve_asset(ref: tuple[str, int], *, expected_kind: str) -> str:
+        cache_key = (ref[0], ref[1], expected_kind)
+        if cache_key not in asset_filenames:
             if reader is None:
-                raise ApiError(503, "ASSET_SERVICE_UNAVAILABLE", "素材服务未配置，无法解析参考图")
+                raise ApiError(503, "ASSET_SERVICE_UNAVAILABLE", "素材服务未配置，无法解析参考素材")
             if principal is None:
                 raise ApiError(403, "ASSET_ACCESS_DENIED", "缺少提交用户身份，无法读取素材")
             asset_id, version = ref
-            payload = await reader.read_version_image_bytes(
-                asset_id, version, principal=principal
-            )
-            filename = _safe_filename(payload)
-            asset_filenames[ref] = filename
+            read_media = getattr(reader, "read_version_media_bytes", None)
+            if callable(read_media):
+                payload = await read_media(
+                    asset_id, version, expected_kind=expected_kind, principal=principal
+                )
+            elif expected_kind == "image":
+                payload = await reader.read_version_image_bytes(
+                    asset_id, version, principal=principal
+                )
+            else:
+                raise ApiError(503, "ASSET_SERVICE_UNAVAILABLE", "当前素材服务不支持读取非图片素材")
+            filename = _safe_filename(payload, expected_kind=expected_kind)
+            asset_filenames[cache_key] = filename
             files_to_write[filename] = payload.content
-        return asset_filenames[ref]
+        return asset_filenames[cache_key]
 
-    async def resolve_cross_run(ref: tuple[str, str]) -> str:
-        if ref not in cross_run_filenames:
+    async def resolve_cross_run(ref: tuple[str, str], *, expected_kind: str) -> str:
+        cache_key = (ref[0], ref[1], expected_kind)
+        if cache_key not in cross_run_filenames:
             if run_reader is None:
                 raise ApiError(503, "ARTIFACTS_UNAVAILABLE", "无法读取跨运行媒体归档")
             src_run_id, src_filename = ref
-            content, actual_name = await run_reader(src_run_id, src_filename)
-            filename = _safe_cross_run_filename(src_run_id, actual_name)
-            cross_run_filenames[ref] = filename
+            if pass_kind_to_run_reader:
+                content, actual_name = await run_reader(src_run_id, src_filename, expected_kind)
+            else:
+                content, actual_name = await run_reader(src_run_id, src_filename)
+            filename = _safe_cross_run_filename(src_run_id, actual_name, expected_kind=expected_kind)
+            cross_run_filenames[cache_key] = filename
             files_to_write[filename] = content
-        return cross_run_filenames[ref]
+        return cross_run_filenames[cache_key]
 
-    def resolve_inline(data_url: str, *, field: str) -> str:
-        content, ext = _decode_image_data_url(data_url, field=field)
+    def resolve_inline(data_url: str, *, field: str, expected_kind: str) -> str:
+        content, ext = _decode_media_data_url(data_url, field=field, expected_kind=expected_kind)
         digest = hashlib.sha256(content).hexdigest()[:16]
         filename = f"inline-{digest}{ext}"
         files_to_write[filename] = content
         return filename
 
-    async def rewrite(value: Any, *, field: str) -> Any:
-        ref = _asset_reference(value, field=field)
+    async def rewrite(value: Any, *, field: str, expected_kind: str) -> Any:
+        ref = _asset_reference(value, field=field, expected_kind=expected_kind)
         if ref is not None:
-            filename = await resolve_asset(ref)
-            return media_collection("image", [filename], run_id)["items"][0]
-        data_url = _inline_data_url(value)
+            filename = await resolve_asset(ref, expected_kind=expected_kind)
+            return media_collection(expected_kind, [filename], run_id)["items"][0]
+        data_url = _inline_data_url(value, expected_kind=expected_kind)
         if data_url is not None:
-            filename = resolve_inline(data_url, field=field)
-            return media_collection("image", [filename], run_id)["items"][0]
-        cross_ref = _cross_run_media_ref(value, current_run_id=current_id)
+            filename = resolve_inline(data_url, field=field, expected_kind=expected_kind)
+            return media_collection(expected_kind, [filename], run_id)["items"][0]
+        cross_ref = _cross_run_media_ref(value, current_run_id=current_id, expected_kind=expected_kind)
         if cross_ref is not None:
-            filename = await resolve_cross_run(cross_ref)
-            return media_collection("image", [filename], run_id)["items"][0]
+            filename = await resolve_cross_run(cross_ref, expected_kind=expected_kind)
+            return media_collection(expected_kind, [filename], run_id)["items"][0]
         if isinstance(value, list):
-            return [await rewrite(item, field=field) for item in value]
+            return [await rewrite(item, field=field, expected_kind=expected_kind) for item in value]
         if isinstance(value, dict):
-            return {key: await rewrite(item, field=field) for key, item in value.items()}
+            return {
+                key: await rewrite(item, field=field, expected_kind=expected_kind)
+                for key, item in value.items()
+            }
         return value
 
-    for key in sorted(image_keys):
+    for key in sorted(field_kinds):
         if key not in values:
             continue
-        values[key] = await rewrite(values[key], field=key)
+        values[key] = await rewrite(values[key], field=key, expected_kind=field_kinds[key])
 
     if not files_to_write:
         return MaterializedAssetMedia(values, (), (), ())
@@ -470,9 +597,11 @@ async def materialize_asset_references(
         raise
 
     materialized = tuple(
-        (ref[0], ref[1], asset_filenames[ref]) for ref in asset_filenames
+        (key[0], key[1], asset_filenames[key]) for key in asset_filenames
     )
     return MaterializedAssetMedia(
         values, tuple(created_paths), tuple(created_dirs), materialized
     )
+
+
 materialize_input_media = materialize_asset_references

@@ -18,7 +18,7 @@ async function setup() {
   mock.framework.localExport.writePlan = async (plan) => {
     mock.exportPlans.push(structuredClone(plan));
     order.push([plan.phase || plan.kind, plan]);
-    if (plan.kind === "segment-audio" && plan.phase === "prepare") return { ticket: "a".repeat(32), audioReceipt: { dialogueFingerprint: plan.tracks.length ? "new-fingerprint" : null, sources: plan.tracks } };
+    if (plan.kind === "segment-audio" && plan.phase === "prepare") return { ticket: "a".repeat(32), forcedAudioRef: plan.tracks.length ? { assetId: "forced-drive", assetVersion: 1, previewUrl: "/api/v1/self/assets/forced-drive/versions/1/media" } : null, audioReceipt: { dialogueFingerprint: plan.tracks.length ? "new-fingerprint" : null, sources: plan.tracks } };
     if (plan.kind === "segment-audio" && plan.phase === "mix") return { file: "/api/v1/self/assets/mixed/versions/1/media", ref: { assetId: "mixed", assetVersion: 1 }, audioReceipt: { rawAudioStreamCount: 0, dialogueFingerprint: "new-fingerprint", sources: [] }, qc: { probe: { durationSec: 3, hasAudio: true } } };
     return { url: "/export" };
   };
@@ -39,12 +39,15 @@ test("default external uses complete voice child runs before H3 and replaces tak
   expect(voices.map(v => v.text)).toEqual(["第一句。第二句。", "尾句不可截断。"]);
   expect(voices[0].reference_audio).toEqual([{ assetId: "voice-a", assetVersion: 1 }]);
   const video = order.find(([k]) => k === "video")[1];
-  expect(video.audio).toBe("none");
+  expect(video.audio).toBe("forced");
+  expect(video.audio_input).toEqual(["/api/v1/self/assets/forced-drive/versions/1/media"]);
   expect(video.audio_references).toBeUndefined();
   expect(video.prompt).not.toMatch(/<Audio\s+\d+>|match reference audio voice timbres/i);
+  expect(video.prompt).toContain("声驱口型拍摄");
   expect(result.outputs.result[0]).toContain("assets/mixed");
   const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s01;
   expect(record.audioMode).toBe("external");
+  expect(record.takes.at(-1).lipSyncMode).toBe("forced");
   expect(record.files).toEqual(result.outputs.result);
   expect(record.audioReceipt.rawAudioStreamCount).toBe(0);
   expect(record.takes.at(-1).audioReceipt).toEqual(record.audioReceipt);
@@ -208,10 +211,12 @@ test("assemble preserves verified mixed segment, does not expand its historical 
   await expect(pkg.run({ action: "assemble_episode", inputs: { series: "test", episode_no: "1", dub_tracks: [{ segment: "s01", audio: "same-dialogue.wav" }] } })).rejects.toThrow("DUPLICATE_DIALOGUE");
 });
 
-test("frame duration and explicit user segment SFX reach host without H3 audio", async () => {
+test("frame duration and explicit user segment SFX reach host with forced drive audio and no timbre ref", async () => {
   const { pkg, mock, inputs } = await setup();
   const dry = await pkg.run({ action: "produce_segment", inputs: { ...inputs, dry_run: true } });
-  expect(dry.outputs.sceneInputsPreview.audio).toBe("none");
+  expect(dry.outputs.sceneInputsPreview.audio).toBe("forced");
+  expect(dry.outputs.sceneInputsPreview.lipSyncMode).toBe("forced");
+  expect(dry.outputs.sceneInputsPreview.hasForcedAudioInput).toBe(true);
   expect(dry.outputs.audioMode).toBe("external");
   const sfx = { assetId: "sfx", assetVersion: 1 };
   await pkg.run({ action: "produce_segment", inputs: { ...inputs, sfx_tracks: [{ audio: sfx, start_sec: 0.5, volume: 0.5 }] } });
@@ -219,7 +224,8 @@ test("frame duration and explicit user segment SFX reach host without H3 audio",
   expect(prepared.targetDurationSec).toBe(73 / 24);
   expect(prepared.sfxTracks).toEqual([{ audio: sfx, startSec: 0.5, volume: 0.5 }]);
   const video = mock.sceneCalls.find(c => c.scene === "video").inputValues;
-  expect(video.audio).toBe("none");
+  expect(video.audio).toBe("forced");
+  expect(video.audio_input).toEqual(["/api/v1/self/assets/forced-drive/versions/1/media"]);
   expect(video.audio_references).toBeUndefined();
 });
 
@@ -235,4 +241,73 @@ test("automatic SFX is explicitly unsupported", async () => {
   const { pkg, mock, inputs } = await setup();
   await expect(pkg.run({ action: "produce_segment", inputs: { ...inputs, generate_sfx: true } })).rejects.toThrow("SFX");
   expect(mock.sceneCalls).toHaveLength(0);
+});
+
+test("external mode with lip_sync_mode=closed or pure inner_monologue strips <d> and deduplicates outputs.script", async () => {
+  const { pkg, mock, inputs } = await setup();
+  const baseScenes = mock.framework.scenes.run;
+  mock.framework.scenes.run = async (args) => {
+    if (args.scene === "video") {
+      mock.sceneCalls.push(structuredClone(args));
+      return {
+        runId: "v-dedupe",
+        status: "completed",
+        outputs: [
+          { key: "result", type: "video_list", value: ["/api/v1/self/runs/v-dedupe/media/raw.mp4"] },
+          { key: "rewrite", type: "text", value: "subject_definitions: test\ndetailed_description: quiet reaction." },
+          { key: "prompt_echo", type: "text", value: "subject_definitions: test\ndetailed_description: quiet reaction." },
+        ],
+      };
+    }
+    return baseScenes(args);
+  };
+  const result = await pkg.run({
+    action: "produce_segment",
+    runId: "ext-strip-parent",
+    inputs: { ...inputs, audio_mode: "external", lip_sync_mode: "closed" },
+  });
+  const videoCall = mock.sceneCalls.find(c => c.scene === "video");
+  expect(videoCall.inputValues.audio).toBe("none");
+  expect(videoCall.inputValues.audio_input).toBeUndefined();
+  expect(videoCall.inputValues.prompt).not.toMatch(/<d\b/i);
+  expect(videoCall.inputValues.prompt).not.toContain("第一句。第二句。");
+  expect(videoCall.inputValues.prompt).not.toContain("尾句不可截断。");
+  expect(videoCall.inputValues.prompt).toContain("严禁输出对白标签");
+  expect(result.outputs.script).toBe("subject_definitions: test\ndetailed_description: quiet reaction.");
+
+  // Pure inner monologue (OS) in auto mode also stays closed-mouth and audio=none
+  const dryOs = await pkg.run({
+    action: "produce_segment",
+    runId: "ext-os-dry",
+    inputs: {
+      ...inputs,
+      dry_run: true,
+      lip_sync_mode: "auto",
+      dialogue: [{ speaker: "A", line: "他果然在试探我。", mode: "inner_monologue" }],
+    },
+  });
+  expect(dryOs.outputs.sceneInputsPreview.audio).toBe("none");
+  expect(dryOs.outputs.sceneInputsPreview.lipSyncMode).toBe("closed");
+  expect(dryOs.outputs.sceneInputsPreview.prompt).not.toMatch(/<d\b/i);
+});
+
+test("deriveAutoOverlaysFromEpisode strips baked-in speaker prefix when speakerPrefix is false", async () => {
+  const { deriveAutoOverlaysFromEpisode } = await import("../lib/format_standards.mjs");
+  const overlays = deriveAutoOverlaysFromEpisode(
+    {
+      format_preset: "3d_manju",
+      segments: {
+        s01: {
+          speakers: ["林默"],
+          dialogue_lines: ["林默：你早就知道了？"],
+          voice_lines: [{ durationSec: 1.8 }],
+        },
+      },
+    },
+    ["s01"],
+    [{ durationSec: 2.5 }],
+    { formatOverrides: { subtitleStyle: { speakerPrefix: false } } },
+  );
+  expect(overlays).toHaveLength(1);
+  expect(overlays[0].text).toBe("你早就知道了？");
 });
