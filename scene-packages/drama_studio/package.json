@@ -1446,6 +1446,13 @@
         "defaultValue": false
       },
       {
+        "key": "skip_rewrite",
+        "type": "boolean",
+        "label": "跳过视频场景内 h3_rewrite 二次重写（仅当绑定视频场景支持直通时生效，默认 false）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
         "key": "voice_pad_sec",
         "type": "number",
         "label": "按预配音时长推导片长时附加的尾气口余量秒数（produce_segment 可选，默认 0.4）",
@@ -2170,6 +2177,7 @@
             "auto_duration_from_voice",
             "require_locked_voice",
             "force_regenerate_voice",
+            "skip_rewrite",
             "voice_pad_sec",
             "voice_lead_in_sec",
             "track_gap_sec",

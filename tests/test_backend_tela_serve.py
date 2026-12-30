@@ -920,6 +920,69 @@ class TelaServeManagerTests(unittest.IsolatedAsyncioTestCase):
         await self._started(manager)
         self.assertFalse(await manager.free_if_idle())
 
+    async def test_free_if_idle_and_free_locked_retry_once_on_timeout(self) -> None:
+        from unittest.mock import patch
+        from backend.core.log_buffer import LogFilter
+        from backend.core.logging import configure_logging, reset_logging_for_tests
+        from backend.engine import tela_serve as tela_mod
+
+        manager, order, _payloads, _spawned = self._manager()
+        await self._started(manager)
+        original = manager._request
+        idle_attempts = 0
+
+        async def flaky_idle(method: str, path: str, **kwargs: object) -> httpx.Response:
+            nonlocal idle_attempts
+            if path == "/free":
+                idle_attempts += 1
+                if idle_attempts == 1:
+                    raise httpx.ReadTimeout("free timed out")
+            return await original(method, path, **kwargs)
+
+        manager._request = flaky_idle
+        with patch.object(tela_mod, "_FREE_RETRY_DELAY_SECONDS", 0.01):
+            self.assertTrue(await manager.free_if_idle())
+        self.assertEqual(idle_attempts, 2)
+        self.assertTrue(manager._parked)
+
+        # Reset parked and verify _free_locked retries once on ReadTimeout and succeeds.
+        manager._parked = False
+        locked_attempts = 0
+
+        async def flaky_locked(method: str, path: str, **kwargs: object) -> httpx.Response:
+            nonlocal locked_attempts
+            if path == "/free":
+                locked_attempts += 1
+                if locked_attempts == 1:
+                    raise httpx.ReadTimeout("locked free timed out")
+            return await original(method, path, **kwargs)
+
+        manager._request = flaky_locked
+        with patch.object(tela_mod, "_FREE_RETRY_DELAY_SECONDS", 0.01):
+            await manager._free_locked()
+        self.assertEqual(locked_attempts, 2)
+        self.assertTrue(manager._parked)
+
+        # Persistent timeout logs errorCategory="timeout" without raising.
+        manager._parked = False
+
+        async def always_timeout(method: str, path: str, **kwargs: object) -> httpx.Response:
+            if path == "/free":
+                raise httpx.ReadTimeout("persistent timeout")
+            return await original(method, path, **kwargs)
+
+        manager._request = always_timeout
+        runtime = configure_logging(db_enabled=False, stderr=False)
+        try:
+            with patch.object(tela_mod, "_FREE_RETRY_DELAY_SECONDS", 0.01):
+                self.assertFalse(await manager.free_if_idle())
+                await manager._free_locked()
+            entries = runtime.buffer.query(LogFilter(event="tela.serve.free_failed"), limit=10).entries
+            self.assertEqual(len(entries), 2)
+            self.assertTrue(all(e.fields.get("errorCategory") == "timeout" for e in entries))
+        finally:
+            reset_logging_for_tests()
+
     async def test_render_image_returns_png_and_sends_only_verified_fields(self) -> None:
         manager, order, payloads, _spawned = self._manager()
         await self._started(manager)
