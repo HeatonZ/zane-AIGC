@@ -608,6 +608,72 @@ class AutoUpdaterTests(unittest.IsolatedAsyncioTestCase):
                 finally:
                     reset_logging_for_tests()
 
+    async def test_fetch_backoff_log_throttling_and_recovery(self) -> None:
+        from backend.core.log_buffer import LogFilter
+        from backend.core.logging import configure_logging, reset_logging_for_tests
+        from backend.hotupdate.snapshot import HotUpdateError
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            sha = _init_repo(repo)
+            host = types.SimpleNamespace(
+                settings=types.SimpleNamespace(source_root=repo),
+                current=types.SimpleNamespace(source_sha=sha),
+            )
+            state: dict[str, Any] = {"fail": True, "err": HotUpdateError("HOT_UPDATE_FETCH_FAILED", "git fetch failed: connection reset", "fetch")}
+
+            def _fetch(*_args: Any) -> str:
+                if state["fail"]:
+                    raise state["err"]
+                return sha
+
+            runtime = configure_logging(db_enabled=False, stderr=False)
+            try:
+                updater = AutoUpdater(
+                    host,
+                    AutoUpdaterConfig(enabled=True, interval_seconds=60.0, remote="origin", branch="main"),
+                    fetch_fn=_fetch,
+                )
+                self.assertEqual(updater.next_poll_delay(), 60.0)
+
+                delays: list[float] = []
+                for i in range(1, 11):
+                    st = await updater.check_once(manual=False)
+                    self.assertEqual(st["consecutiveFetchFailures"], i)
+                    delays.append(updater.next_poll_delay())
+                self.assertEqual(delays[:4], [120.0, 240.0, 480.0, 480.0])
+                self.assertTrue(all(d <= 600.0 for d in delays))
+
+                # Logged only on failures 1, 3, and 10 (throttled!).
+                entries = runtime.buffer.query(LogFilter(event="hotupdate.auto.fetch_failed"), limit=50).entries
+                counts = sorted(e.fields.get("consecutiveFailures") for e in entries)
+                self.assertEqual(counts, [1, 3, 10])
+
+                # Category change logs immediately.
+                state["err"] = HotUpdateError("HOT_UPDATE_FETCH_FAILED", "git fetch failed: Authentication failed", "fetch")
+                await updater.check_once(manual=False)
+                entries_cat = runtime.buffer.query(LogFilter(event="hotupdate.auto.fetch_failed"), limit=50).entries
+                self.assertEqual(entries_cat[0].fields.get("errorCategory"), "auth_failed")
+                self.assertEqual(entries_cat[0].fields.get("consecutiveFailures"), 11)
+
+                # Manual check logs immediately even if category unchanged.
+                await updater.check_once(manual=True)
+                entries_manual = runtime.buffer.query(LogFilter(event="hotupdate.auto.fetch_failed"), limit=50).entries
+                self.assertEqual(entries_manual[0].fields.get("consecutiveFailures"), 12)
+
+                # Recovery resets counter, delay, and emits hotupdate.auto.fetch_recovered.
+                state["fail"] = False
+                ok_status = await updater.check_once(manual=False)
+                self.assertEqual(ok_status["state"], "up_to_date")
+                self.assertEqual(ok_status["consecutiveFetchFailures"], 0)
+                self.assertEqual(updater.next_poll_delay(), 60.0)
+                rec_entries = runtime.buffer.query(LogFilter(event="hotupdate.auto.fetch_recovered"), limit=5).entries
+                self.assertEqual(len(rec_entries), 1)
+                self.assertEqual(rec_entries[0].fields.get("previousFailures"), 12)
+            finally:
+                reset_logging_for_tests()
+
     @staticmethod
     async def _noop(_claimed: Any) -> None:
         return None

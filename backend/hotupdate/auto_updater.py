@@ -23,6 +23,8 @@ _GC_GRACE_SECONDS = 120.0
 # updated_at falls inside these windows count as active work.
 _IDLE_RUN_WINDOW_SECONDS = 2 * 60 * 60
 _IDLE_RECEIPT_WINDOW_SECONDS = 24 * 60 * 60
+_FETCH_BACKOFF_MAX_MULTIPLIER = 8
+_FETCH_BACKOFF_MAX_SECONDS = 600.0
 
 
 def _classify_fetch_error(exc: Exception) -> tuple[str, str]:
@@ -173,6 +175,15 @@ class AutoUpdater:
         self._restart_reasons: list[str] = []
         self._idle_blockers: list[str] = []
         self._gc_deleted_count = 0
+        self._consecutive_fetch_failures = 0
+        self._last_fetch_error_category: str | None = None
+
+    def next_poll_delay(self) -> float:
+        base = max(10.0, self._config.interval_seconds)
+        if self._consecutive_fetch_failures <= 0:
+            return base
+        factor = min(_FETCH_BACKOFF_MAX_MULTIPLIER, 2 ** min(self._consecutive_fetch_failures, 3))
+        return min(max(base, _FETCH_BACKOFF_MAX_SECONDS), base * factor)
 
     def start(self) -> None:
         if not self._config.enabled or self._task is not None:
@@ -206,6 +217,7 @@ class AutoUpdater:
                 self._state = "failed"
                 self._last_error = f"{type(exc).__name__}: {str(exc)[:200]}"
                 log("warn", "hotupdate.auto.loop_error", errorType=type(exc).__name__)
+            delay = self.next_poll_delay()
 
     def _fetch_target_sha(self, repo_root: Path) -> str:
         if self._fetch_fn is not None:
@@ -315,16 +327,37 @@ class AutoUpdater:
             except Exception as exc:
                 self._state = "fetch_failed"
                 self._last_error = str(exc)[:200]
+                self._consecutive_fetch_failures += 1
                 category, summary = _classify_fetch_error(exc)
+                should_log = (
+                    manual
+                    or category != self._last_fetch_error_category
+                    or self._consecutive_fetch_failures in (1, 3)
+                    or self._consecutive_fetch_failures % 10 == 0
+                )
+                self._last_fetch_error_category = category
+                if should_log:
+                    log(
+                        "warn",
+                        "hotupdate.auto.fetch_failed",
+                        errorCategory=category,
+                        errorSummary=summary,
+                        remote=self._config.remote,
+                        branch=self._config.branch,
+                        consecutiveFailures=self._consecutive_fetch_failures,
+                    )
+                return self.status()
+
+            if self._consecutive_fetch_failures > 0:
                 log(
-                    "warn",
-                    "hotupdate.auto.fetch_failed",
-                    errorCategory=category,
-                    errorSummary=summary,
+                    "info",
+                    "hotupdate.auto.fetch_recovered",
+                    previousFailures=self._consecutive_fetch_failures,
                     remote=self._config.remote,
                     branch=self._config.branch,
                 )
-                return self.status()
+                self._consecutive_fetch_failures = 0
+                self._last_fetch_error_category = None
 
             self._last_target_sha = target_sha
             current_sha = self._host.current.source_sha
@@ -494,4 +527,5 @@ class AutoUpdater:
             "restartReasons": list(self._restart_reasons),
             "idleBlockers": list(self._idle_blockers),
             "lastGcDeletedCount": self._gc_deleted_count,
+            "consecutiveFetchFailures": self._consecutive_fetch_failures,
         }
