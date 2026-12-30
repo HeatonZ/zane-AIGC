@@ -39,7 +39,7 @@ from .editing_plan import (
     write_editing_plan_atomic,
 )
 from .editing_plan_otio import OTIO_FILENAME, OTIO_SCHEMA, write_otio_atomic
-from .segment_audio import audio_source_info, execution_cancel, verify_mixed_clip
+from .segment_audio import audio_source_info, detect_speech_end, execution_cancel, verify_mixed_clip
 from .service import PackageExecution
 
 _ASSET_MEDIA_URL = re.compile(r"^/api/v1/(?:self/)?assets/([^/?#]+)/versions/(\d+)/media(?:\?.*)?$")
@@ -1085,6 +1085,8 @@ async def _compose_episode_ffmpeg(
                 )
             return result
         clip_specs: list[EpisodeClipSpec] = []
+        effective_clip_entries: list[tuple[Path, dict[str, Any]]] = []
+        resolved_clip_spans: dict[str, tuple[float, float]] = {}
         mixed_spans: list[tuple[float, float]] = []
         required_dub_spans: list[tuple[str, float, float]] = []
         clip_audio: list[dict[str, Any]] = []
@@ -1130,9 +1132,24 @@ async def _compose_episode_ffmpeg(
                 raise ApiError(400, "AUDIO_TICKET_MISSING", "external 段缺少后端 mixed 票据")
             elif audio_mode == "silent" and actual_has_audio:
                 raise ApiError(400, "H3_RAW_AUDIO_PRESENT", "silent 段必须是无声资产")
+            effective_meta = dict(meta)
+            if verified_mixed and meta.get("autoTrimSpeechTail") is True and meta.get("explicitTrim") is not True and actual_has_audio:
+                speech_end = await detect_speech_end(ffmpeg, path, dur, cancel)
+                tail_pad = max(0.05, min(1.5, float(meta.get("voiceTailPadSec") or 0.20)))
+                speech_target = round(max(0.8, speech_end + tail_pad), 3)
+                if dur > speech_target + 0.08 and speech_target < dur:
+                    if trim_end is None or speech_target < trim_end:
+                        trim_end = speech_target
+                        effective_meta["trimStart"] = trim_start or 0.0
+                        effective_meta["trimEnd"] = trim_end
+                        effective_meta["durationSec"] = round(max(0.1, trim_end - (trim_start or 0.0)), 3)
             clip_start = elapsed
             clip_end = elapsed + max(0.1, min(trim_end if trim_end is not None else dur, dur) - (trim_start or 0.0))
             elapsed = clip_end
+            seg_key = str(meta.get("segment") or "").strip()
+            if seg_key and seg_key not in resolved_clip_spans:
+                resolved_clip_spans[seg_key] = (clip_start, clip_end)
+            effective_clip_entries.append((path, effective_meta))
             if verified_mixed and receipt.get("dialogueFingerprint"):
                 mixed_spans.append((clip_start, clip_end))
             if not verified_mixed and meta.get("requiresDialogue") is True:
@@ -1158,6 +1175,13 @@ async def _compose_episode_ffmpeg(
                 )
             )
         raw_overlays = plan.get("overlays") if isinstance(plan.get("overlays"), list) else []
+        auto_sub_counts: dict[str, int] = {}
+        auto_sub_seen: dict[str, int] = {}
+        for item in raw_overlays[:_COMPOSE_OVERLAY_LIMIT]:
+            if isinstance(item, dict) and item.get("autoSegmentSubtitle") is True:
+                seg_id = str(item.get("segment") or "").strip()
+                if seg_id:
+                    auto_sub_counts[seg_id] = auto_sub_counts.get(seg_id, 0) + 1
         overlay_specs: list[EpisodeOverlaySpec] = []
         for item in raw_overlays[:_COMPOSE_OVERLAY_LIMIT]:
             if not isinstance(item, dict):
@@ -1167,6 +1191,21 @@ async def _compose_episode_ffmpeg(
                 continue
             st = float(item.get("startSec") or 0.0)
             en = float(item.get("endSec") or (st + 2.5))
+            if item.get("autoSegmentSubtitle") is True:
+                seg_id = str(item.get("segment") or "").strip()
+                if seg_id and seg_id in resolved_clip_spans:
+                    c_start, c_end = resolved_clip_spans[seg_id]
+                    count = max(1, auto_sub_counts.get(seg_id, 1))
+                    pos = auto_sub_seen.get(seg_id, 0)
+                    auto_sub_seen[seg_id] = pos + 1
+                    if count == 1:
+                        st = c_start
+                        en = max(c_start + 0.1, c_end - 0.05)
+                    else:
+                        span_dur = max(0.2, c_end - c_start)
+                        slot = span_dur / count
+                        st = c_start + pos * slot
+                        en = max(st + 0.1, c_start + (pos + 1) * slot - 0.05)
             overlay_specs.append(
                 EpisodeOverlaySpec(
                     kind=str(item.get("type") or "text"),
@@ -1303,7 +1342,7 @@ async def _compose_episode_ffmpeg(
             editing_receipt = await runtime._write_editing_plan_receipt(
                 plan,
                 execution,
-                clip_entries,
+                effective_clip_entries,
                 target,
                 url,
                 bgm_path=bgm_path,

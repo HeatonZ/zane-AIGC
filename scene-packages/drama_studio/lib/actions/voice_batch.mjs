@@ -135,6 +135,8 @@ function buildRequestedTracks(rawTracks, dialogueBySpeaker) {
     if (references.length) record.overrides.reference_audio = references;
     const voiceDescription = String(item.voice_description || "").trim();
     if (voiceDescription) record.overrides.voice_description = voiceDescription;
+    const referenceText = String(item.reference_text || "").trim();
+    if (referenceText) record.overrides.reference_text = referenceText;
     merged.set(speaker, record);
   }
   return [...merged.values()].map((record) => ({
@@ -165,11 +167,12 @@ function resolveVoiceInput({ text, speaker, overrides, characterIndex, voiceInde
   const character = characterHit?.entry || null;
   const characterName = character?.name || speaker;
   let references = overrides.reference_audio || [];
+  let voiceHit = null;
   if (!references.length && character?.ref?.voiceRef) {
     references = [character.ref.voiceRef];
   }
   if (!references.length) {
-    const voiceHit = matchSpeakerToIndexedRef(speaker, voiceIndex);
+    voiceHit = matchSpeakerToIndexedRef(speaker, voiceIndex);
     if (voiceHit?.entry?.ref) references = [voiceHit.entry.ref];
   }
 
@@ -178,13 +181,24 @@ function resolveVoiceInput({ text, speaker, overrides, characterIndex, voiceInde
   const voiceDescription = overrides.voice_description
     || String(character?.ref?.voiceNote || "").trim()
     || `${characterName}，清晰自然，情绪克制`;
+  const referenceText = mode === "voice_clone"
+    ? String(
+        overrides.reference_text
+        || character?.ref?.voiceSampleText
+        || voiceHit?.entry?.ref?.voiceSampleText
+        || "",
+      ).trim().slice(0, 120)
+    : "";
 
   return {
     inputValues: {
       text,
       mode,
       ...(mode === "voice_clone"
-        ? { reference_audio: references }
+        ? {
+            reference_audio: references,
+            ...(referenceText ? { reference_text: referenceText } : {}),
+          }
         : { voice_description: voiceDescription }),
     },
     mode,
@@ -239,6 +253,7 @@ function lineVoiceFingerprint({ speaker, line, mode, inputValues }) {
     String(line || "").trim(),
     String(mode || ""),
     inputValues?.reference_audio ?? null,
+    inputValues?.reference_text ?? null,
     inputValues?.voice_description ?? null,
   ]));
 }
@@ -377,11 +392,15 @@ async function renderSegmentVoiceTracks({
     }
 
     const totalSec = Number(probed.totalDurationSec ?? 0);
-    const rec = recommendedSecondsForAudio(totalSec, { padSec });
+    const totalSpeechEndSec = Number.isFinite(Number(probed.totalSpeechEndSec)) && Number(probed.totalSpeechEndSec) > 0
+      ? Math.min(totalSec, Number(probed.totalSpeechEndSec))
+      : totalSec;
+    const rec = recommendedSecondsForAudio(totalSpeechEndSec, { padSec });
     const nowIso = new Date().toISOString();
     const persistedLines = preparedLines.map((item, idx) => {
       const probedItem = probed.tracks[idx] || {};
       const dur = Number(probedItem.durationSec ?? 0);
+      const speechEnd = Number(probedItem.speechEndSec);
       return {
         speaker: item.speaker,
         line: item.line,
@@ -391,6 +410,7 @@ async function renderSegmentVoiceTracks({
         mode: item.mode,
         fingerprint: item.fingerprint,
         durationSec: Math.round(dur * 1000000) / 1000000,
+        ...(Number.isFinite(speechEnd) && speechEnd > 0 ? { speechEndSec: Math.round(speechEnd * 1000000) / 1000000 } : {}),
         at: nowIso,
       };
     });
@@ -398,6 +418,7 @@ async function renderSegmentVoiceTracks({
     updates[segId] = {
       voice_lines: persistedLines,
       voice_duration_sec: Math.round(totalSec * 1000000) / 1000000,
+      voice_speech_end_sec: Math.round(totalSpeechEndSec * 1000000) / 1000000,
       recommended_seconds: rec.targetSeconds,
       voice_pad_sec: padSec,
       voice_track_gap_sec: trackGapSec,
@@ -409,6 +430,7 @@ async function renderSegmentVoiceTracks({
       segment: segId,
       lineCount: persistedLines.length,
       voiceDurationSec: Math.round(totalSec * 1000) / 1000,
+      speechEndSec: Math.round(totalSpeechEndSec * 1000) / 1000,
       recommendedSeconds: rec.targetSeconds,
       frameDurationSec: Math.round(rec.frameDurationSec * 1000) / 1000,
       overflow: rec.overflow,
@@ -445,6 +467,7 @@ async function renderSegmentVoiceTracks({
           if (!rec || typeof rec !== "object") continue;
           rec.voice_lines = data.voice_lines;
           rec.voice_duration_sec = data.voice_duration_sec;
+          rec.voice_speech_end_sec = data.voice_speech_end_sec;
           rec.recommended_seconds = data.recommended_seconds;
           rec.voice_pad_sec = data.voice_pad_sec;
           rec.voice_track_gap_sec = data.voice_track_gap_sec;

@@ -49,6 +49,7 @@ function annotateAssetList(refs, { seriesName, doc, seriesDoc, field, effectiveS
       url: refObj.url || null,
       ...(refObj.voiceRef ? { voiceRef: refObj.voiceRef } : {}),
       ...(refObj.voiceNote ? { voiceNote: refObj.voiceNote } : {}),
+      ...(refObj.voiceSampleText ? { voiceSampleText: refObj.voiceSampleText } : {}),
       source,
       versionCount: versions.length,
       latestVersion: versions.length ? versions[versions.length - 1].version : null,
@@ -73,7 +74,8 @@ function resolveVoiceRefInput(inputs) {
 function resolveIncomingRefs(inputs, field, fallbackName, seriesName = "") {
   const voiceRef = field === "character_assets" ? resolveVoiceRefInput(inputs) : undefined;
   const voiceNote = field === "character_assets" && inputs.voice_note !== undefined ? inputs.voice_note : undefined;
-  const opts = { field, seriesName, voiceRef, voiceNote };
+  const voiceSampleText = field === "character_assets" && inputs.voice_sample_text !== undefined ? inputs.voice_sample_text : undefined;
+  const opts = { field, seriesName, voiceRef, voiceNote, voiceSampleText };
   const out = [];
   if (inputs.asset_ref !== undefined && inputs.asset_ref !== null && inputs.asset_ref !== "") {
     const rawItems = Array.isArray(inputs.asset_ref) ? inputs.asset_ref : [inputs.asset_ref];
@@ -293,8 +295,9 @@ export async function manageAssets({ framework, inputs, log }) {
       }
       const voiceRef = resolveVoiceRefInput(inputs);
       const voiceNote = inputs.voice_note !== undefined ? inputs.voice_note : undefined;
-      if (voiceRef === undefined && voiceNote === undefined) {
-        throw new Error("bind_voice 需要提供 voice_ref（或 voice_reference_audio / voice_note / unbind_voice=true）");
+      const voiceSampleText = inputs.voice_sample_text !== undefined ? inputs.voice_sample_text : undefined;
+      if (voiceRef === undefined && voiceNote === undefined && voiceSampleText === undefined) {
+        throw new Error("bind_voice 需要提供 voice_ref（或 voice_reference_audio / voice_note / voice_sample_text / unbind_voice=true）");
       }
       const idx = currentList.findIndex((item) =>
         matchesTarget(item, { targetKey, targetNameLower, targetId: assetId, seriesName: series }),
@@ -316,6 +319,7 @@ export async function manageAssets({ framework, inputs, log }) {
         seriesName: series,
         voiceRef,
         voiceNote,
+        voiceSampleText,
       });
       archiveAssetVersions(doc, field, [prevItem], { seriesName: series, source: "manage_bind_voice_prev" });
       const nextList = [...currentList];
@@ -329,6 +333,7 @@ export async function manageAssets({ framework, inputs, log }) {
         voiceBound: Boolean(updatedChar.voiceRef),
         voiceRef,
         voiceNote,
+        voiceSampleText,
         targetId: assetRefIdentity(updatedChar) || assetId,
         targetNameLower,
         targetKey,
@@ -429,13 +434,15 @@ export async function manageAssets({ framework, inputs, log }) {
               if (!matched) return epItem;
               const sameRef = (epItem.voiceRef ?? undefined) === (matched.voiceRef ?? undefined);
               const sameNote = (epItem.voiceNote ?? undefined) === (matched.voiceNote ?? undefined);
-              if (sameRef && sameNote) return epItem;
+              const sameSample = (epItem.voiceSampleText ?? undefined) === (matched.voiceSampleText ?? undefined);
+              if (sameRef && sameNote && sameSample) return epItem;
               changed = true;
               return toCompactAssetRef(epItem, epItem.assetName || matched.assetName || "", {
                 field: "character_assets",
                 seriesName: series,
                 voiceRef: matched.voiceRef ?? "",
                 voiceNote: matched.voiceNote ?? "",
+                ...(matched.voiceSampleText !== undefined ? { voiceSampleText: matched.voiceSampleText } : {}),
               }) || epItem;
             });
             if (changed) {
@@ -455,6 +462,7 @@ export async function manageAssets({ framework, inputs, log }) {
     if (op === "bind_voice" && epDoc && mutateResult) {
       const boundVoiceRef = mutateResult.voiceRef;
       const boundVoiceNote = mutateResult.voiceNote;
+      const boundVoiceSampleText = mutateResult.voiceSampleText;
       const boundEntityId = mutateResult.entityId;
       const boundTargetKey = extractAssetEntityKey(mutateResult.character, series) || mutateResult.targetKey;
       const boundTargetIdLower = String(mutateResult.targetId || assetRefIdentity(mutateResult.character) || "").toLowerCase();
@@ -494,6 +502,7 @@ export async function manageAssets({ framework, inputs, log }) {
                 seriesName: series,
                 voiceRef: boundVoiceRef,
                 voiceNote: boundVoiceNote,
+                voiceSampleText: boundVoiceSampleText,
               });
               archiveAssetVersions(ep, "character_assets", [prevEpItem], { seriesName: series, source: "manage_bind_voice_sync_prev" });
               const nextEpList = [...ep.character_assets];

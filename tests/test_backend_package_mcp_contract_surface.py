@@ -97,9 +97,11 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # refresh projected_actions/combined only.
     # lip_sync_mode adds one optional select to produce_segment for H3 forced-audio lip-sync;
     # refresh projected_actions/combined only.
-    "combined": "e09ebb2a4c9f3b628a281980709e53e5fa8e35a2efa87476478c5d47b64ed875",
+    # integer field projection fixes render_animatic.fps type, and voice_tail_pad_sec is added
+    # to assemble_episode / export_editing_plan; refresh projected_actions/combined only.
+    "combined": "8db745cc3780dcb9879ea3a87b7ce3a20190ab352c8985fa7034aba1d44cb714",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "135ae863ac9b0b8fdd1c87e9c9d53b164e9fe5465a913a322e2f8f1ec04802d1",
+    "projected_actions": "99a0152a1eca222920567122b8570cd57cf9303e5867134df016552decca22ce",
     "projected_resources": "7b93c39ed9eeeaff2c029b4c87574b7d4042fd208bd41e60d61bb64b47162fcd",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

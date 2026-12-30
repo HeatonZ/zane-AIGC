@@ -282,10 +282,25 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
   if (editingPlanProvided && rawClips.length > 0) {
     throw editingPlanError("EDITING_PLAN_CONFLICT", "clips 与 editing_plan 不能同时传入");
   }
-  const autoJCutSec = inputs.auto_j_cut_sec != null && Number.isFinite(Number(inputs.auto_j_cut_sec))
+  const hasExplicitAutoJCut = inputs.auto_j_cut_sec !== undefined && inputs.auto_j_cut_sec !== null && String(inputs.auto_j_cut_sec).trim() !== "";
+  const autoJCutSec = hasExplicitAutoJCut && Number.isFinite(Number(inputs.auto_j_cut_sec))
     ? Math.max(0, Math.min(2.0, Number(inputs.auto_j_cut_sec)))
     : 0;
   const autoTrimVoiceTail = inputs.auto_trim_voice_tail !== false;
+  const voiceTailPadSec = inputs.voice_tail_pad_sec != null && String(inputs.voice_tail_pad_sec).trim() !== "" && Number.isFinite(Number(inputs.voice_tail_pad_sec))
+    ? Math.max(0.05, Math.min(1.5, Number(inputs.voice_tail_pad_sec)))
+    : 0.2;
+  const isPureInnerMonologueSegment = (seg) => {
+    if (!seg || typeof seg !== "object") return false;
+    if (seg.lipSyncMode === "closed") return true;
+    const entries = Array.isArray(seg.dialogue_entries) ? seg.dialogue_entries.filter((e) => e && String(e.line || "").trim()) : [];
+    return entries.length > 0 && entries.every((e) => e.mode === "inner_monologue");
+  };
+  const resolveDefaultJCutSec = (seg, idx) => {
+    if (idx <= 0) return 0;
+    if (hasExplicitAutoJCut) return autoJCutSec;
+    return isPureInnerMonologueSegment(seg) ? 0.15 : 0;
+  };
   const allowPartial = inputs.allow_partial === true || inputs.completed_only === true;
   let editingPlanImport = null;
   let editingPlanCaptionOverlays = [];
@@ -348,23 +363,31 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
       }
     }
     let autoTrim = null;
-    if (autoTrimVoiceTail && !hasTrim && verifiedMixed && Number.isFinite(Number(seg.voice_duration_sec)) && Number(seg.voice_duration_sec) > 0) {
-      const pad = Number.isFinite(Number(seg.voice_pad_sec)) && Number(seg.voice_pad_sec) >= 0
-        ? Math.min(3, Number(seg.voice_pad_sec))
-        : 0.4;
-      const gap = Number.isFinite(Number(seg.voice_track_gap_sec)) && Number(seg.voice_track_gap_sec) >= 0
-        ? Math.min(2, Number(seg.voice_track_gap_sec))
-        : 0;
-      const lineCount = Array.isArray(seg.voice_lines) ? seg.voice_lines.length : 1;
-      const span = Number(seg.voice_duration_sec) + gap * Math.max(0, lineCount - 1);
+    let autoTrimSpeechTail = false;
+    if (autoTrimVoiceTail && !hasTrim && verifiedMixed) {
       const rawDur = Number(seg.qc?.probe?.durationSec ?? seg.qc?.durationSec ?? seg.audioReceipt?.durationSec ?? 0);
-      const targetEnd = Math.round(Math.max(1.5, span + pad) * 1000) / 1000;
-      if (Number.isFinite(rawDur) && rawDur > targetEnd + 0.5 && targetEnd < rawDur) {
-        autoTrim = { trimStart: 0, trimEnd: targetEnd, durationSec: targetEnd };
+      const exactSpeechEnd = Number(seg.audioReceipt?.speechEndSec ?? seg.voice_speech_end_sec);
+      if (Number.isFinite(exactSpeechEnd) && exactSpeechEnd > 0) {
+        const targetEnd = Math.round(Math.max(0.8, exactSpeechEnd + voiceTailPadSec) * 1000) / 1000;
+        if (Number.isFinite(rawDur) && rawDur > targetEnd + 0.08 && targetEnd < rawDur) {
+          autoTrim = { trimStart: 0, trimEnd: targetEnd, durationSec: targetEnd };
+        }
+      } else if (Number.isFinite(Number(seg.voice_duration_sec)) && Number(seg.voice_duration_sec) > 0) {
+        const gap = Number.isFinite(Number(seg.voice_track_gap_sec)) && Number(seg.voice_track_gap_sec) >= 0
+          ? Math.min(2, Number(seg.voice_track_gap_sec))
+          : 0;
+        const lineCount = Array.isArray(seg.voice_lines) ? seg.voice_lines.length : 1;
+        const span = Number(seg.voice_duration_sec) + gap * Math.max(0, lineCount - 1);
+        const targetEnd = Math.round(Math.max(0.8, span + voiceTailPadSec) * 1000) / 1000;
+        if (Number.isFinite(rawDur) && rawDur > targetEnd + 0.08 && targetEnd < rawDur) {
+          autoTrim = { trimStart: 0, trimEnd: targetEnd, durationSec: targetEnd };
+        }
+        autoTrimSpeechTail = true;
       }
     }
     const effectiveTrim = segTrim || autoTrim;
     return [{
+      ...(verifiedMixed ? { segment: seg.segment } : {}),
       runId: seg.sceneRunId,
       files: prioritizeUpscaledFiles(seg.files),
       audioMode: verifiedMixed ? "external" : "raw",
@@ -373,6 +396,8 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
         ticket: seg.audioReceipt.ticket,
         dialogueFingerprint: seg.audioReceipt.dialogueFingerprint,
       } } : { keepOriginalAudio: false, requiresDialogue: Boolean(seg.dialogue_entries?.length || seg.dialogue_lines?.length) }),
+      ...(hasTrim ? { explicitTrim: true } : {}),
+      ...(autoTrimSpeechTail ? { autoTrimSpeechTail: true, voiceTailPadSec } : {}),
       ...(effectiveTrim?.trimStart != null ? { trimStart: effectiveTrim.trimStart } : {}),
       ...(effectiveTrim?.trimEnd != null ? { trimEnd: effectiveTrim.trimEnd } : {}),
       ...(effectiveTrim?.durationSec != null ? { durationSec: effectiveTrim.durationSec } : {}),
@@ -400,7 +425,7 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
       const lCutSec = item.l_cut_sec ?? item.lCutSec;
       const resolvedJCut = jCutSec != null && Number.isFinite(Number(jCutSec)) && Number(jCutSec) > 0
         ? Math.min(2.0, Number(jCutSec))
-        : (autoJCutSec > 0 && planSegments.length > 0 ? autoJCutSec : 0);
+        : resolveDefaultJCutSec(seg, planSegments.length);
       const explicitTrim = {
         ...(trimStart != null && Number.isFinite(Number(trimStart)) ? { trimStart: Math.max(0, Number(trimStart)) } : {}),
         ...(trimEnd != null && Number.isFinite(Number(trimEnd)) ? { trimEnd: Math.max(0, Number(trimEnd)) } : {}),
@@ -435,7 +460,7 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
     const targetList = allowPartial ? completed : ordered;
     skippedSegments = allowPartial ? incomplete.map(seg => seg.segment) : [];
     planSegments = targetList.flatMap((seg, idx) =>
-      expandSegmentClips(seg, { jCutSec: autoJCutSec > 0 && idx > 0 ? autoJCutSec : 0 }),
+      expandSegmentClips(seg, { jCutSec: resolveDefaultJCutSec(seg, idx) }),
     );
     segments = targetList.map(seg => seg.segment);
   }

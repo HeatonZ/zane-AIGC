@@ -96,12 +96,12 @@ export function deriveStableEntityId(ref, field = "character_assets", seriesName
 
 export function toCompactAssetRef(ref, fallbackName = "", options = {}) {
   if (!ref) return null;
-  const { field = "", seriesName = "", voiceRef, voiceNote } = options || {};
+  const { field = "", seriesName = "", voiceRef, voiceNote, voiceSampleText } = options || {};
   let out = null;
   if (typeof ref === "string") {
     const trimmed = ref.trim();
     if (!trimmed) return null;
-    if (fallbackName || field || voiceRef !== undefined || voiceNote !== undefined) {
+    if (fallbackName || field || voiceRef !== undefined || voiceNote !== undefined || voiceSampleText !== undefined) {
       out = { url: trimmed, ...(fallbackName ? { assetName: fallbackName } : {}) };
     } else {
       return trimmed;
@@ -127,6 +127,11 @@ export function toCompactAssetRef(ref, fallbackName = "", options = {}) {
     const noteText = String(voiceNote ?? "").trim();
     if (noteText) out.voiceNote = noteText.slice(0, 200);
     else delete out.voiceNote;
+  }
+  if (voiceSampleText !== undefined) {
+    const sampleText = String(voiceSampleText ?? "").trim();
+    if (sampleText) out.voiceSampleText = sampleText.slice(0, 120);
+    else delete out.voiceSampleText;
   }
   return out;
 }

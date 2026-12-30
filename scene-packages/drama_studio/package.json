@@ -1113,9 +1113,18 @@
       {
         "key": "auto_trim_voice_tail",
         "type": "boolean",
-        "label": "自动裁掉锁定配音后的静音尾帧（assemble_episode 默认 true；仅对已锁定 voice_duration_sec 且未手工 trim 的外轨分段生效，保留 pad 余量，不截断对白）",
+        "label": "自动裁掉锁定配音后的静音尾帧（assemble_episode 默认 true；仅对已锁定 voice_duration_sec 且未手工 trim 的外轨分段生效，保留 voice_tail_pad_sec 余量，不截断对白）",
         "required": false,
         "defaultValue": true
+      },
+      {
+        "key": "voice_tail_pad_sec",
+        "type": "number",
+        "label": "自动裁尾保留气口秒数（assemble_episode 可选，默认 0.2，范围 0.05–1.5）",
+        "required": false,
+        "minimum": 0.05,
+        "maximum": 1.5,
+        "defaultValue": 0.2
       },
       {
         "key": "audio_limiter",
@@ -1714,6 +1723,8 @@
               "inputFields": [
                 "auto_subtitles",
                 "auto_j_cut_sec",
+                "auto_trim_voice_tail",
+                "voice_tail_pad_sec",
                 "allow_partial",
                 "review_gate",
                 "editing_plan",
@@ -2358,6 +2369,7 @@
             "generate_sfx",
             "auto_j_cut_sec",
             "auto_trim_voice_tail",
+            "voice_tail_pad_sec",
             "audio_limiter",
             "emit_editing_plan",
             "emit_otio",
@@ -2394,6 +2406,7 @@
             "generate_sfx",
             "auto_j_cut_sec",
             "auto_trim_voice_tail",
+            "voice_tail_pad_sec",
             "audio_limiter",
             "emit_otio"
           ],

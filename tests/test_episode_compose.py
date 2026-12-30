@@ -329,6 +329,43 @@ class EpisodeComposeTest(unittest.TestCase):
         self.assertNotIn(r"\N", dlg)
         self.assertIn(r"{\fs", dlg)
 
+    def test_hard_cut_audio_gets_micro_fades_and_auto_trim_triggers_nle(self) -> None:
+        self.assertTrue(needs_nle_pipeline({
+            "segments": [{"runId": "r1", "autoTrimSpeechTail": True}],
+        }))
+        cmd, _dur = build_episode_ffmpeg_args(
+            ffmpeg="ffmpeg",
+            clips=[
+                EpisodeClipSpec(path=Path("s01.mp4"), duration_sec=3.04, has_audio=True, trim_start=0.0, trim_end=2.0),
+                EpisodeClipSpec(path=Path("s02.mp4"), duration_sec=3.04, has_audio=True, trim_start=0.0, trim_end=1.6),
+            ],
+            output_path=Path("out.mp4"),
+            width=768,
+            height=1344,
+            fps=24.0,
+            keep_original_audio=True,
+            audio_limiter=False,
+        )
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("afade=t=in:st=0:d=0.015", fc)
+        self.assertIn("afade=t=out:st=1.985:d=0.015", fc)
+        self.assertIn("afade=t=out:st=1.585:d=0.015", fc)
+
+        polished_cmd, _dur2 = build_episode_ffmpeg_args(
+            ffmpeg="ffmpeg",
+            clips=[EpisodeClipSpec(path=Path("s01.mp4"), duration_sec=3.04, has_audio=True)],
+            output_path=Path("out.mp4"),
+            width=768,
+            height=1344,
+            fps=24.0,
+            keep_original_audio=True,
+            audio_limiter=True,
+        )
+        pfc = polished_cmd[polished_cmd.index("-filter_complex") + 1]
+        self.assertIn("highpass=f=75", pfc)
+        self.assertIn("acompressor=", pfc)
+        self.assertIn("alimiter=limit=0.794:attack=1:release=50:level=false", pfc)
+
 
 if __name__ == "__main__":
     unittest.main()

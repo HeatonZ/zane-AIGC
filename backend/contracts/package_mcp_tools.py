@@ -89,6 +89,14 @@ def _field_to_json_schema(field: dict[str, Any]) -> dict[str, Any]:
             schema["minimum"] = minimum
         if isinstance(maximum, (int, float)) and not isinstance(maximum, bool):
             schema["maximum"] = maximum
+    elif ftype == "integer":
+        schema["type"] = "integer"
+        minimum = field.get("minimum")
+        maximum = field.get("maximum")
+        if isinstance(minimum, int) and not isinstance(minimum, bool):
+            schema["minimum"] = minimum
+        if isinstance(maximum, int) and not isinstance(maximum, bool):
+            schema["maximum"] = maximum
     elif ftype == "boolean":
         schema["type"] = "boolean"
     elif ftype == "select":

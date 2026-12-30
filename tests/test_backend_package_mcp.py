@@ -717,6 +717,21 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
             ],
         )
 
+    def test_integer_field_projects_to_json_schema_integer(self) -> None:
+        from backend.contracts.package_mcp_tools import _field_to_json_schema
+
+        schema = _field_to_json_schema({
+            "type": "integer",
+            "minimum": 12,
+            "maximum": 30,
+            "defaultValue": 24,
+            "label": "帧率",
+        })
+        self.assertEqual(schema["type"], "integer")
+        self.assertEqual(schema["minimum"], 12)
+        self.assertEqual(schema["maximum"], 30)
+        self.assertEqual(schema["default"], 24)
+
 
 if __name__ == "__main__":
     unittest.main()

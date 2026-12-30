@@ -61,6 +61,51 @@ async def _probe(host, path, cancel):
     return duration, sum(s.get("codec_type") == "audio" for s in streams), video
 
 
+_SILENCE_START_RE = re.compile(r"silence_start:\s*([0-9]+(?:\.[0-9]+)?)")
+_SILENCE_END_RE = re.compile(r"silence_end:\s*([0-9]+(?:\.[0-9]+)?)")
+
+
+async def detect_speech_end(
+    ffmpeg: str,
+    path: Path,
+    duration: float,
+    cancel: asyncio.Event | None = None,
+    *,
+    noise_db: float = -38.0,
+    min_silence_sec: float = 0.12,
+) -> float:
+    """Detect the end of active speech before trailing silence using FFmpeg silencedetect."""
+    safe_dur = float(duration or 0.0)
+    if not math.isfinite(safe_dur) or safe_dur <= 0:
+        return 0.0
+    event = cancel if cancel is not None else asyncio.Event()
+    try:
+        code, _stdout, stderr = await run_process(
+            [
+                ffmpeg, "-nostdin", "-hide_banner", "-i", str(path),
+                "-af", f"silencedetect=noise={noise_db:.1f}dB:d={min_silence_sec:.2f}",
+                "-f", "null", "-",
+            ],
+            cwd=path.parent,
+            timeout_seconds=30,
+            cancel_event=event,
+        )
+        if code != 0:
+            return round(safe_dur, 3)
+        text = stderr.decode("utf-8", "replace")
+        starts = [float(m.group(1)) for m in _SILENCE_START_RE.finditer(text)]
+        ends = [float(m.group(1)) for m in _SILENCE_END_RE.finditer(text)]
+        if not starts:
+            return round(safe_dur, 3)
+        last_start = starts[-1]
+        last_end = ends[-1] if len(ends) >= len(starts) else None
+        if (last_end is None or last_end >= safe_dur - 0.08) and 0.05 < last_start < safe_dur:
+            return round(last_start, 3)
+    except Exception:
+        return round(safe_dur, 3)
+    return round(safe_dur, 3)
+
+
 async def audio_source_info(host, source, path, execution, *, purpose):
     claim = source.get("source") if isinstance(source, dict) else None
     match = re.fullmatch(r"/api/(?:v1/(?:self/)?|workflows/)runs/([^/]+)/media/([^/?#]+)", source) if isinstance(source, str) else None
@@ -302,10 +347,16 @@ async def _probe_tracks(host, plan, execution, work, cancel) -> dict[str, Any]:
     if type(gap) not in (int, float) or not math.isfinite(gap) or not 0 <= gap <= 2:
         raise ApiError(400, "INVALID_EXPORT_PLAN", "trackGapSec 必须为 0–2 秒")
     _paths, sources = await _verify_dialogue_tracks(host, tracks, execution, work, cancel)
+    ffmpeg = await host._ffmpeg_path()
+    for path, source in zip(_paths, sources, strict=True):
+        source["speechEndSec"] = await detect_speech_end(ffmpeg, path, float(source["durationSec"]), cancel)
     total = sum(s["durationSec"] for s in sources) + gap * max(0, len(sources) - 1)
+    prev_total = sum(s["durationSec"] for s in sources[:-1]) + gap * max(0, len(sources) - 1)
+    total_speech_end = min(total, prev_total + float(sources[-1]["speechEndSec"])) if sources else 0.0
     return {
         "tracks": sources,
         "totalDurationSec": round(total, 6),
+        "totalSpeechEndSec": round(total_speech_end, 6),
         "trackGapSec": gap,
         "count": len(sources),
     }
@@ -364,10 +415,12 @@ async def _prepare(host, plan, execution, work, cancel, attempt):
         after, _, _ = await _probe(host, complete, cancel)
         if after > target:
             raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "atempo 后完整对白仍越界，禁止截断")
+        speech_end = await detect_speech_end(ffmpeg, complete, after, cancel)
         for idx, source in enumerate(sources):
             source["startSec"] = starts[idx]
     else:
         after = 0.0
+        speech_end = 0.0
     prepared_duration, sfx_graph = after, "none"
     if sfx_sources:
         inputs, mix_labels, filters = [], [], []
@@ -398,7 +451,8 @@ async def _prepare(host, plan, execution, work, cancel, attempt):
     attempt.ticket = ticket
     stored_wav = host._export_path(execution.package_run_id, f"audio-{ticket}.wav")
     receipt = {"packageRunId": execution.package_run_id, "ownerUserId": execution.owner_user_id, "ticket": ticket,
-        "sources": sources, "sfxSources": sfx_sources, "beforeDurationSec": before, "afterDurationSec": after, "atempoFactor": factor,
+        "sources": sources, "sfxSources": sfx_sources, "beforeDurationSec": before, "afterDurationSec": after,
+        "speechEndSec": speech_end, "atempoFactor": factor,
         "preparedAudioDurationSec": prepared_duration, "sfxMixFilter": sfx_graph,
         "targetDurationSec": target, "dialogueFingerprint": fingerprint, "sampleRate": 48000, "channels": 2,
         "gainDb": gain_db, "trackGapSec": gap, "resample": "aresample=48000",
