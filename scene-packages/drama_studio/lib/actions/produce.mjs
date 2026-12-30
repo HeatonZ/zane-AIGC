@@ -1191,7 +1191,15 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       prepared = await prepareDialogue({ framework, inputs, entries: dialogueInfo.entries, voiceEntries: voiceRefEntries,
         duration: plannedDurations.reduce((sum, sec) => sum + frameDuration(sec), 0), title: `${label} ${segment}`, signal,
         reusedTracks: lockedVoice.matched ? lockedVoice.tracks : null, trackGapSec,
-        leadInSec: (segmentAudioMode === "external" && dialogueInfo.entries.length > 0) ? voiceLeadInSec : 0 });
+        leadInSec: (segmentAudioMode === "external" && dialogueInfo.entries.length > 0) ? voiceLeadInSec : 0,
+        allowAutoExpand: !isPerPanelRoute && !hasExplicitTargetSeconds && inputs.auto_duration_from_voice !== false && (inputs.long_audio_policy ?? "reject") !== "atempo",
+        padSec: voicePadSec });
+      if (prepared?.autoExpandedToSec != null) {
+        log("info", "实测对白略超规划帧格，已自动扩档且未重复配音", {
+          episode: label, segment, fromFrameSec: prepared.autoExpandedFromSec, toSec: prepared.autoExpandedToSec,
+        });
+        sceneInputs.time = prepared.autoExpandedToSec;
+      }
       if (useForcedAudio && !isPerPanelRoute && prepared?.forcedAudioRef?.previewUrl) {
         sceneInputs.audio = "forced";
         sceneInputs.audio_input = [prepared.forcedAudioRef.previewUrl];
@@ -1586,6 +1594,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     voiceReuse: voiceReuseInfo,
     audioRefCount: audioRefsForPrompt.length,
     audioReceipt: segmentAudioReceipt,
+    ...(prepared?.autoExpandedToSec != null ? { autoExpandedFromSec: prepared.autoExpandedFromSec, autoExpandedToSec: prepared.autoExpandedToSec } : {}),
     mode: isFirstFrameRefsRoute ? "I2VA_Ref2VA" : (extractGenerationMode(outputs) || (useFirstFrameLock ? "I2VA" : (assetRefs.length ? "Ref2VA" : "T2VA"))),
     productionRoute,
     panelSplitMode,

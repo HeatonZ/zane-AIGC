@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import createPackage from "../index.mjs";
 import { deriveAutoOverlaysFromEpisode } from "../lib/format_standards.mjs";
-import { frameDuration, recommendedSecondsForAudio } from "../lib/segment_audio.mjs";
+import { frameDuration, prepareDialogue, recommendedSecondsForAudio } from "../lib/segment_audio.mjs";
 import {
   createEmptyEpisode,
   createEmptySeries,
@@ -374,5 +374,58 @@ describe("Audio-First segment pre-dubbing & animatic", () => {
     expect(overlays[0].endSec).toBe(0.8);
     expect(overlays[1].startSec).toBe(1.0);
     expect(overlays[1].endSec).toBe(3.6);
+  });
+
+  test("prepareDialogue auto-expands target grid on DIALOGUE_AUDIO_TOO_LONG without re-running TTS", async () => {
+    const calls = { prepare: [], probe: 0 };
+    const framework = {
+      localExport: {
+        writePlan: async (plan) => {
+          if (plan.phase === "prepare") {
+            calls.prepare.push(plan.targetDurationSec);
+            if (plan.targetDurationSec < 3.5) {
+              throw new Error("DIALOGUE_AUDIO_TOO_LONG: 完整对白 3.770000s 超过帧格片长 3.041667s，H3 尚未调用");
+            }
+            return { ticket: "ticket-expanded-1" };
+          }
+          if (plan.phase === "probe") {
+            calls.probe += 1;
+            return { tracks: [{ durationSec: 3.77 }], totalDurationSec: 3.77 };
+          }
+          return {};
+        },
+      },
+    };
+    const reusedTracks = [{ audio: "/api/v1/self/runs/v1/media/line.wav", runId: "v1", speaker: "甲", line: "你好世界" }];
+    const expanded = await prepareDialogue({
+      framework,
+      inputs: {},
+      entries: [{ speaker: "甲", line: "你好世界" }],
+      voiceEntries: [],
+      duration: frameDuration(3),
+      title: "s04",
+      reusedTracks,
+      allowAutoExpand: true,
+      padSec: 0.25,
+    });
+    expect(expanded.ticket).toBe("ticket-expanded-1");
+    expect(expanded.autoExpandedFromSec).toBe(frameDuration(3));
+    expect(expanded.autoExpandedToSec).toBeGreaterThanOrEqual(4);
+    expect(calls.probe).toBe(1);
+    expect(calls.prepare).toHaveLength(2);
+
+    // When allowAutoExpand=false (explicit target_seconds), must still reject immediately.
+    await expect(
+      prepareDialogue({
+        framework,
+        inputs: {},
+        entries: [{ speaker: "甲", line: "你好世界" }],
+        voiceEntries: [],
+        duration: frameDuration(3),
+        title: "s04",
+        reusedTracks,
+        allowAutoExpand: false,
+      }),
+    ).rejects.toThrow("DIALOGUE_AUDIO_TOO_LONG");
   });
 });

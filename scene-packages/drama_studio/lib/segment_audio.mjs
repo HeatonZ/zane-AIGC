@@ -159,7 +159,11 @@ export function dialogueVoiceBindings(entries, voiceEntries) {
   });
 }
 
-export async function prepareDialogue({ framework, inputs, entries, voiceEntries, duration, title, signal, reusedTracks = null, trackGapSec = 0, leadInSec = 0 }) {
+export async function prepareDialogue({
+  framework, inputs, entries, voiceEntries, duration, title, signal,
+  reusedTracks = null, trackGapSec = 0, leadInSec = 0,
+  allowAutoExpand = false, padSec = 0.25, maxExpandSec = 30,
+}) {
   checkAbort(signal);
   const canReuse = Array.isArray(reusedTracks) && entries.length > 0 && reusedTracks.length === entries.length;
   const tracks = [];
@@ -205,10 +209,36 @@ export async function prepareDialogue({ framework, inputs, entries, voiceEntries
     ...(t.source !== undefined ? { source: t.source } : {}) }));
   const gap = Number.isFinite(Number(trackGapSec)) ? Math.max(0, Math.min(2, Number(trackGapSec))) : 0;
   const safeLeadIn = Number.isFinite(Number(leadInSec)) ? Math.max(0, Math.min(1.5, Number(leadInSec))) : 0;
-  const prepared = await framework.localExport.writePlan({ kind: "segment-audio", phase: "prepare", tracks, sfxTracks,
-    targetDurationSec: duration, longAudioPolicy: inputs.long_audio_policy ?? "reject", title,
+  const buildPlan = (targetSec) => ({
+    kind: "segment-audio", phase: "prepare", tracks, sfxTracks,
+    targetDurationSec: targetSec, longAudioPolicy: inputs.long_audio_policy ?? "reject", title,
     ...(gap > 0 ? { trackGapSec: gap } : {}),
-    ...(safeLeadIn > 0 ? { leadInSec: safeLeadIn } : {}) });
+    ...(safeLeadIn > 0 ? { leadInSec: safeLeadIn } : {}),
+  });
+  let prepared;
+  let autoExpandedFromSec = null;
+  let autoExpandedToSec = null;
+  try {
+    prepared = await framework.localExport.writePlan(buildPlan(duration));
+  } catch (err) {
+    const msg = String(err?.message ?? err ?? "");
+    const canExpand = allowAutoExpand
+      && tracks.length > 0
+      && (inputs.long_audio_policy ?? "reject") !== "atempo"
+      && msg.includes("DIALOGUE_AUDIO_TOO_LONG");
+    if (!canExpand) throw err;
+    const probed = await probeDialogueTracks({ framework, tracks, trackGapSec: gap, signal });
+    const expanded = recommendedSecondsForAudio(probed.totalDurationSec, {
+      padSec,
+      leadInSec: safeLeadIn,
+      maxSeconds: maxExpandSec,
+    });
+    const expandedFrameSec = frameDuration(expanded.targetSeconds);
+    if (expandedFrameSec <= duration || expanded.targetSeconds > maxExpandSec) throw err;
+    prepared = await framework.localExport.writePlan(buildPlan(expandedFrameSec));
+    autoExpandedFromSec = duration;
+    autoExpandedToSec = expanded.targetSeconds;
+  }
   if (signal?.aborted) {
     if (prepared?.ticket) {
       await framework.localExport.writePlan({ kind: "segment-audio", phase: "cleanup", ticket: prepared.ticket });
@@ -216,7 +246,13 @@ export async function prepareDialogue({ framework, inputs, entries, voiceEntries
     checkAbort(signal);
   }
   if (!prepared?.ticket) throw new Error("DIALOGUE_AUDIO_MISSING: host 未返回音轨票据，禁止 H3 调用");
-  return { ...prepared, voiceReused: canReuse, reusedCount, generatedCount };
+  return {
+    ...prepared,
+    voiceReused: canReuse,
+    reusedCount,
+    generatedCount,
+    ...(autoExpandedToSec != null ? { autoExpandedFromSec, autoExpandedToSec } : {}),
+  };
 }
 
 export async function mixDialogue({ framework, prepared, clips, title, signal }) {
