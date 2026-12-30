@@ -200,13 +200,18 @@ def _wrap_overlay_text(raw: str, font_size: int, video_width: int | None, kind: 
 
     effective_size = font_size
     if kind in ("text", "inner_monologue"):
-        # Cap subtitle font size cleanly relative to frame width so 9:16 and 16:9 both fit 14-18 CJK chars/line
-        max_for_width = max(20, int(round(video_width * (0.056 if video_width <= 800 else 0.036))))
-        total_units = sum(_char_display_width(c) for c in normalized if c != "\n")
-        if total_units > 12 and effective_size > max_for_width:
-            effective_size = max_for_width
+        single_line = " ".join(p.strip() for p in normalized.split("\n") if p.strip())
+        max_for_width = max(20, int(round(video_width * (0.052 if video_width <= 800 else 0.036))))
+        effective_size = min(effective_size, max_for_width)
+        total_units = sum(_char_display_width(c) for c in single_line)
+        max_line_px = max(120.0, float(video_width) * 0.90)
+        fit_size = int(max_line_px / max(1.0, total_units * 1.04))
+        if fit_size >= 16:
+            return single_line, max(16, min(effective_size, fit_size))
+        effective_size = 16
+        normalized = single_line
 
-    max_line_px = max(120.0, float(video_width) * 0.84)
+    max_line_px = max(120.0, float(video_width) * 0.90)
     max_units = max(6.0, max_line_px / max(12.0, float(effective_size) * 1.04))
 
     wrapped_lines: list[str] = []
