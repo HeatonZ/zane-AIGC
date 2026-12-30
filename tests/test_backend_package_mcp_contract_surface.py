@@ -104,9 +104,9 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # room_tone select added to assemble_episode / export_editing_plan; refresh projected_actions/combined only.
     # story_video v3.12.0 adds 3 native Vox presets, export_backend (ffmpeg/vox), export_backend_fallback,
     # bgm_sidechain, vox_narration_pacing, and vox_spec; refresh projected_actions/projected_resources/combined.
-    "combined": "68f42c39a4187048565b4227de36289838fff853398505783df5322e6cecd4f3",
+    "combined": "427f32544ade1480b2cfc866494987f01da21afe9ad73cb6a6b5a73396d41db1",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "8a97024bae45e051a35e7561a92079d419c306bc266d4c553d00b0e6daa8ae45",
+    "projected_actions": "fd3d98797d5898a71a5f847da4cacdac41a393489110244f27d8887bf42760a3",
     "projected_resources": "e30b75e3351bea60a2ff58fd6fedd29eaceaac2f2d1a83e296829648968be9aa",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

@@ -428,4 +428,40 @@ describe("Audio-First segment pre-dubbing & animatic", () => {
       }),
     ).rejects.toThrow("DIALOGUE_AUDIO_TOO_LONG");
   });
+
+  test("produce_segment forwards skip_rewrite=true and omits when unset or false", async () => {
+    const seenVideoInputs = [];
+    const mock = createMockFramework({
+      video: async ({ runId, inputValues }) => {
+        seenVideoInputs.push({ ...inputValues });
+        return {
+          runId,
+          status: "completed",
+          outputs: [{ key: "video", type: "video_list", value: [`/api/v1/self/runs/${runId}/media/out.mp4`] }],
+        };
+      },
+    });
+    const pkg = createPackage(mock.framework);
+    const series = "skip-rewrite-test";
+    await pkg.run({
+      action: "create_episode",
+      inputs: { series, episode_no: "1", series_bible: "测试设定", ratio: "16:9 (Widescreen)", script: "无对白测试" },
+    });
+    await pkg.run({
+      action: "produce_segment",
+      inputs: { series, episode_no: "1", segment: "s01", brief: "人物推门走入", audio_mode: "silent", target_seconds: 3 },
+    });
+    await pkg.run({
+      action: "produce_segment",
+      inputs: { series, episode_no: "1", segment: "s02", brief: "人物回头", audio_mode: "silent", target_seconds: 3, skip_rewrite: false },
+    });
+    await pkg.run({
+      action: "produce_segment",
+      inputs: { series, episode_no: "1", segment: "s03", brief: "人物微笑", audio_mode: "silent", target_seconds: 3, skip_rewrite: true },
+    });
+    expect(seenVideoInputs).toHaveLength(3);
+    expect("skip_rewrite" in seenVideoInputs[0]).toBe(false);
+    expect("skip_rewrite" in seenVideoInputs[1]).toBe(false);
+    expect(seenVideoInputs[2].skip_rewrite).toBe(true);
+  });
 });

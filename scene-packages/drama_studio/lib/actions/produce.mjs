@@ -194,6 +194,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   const sceneInputs = {
     ratio: effectiveRatio,
     mp: effectiveMp,
+    ...(inputs.skip_rewrite === true ? { skip_rewrite: true } : {}),
   };
   const requestedPrevFrameMode = typeof inputs.prev_frame_mode === "string"
     ? inputs.prev_frame_mode.trim().toLowerCase()

@@ -37,6 +37,23 @@ _MAX_STDOUT_BYTES = 256 * 1024
 _MAX_STDERR_BYTES = 8 * 1024
 _ERROR_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _HEALTH_STATUS_ALLOWLIST = frozenset({"loading", "ok"})
+_FREE_LOCKED_TIMEOUT_SECONDS = 15.0
+_FREE_IDLE_TIMEOUT_SECONDS = 20.0
+_FREE_RETRY_DELAY_SECONDS = 0.5
+
+
+def _classify_free_error(err: BaseException) -> str:
+    if isinstance(err, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)):
+        return "timeout"
+    if isinstance(err, httpx.ConnectError):
+        return "connect_error"
+    if isinstance(err, (httpx.TransportError, OSError)):
+        return "transport_error"
+    return "unexpected_error"
+
+
+def _is_retryable_free_error(err: BaseException) -> bool:
+    return isinstance(err, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException, httpx.TransportError, OSError))
 
 
 def _redact_text(text: str, api_key: str = "") -> str:
@@ -830,17 +847,34 @@ class TelaServeManager:
     async def _free_locked(self) -> None:
         if not self._base_url:
             return
-        try:
-            response = await self._request("POST", "/free", json_body={}, timeout_seconds=5.0)
-            if response.status_code >= 400:
-                log("warn", "tela.serve.free_rejected", status=response.status_code)
-            else:
+        last_err: Exception | None = None
+        for attempt in range(2):
+            try:
+                response = await self._request(
+                    "POST", "/free", json_body={}, timeout_seconds=_FREE_LOCKED_TIMEOUT_SECONDS
+                )
+                if response.status_code >= 400:
+                    log("warn", "tela.serve.free_rejected", status=response.status_code, attempt=attempt + 1)
+                    return
                 self._parked = True
-        except asyncio.CancelledError:
-            raise
-        except Exception as err:
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as err:
+                last_err = err
+                alive = self._process is not None and self._process.poll() is None
+                if attempt == 0 and alive and _is_retryable_free_error(err):
+                    await asyncio.sleep(_FREE_RETRY_DELAY_SECONDS)
+                    continue
+                break
+        if last_err is not None:
             # 切换角色前的 /free 若失败，调用方仍会重建进程。
-            log("warn", "tela.serve.free_failed", errorType=type(err).__name__)
+            log(
+                "warn",
+                "tela.serve.free_failed",
+                errorType=type(last_err).__name__,
+                errorCategory=_classify_free_error(last_err),
+            )
 
     async def free_if_idle(self) -> bool:
         """渲染/排队时不释放。自动释放失败保留进程并重试，不冒充 GPU 已让渡。"""
@@ -851,24 +885,40 @@ class TelaServeManager:
                 return False
             if self._parked:
                 return True
-            try:
-                health = await self._health(timeout_seconds=5.0)
-                if any(int(health.get(key) or 0) > 0 for key in ("jobs_in_progress", "jobs_queued")):
-                    return False
-                response = await self._request("POST", "/free", json_body={}, timeout_seconds=10.0)
-                if response.status_code != 200:
-                    log("warn", "tela.serve.free_rejected", status=response.status_code)
-                    return False
-                body = json.loads(response.content)
-                if not isinstance(body, dict) or body.get("ok") is not True:
-                    return False
-                self._parked = True
-                return True
-            except asyncio.CancelledError:
-                raise
-            except Exception as err:
-                log("warn", "tela.serve.free_failed", errorType=type(err).__name__)
-                return False
+            last_err: Exception | None = None
+            for attempt in range(2):
+                try:
+                    health = await self._health(timeout_seconds=5.0)
+                    if any(int(health.get(key) or 0) > 0 for key in ("jobs_in_progress", "jobs_queued")):
+                        return False
+                    response = await self._request(
+                        "POST", "/free", json_body={}, timeout_seconds=_FREE_IDLE_TIMEOUT_SECONDS
+                    )
+                    if response.status_code != 200:
+                        log("warn", "tela.serve.free_rejected", status=response.status_code, attempt=attempt + 1)
+                        return False
+                    body = json.loads(response.content)
+                    if not isinstance(body, dict) or body.get("ok") is not True:
+                        return False
+                    self._parked = True
+                    return True
+                except asyncio.CancelledError:
+                    raise
+                except Exception as err:
+                    last_err = err
+                    alive = self._process is not None and self._process.poll() is None
+                    if attempt == 0 and alive and _is_retryable_free_error(err):
+                        await asyncio.sleep(_FREE_RETRY_DELAY_SECONDS)
+                        continue
+                    break
+            if last_err is not None:
+                log(
+                    "warn",
+                    "tela.serve.free_failed",
+                    errorType=type(last_err).__name__,
+                    errorCategory=_classify_free_error(last_err),
+                )
+            return False
 
     def _own_live_unparked(self) -> bool:
         return self._process is not None and self._process.poll() is None and not self._parked
