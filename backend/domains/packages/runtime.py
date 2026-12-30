@@ -330,6 +330,25 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
                 )
             result_payload["degraded"] = True
             result_payload["degradedSteps"] = degraded_steps
+        if run.status == "failed":
+            run_steps = getattr(run, "steps", None) or []
+            completed_step_ids = [
+                str(s.get("stepId") or s.get("id"))
+                for s in run_steps
+                if isinstance(s, dict) and s.get("status") == "completed" and (s.get("stepId") or s.get("id"))
+            ]
+            failed_step_ids = [
+                str(s.get("stepId") or s.get("id"))
+                for s in run_steps
+                if isinstance(s, dict) and s.get("status") == "failed" and (s.get("stepId") or s.get("id"))
+            ]
+            if completed_step_ids and failed_step_ids:
+                result_payload["rerunHint"] = {
+                    "runId": run.runId,
+                    "targetStepIds": failed_step_ids,
+                    "reusableStepCount": len(completed_step_ids),
+                    "action": "plan_run_rerun",
+                }
         return result_payload
 
     async def _cancel(self, run_id: str, execution: PackageExecution, *, missing_ok: bool = True) -> None:

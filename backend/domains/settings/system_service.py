@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 from typing import Any, Literal
 from urllib.parse import quote, unquote, urlsplit
 
@@ -50,6 +51,10 @@ from .system_models import (
 )
 
 
+_COMFYUI_UNAVAILABLE_CACHE_TTL_SECONDS = 15.0
+_COMFYUI_CONNECT_TIMEOUT_SECONDS = 1.5
+
+
 def _validate_outbound_url(url: str, *, allow_loopback: bool, resolve_dns: bool) -> str:
     clean = url.strip().rstrip("/")
     parts = urlsplit(clean)
@@ -89,6 +94,28 @@ class SystemSettingsService(_SystemIntegrationsMixin):
         self._video_postproc = video_postproc_service
         self._scheduler = scheduler
         self._data_dir = data_dir
+        self._comfyui_unavailable_until: dict[str, tuple[float, str]] = {}
+
+    def _check_comfyui_cache(self, base: str) -> None:
+        entry = self._comfyui_unavailable_until.get(base)
+        if entry is None:
+            return
+        deadline, err_type = entry
+        if time.monotonic() < deadline:
+            raise ApiError(503, "COMFYUI_UNAVAILABLE", f"ComfyUI 近期不可达（快速失败）: {err_type}")
+        self._comfyui_unavailable_until.pop(base, None)
+
+    def _mark_comfyui_unavailable(self, base: str, err: Exception) -> None:
+        self._comfyui_unavailable_until[base] = (
+            time.monotonic() + _COMFYUI_UNAVAILABLE_CACHE_TTL_SECONDS,
+            type(err).__name__,
+        )
+
+    def _clear_comfyui_unavailable(self, base: str | None = None) -> None:
+        if base is None:
+            self._comfyui_unavailable_until.clear()
+        else:
+            self._comfyui_unavailable_until.pop(base, None)
 
     # ---- Connections (/api/settings) ----
     async def get_connections(self) -> dict[str, Any]:
@@ -110,6 +137,7 @@ class SystemSettingsService(_SystemIntegrationsMixin):
         }
         cur = await self._repo.get("connections")
         stored = await self._repo.put_checked("connections", cur.revision if cur else 0, payload)
+        self._clear_comfyui_unavailable()
         return dict(stored.value)
 
     async def check_integrations(self) -> list[dict[str, Any]]:
@@ -120,12 +148,15 @@ class SystemSettingsService(_SystemIntegrationsMixin):
             return [{"id": "comfyui", "name": "ComfyUI", "status": "idle", "message": "未配置 ComfyUI 地址", "checkedAt": checked_at}]
         try:
             safe_base = _validate_outbound_url(base, allow_loopback=True, resolve_dns=True)
-            async with httpx.AsyncClient(follow_redirects=False, timeout=5.0) as client:
+            async with httpx.AsyncClient(follow_redirects=False, timeout=httpx.Timeout(5.0, connect=_COMFYUI_CONNECT_TIMEOUT_SECONDS)) as client:
                 resp = await client.get(f"{safe_base}/system_stats")
+            self._clear_comfyui_unavailable(safe_base)
             if resp.status_code < 400:
                 return [{"id": "comfyui", "name": "ComfyUI", "status": "connected", "message": "ComfyUI 服务在线", "checkedAt": checked_at}]
             return [{"id": "comfyui", "name": "ComfyUI", "status": "error", "message": f"HTTP {resp.status_code}", "checkedAt": checked_at}]
         except Exception as exc:
+            if isinstance(exc, (httpx.ConnectError, httpx.TimeoutException, OSError)):
+                self._mark_comfyui_unavailable(base.rstrip("/"), exc)
             return [{"id": "comfyui", "name": "ComfyUI", "status": "error", "message": f"无法连接 ComfyUI: {type(exc).__name__}", "checkedAt": checked_at}]
 
     # ---- Task Concurrency ----
@@ -672,15 +703,20 @@ class SystemSettingsService(_SystemIntegrationsMixin):
 
     async def comfyui_workflows(self) -> list[dict[str, Any]]:
         base = await self._comfyui_base()
+        self._check_comfyui_cache(base)
         try:
-            async with httpx.AsyncClient(follow_redirects=False, timeout=10.0) as client:
+            async with httpx.AsyncClient(follow_redirects=False, timeout=httpx.Timeout(10.0, connect=_COMFYUI_CONNECT_TIMEOUT_SECONDS)) as client:
                 resp = await client.get(f"{base}/api/userdata?dir=workflows")
+            self._clear_comfyui_unavailable(base)
             if resp.status_code >= 400:
                 return []
             raw = resp.json()
             if isinstance(raw, list):
                 return [{"filename": str(item), "name": str(item)} if isinstance(item, str) else item for item in raw]
             return []
+        except (httpx.ConnectError, httpx.TimeoutException, OSError) as exc:
+            self._mark_comfyui_unavailable(base, exc)
+            raise ApiError(503, "COMFYUI_UNAVAILABLE", f"无法连接 ComfyUI: {type(exc).__name__}") from exc
         except Exception as exc:
             raise ApiError(503, "COMFYUI_UNAVAILABLE", f"无法连接 ComfyUI: {type(exc).__name__}") from exc
 
@@ -688,14 +724,19 @@ class SystemSettingsService(_SystemIntegrationsMixin):
         if not filename:
             raise ApiError(400, "INVALID_REQUEST", "缺少工作流文件名")
         base = await self._comfyui_base()
+        self._check_comfyui_cache(base)
         try:
-            async with httpx.AsyncClient(follow_redirects=False, timeout=10.0) as client:
+            async with httpx.AsyncClient(follow_redirects=False, timeout=httpx.Timeout(10.0, connect=_COMFYUI_CONNECT_TIMEOUT_SECONDS)) as client:
                 resp = await client.get(f"{base}/api/userdata/{quote(filename, safe='')}")
+            self._clear_comfyui_unavailable(base)
             if resp.status_code >= 400:
                 raise ApiError(resp.status_code, "COMFYUI_WORKFLOW_ERROR", f"ComfyUI 返回 HTTP {resp.status_code}")
             return resp.json()
         except ApiError:
             raise
+        except (httpx.ConnectError, httpx.TimeoutException, OSError) as exc:
+            self._mark_comfyui_unavailable(base, exc)
+            raise ApiError(503, "COMFYUI_UNAVAILABLE", f"读取 ComfyUI 工作流失败: {type(exc).__name__}") from exc
         except Exception as exc:
             raise ApiError(503, "COMFYUI_UNAVAILABLE", f"读取 ComfyUI 工作流失败: {type(exc).__name__}") from exc
 
@@ -703,14 +744,19 @@ class SystemSettingsService(_SystemIntegrationsMixin):
         if not node_type:
             raise ApiError(400, "INVALID_REQUEST", "缺少节点类型")
         base = await self._comfyui_base()
+        self._check_comfyui_cache(base)
         try:
-            async with httpx.AsyncClient(follow_redirects=False, timeout=10.0) as client:
+            async with httpx.AsyncClient(follow_redirects=False, timeout=httpx.Timeout(10.0, connect=_COMFYUI_CONNECT_TIMEOUT_SECONDS)) as client:
                 resp = await client.get(f"{base}/object_info/{quote(node_type, safe='')}")
+            self._clear_comfyui_unavailable(base)
             if resp.status_code >= 400:
                 raise ApiError(resp.status_code, "COMFYUI_NODE_INFO_ERROR", f"ComfyUI 返回 HTTP {resp.status_code}")
             return resp.json()
         except ApiError:
             raise
+        except (httpx.ConnectError, httpx.TimeoutException, OSError) as exc:
+            self._mark_comfyui_unavailable(base, exc)
+            raise ApiError(503, "COMFYUI_UNAVAILABLE", f"读取 ComfyUI 节点定义失败: {type(exc).__name__}") from exc
         except Exception as exc:
             raise ApiError(503, "COMFYUI_UNAVAILABLE", f"读取 ComfyUI 节点定义失败: {type(exc).__name__}") from exc
 
@@ -726,6 +772,7 @@ class SystemSettingsService(_SystemIntegrationsMixin):
                     endpoint,
                     files={kind: (clean_name, raw_bytes, mime_type or "application/octet-stream")},
                 )
+            self._clear_comfyui_unavailable(base)
             if resp.status_code >= 400:
                 raise ApiError(resp.status_code, "COMFYUI_UPLOAD_FAILED", f"ComfyUI 上传返回 HTTP {resp.status_code}")
             data = resp.json()
