@@ -63,6 +63,9 @@ async def _probe(host, path, cancel):
 
 _SILENCE_START_RE = re.compile(r"silence_start:\s*([0-9]+(?:\.[0-9]+)?)")
 _SILENCE_END_RE = re.compile(r"silence_end:\s*([0-9]+(?:\.[0-9]+)?)")
+_MEAN_VOL_RE = re.compile(r"mean_volume:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*dB")
+_MAX_VOL_RE = re.compile(r"max_volume:\s*(-?[0-9]+(?:\.[0-9]+)?)\s*dB")
+_SUB_PUNCT_RE = re.compile(r"[\s，。！？；：、“”‘’\"'（）()—…·.,!?;:\[\]【】]")
 
 
 async def detect_speech_end(
@@ -104,6 +107,290 @@ async def detect_speech_end(
     except Exception:
         return round(safe_dur, 3)
     return round(safe_dur, 3)
+
+
+async def detect_speech_intervals(
+    ffmpeg: str,
+    path: Path,
+    duration: float,
+    cancel: asyncio.Event | None = None,
+    *,
+    trim_start: float | None = None,
+    trim_end: float | None = None,
+    noise_db: float = -28.0,
+    min_silence_sec: float = 0.30,
+    min_island_sec: float = 0.18,
+    highpass_hz: int = 220,
+    lowpass_hz: int = 3400,
+) -> list[tuple[float, float]]:
+    """Detect vocal-band non-silent intervals relative to the trimmed clip start."""
+    raw_dur = float(duration or 0.0)
+    if not math.isfinite(raw_dur) or raw_dur <= 0:
+        return []
+    t_start = max(0.0, float(trim_start)) if trim_start is not None else 0.0
+    t_end = min(raw_dur, float(trim_end)) if trim_end is not None else raw_dur
+    safe_dur = t_end - t_start
+    if not math.isfinite(safe_dur) or safe_dur <= 0:
+        return []
+    event = cancel if cancel is not None else asyncio.Event()
+    af_parts: list[str] = []
+    if t_start > 0.0 or (trim_end is not None and t_end < raw_dur - 1e-3):
+        af_parts.append(f"atrim=start={t_start:.3f}:end={t_end:.3f},asetpts=PTS-STARTPTS")
+    af_parts.extend([
+        f"highpass=f={int(highpass_hz)}",
+        f"lowpass=f={int(lowpass_hz)}",
+        f"silencedetect=noise={noise_db:.1f}dB:d={min_silence_sec:.2f}",
+    ])
+    try:
+        code, _stdout, stderr = await run_process(
+            [ffmpeg, "-nostdin", "-hide_banner", "-i", str(path), "-af", ",".join(af_parts), "-f", "null", "-"],
+            cwd=path.parent,
+            timeout_seconds=30,
+            cancel_event=event,
+        )
+        if code != 0:
+            return []
+        text = stderr.decode("utf-8", "replace")
+        starts = [float(m.group(1)) for m in _SILENCE_START_RE.finditer(text)]
+        ends = [float(m.group(1)) for m in _SILENCE_END_RE.finditer(text)]
+        if not starts:
+            return [(0.0, round(safe_dur, 3))] if safe_dur >= min_island_sec else []
+        intervals: list[tuple[float, float]] = []
+        pos = 0.0
+        for s_idx, s_start in enumerate(starts):
+            s_end = ends[s_idx] if s_idx < len(ends) else safe_dur
+            s_start = max(0.0, min(safe_dur, s_start))
+            s_end = max(s_start, min(safe_dur, s_end))
+            if s_start - pos >= min_island_sec:
+                intervals.append((round(pos, 3), round(s_start, 3)))
+            pos = max(pos, s_end)
+        if safe_dur - pos >= min_island_sec:
+            intervals.append((round(pos, 3), round(safe_dur, 3)))
+        return intervals
+    except Exception:
+        return []
+
+
+async def detect_clip_volume(
+    ffmpeg: str,
+    path: Path,
+    cancel: asyncio.Event | None = None,
+) -> dict[str, float] | None:
+    """Measure clip mean_volume and max_volume (dBFS) via FFmpeg volumedetect."""
+    event = cancel if cancel is not None else asyncio.Event()
+    try:
+        code, _stdout, stderr = await run_process(
+            [ffmpeg, "-nostdin", "-hide_banner", "-i", str(path), "-af", "volumedetect", "-f", "null", "-"],
+            cwd=path.parent,
+            timeout_seconds=30,
+            cancel_event=event,
+        )
+        if code != 0:
+            return None
+        text = stderr.decode("utf-8", "replace")
+        mean_m = _MEAN_VOL_RE.search(text)
+        max_m = _MAX_VOL_RE.search(text)
+        if not mean_m or not max_m:
+            return None
+        mean_db = float(mean_m.group(1))
+        max_db = float(max_m.group(1))
+        if not (math.isfinite(mean_db) and math.isfinite(max_db)):
+            return None
+        return {"mean_db": mean_db, "max_db": max_db}
+    except Exception:
+        return None
+
+
+def _subtitle_char_weight(item: dict[str, Any]) -> int:
+    text = _SUB_PUNCT_RE.sub("", str(item.get("text") or ""))
+    return max(1, len(text))
+
+
+def _partition_islands_for_items(
+    islands: list[tuple[float, float]],
+    weights: list[int],
+) -> list[tuple[float, float]]:
+    """Partition ordered acoustic islands across contiguous subtitle items proportionally by weight."""
+    n = len(weights)
+    m = len(islands)
+    if n <= 0:
+        return []
+    if m == 0:
+        return []
+    if n == 1:
+        return [(islands[0][0], islands[-1][1])]
+    total_w = float(sum(weights) or n)
+    if m < n:
+        env_start = islands[0][0]
+        env_end = islands[-1][1]
+        env_dur = max(0.2 * n, env_end - env_start)
+        cursor = env_start
+        out: list[tuple[float, float]] = []
+        for idx, w in enumerate(weights):
+            seg_dur = env_dur * (float(w) / total_w)
+            st = cursor
+            en = env_end if idx == n - 1 else min(env_end, cursor + seg_dur)
+            out.append((st, max(st + 0.1, en)))
+            cursor = en
+        return out
+    durs = [max(0.05, b - a) for a, b in islands]
+    prefix_dur = [0.0]
+    for d in durs:
+        prefix_dur.append(prefix_dur[-1] + d)
+    total_dur = prefix_dur[-1]
+    targets = [total_dur * (float(w) / total_w) for w in weights]
+    inf = float("inf")
+    dp = [[inf] * (m + 1) for _ in range(n + 1)]
+    back = [[0] * (m + 1) for _ in range(n + 1)]
+    dp[0][0] = 0.0
+    for i in range(1, n + 1):
+        tgt = targets[i - 1]
+        for j in range(i, m - (n - i) + 1):
+            for k in range(i - 1, j):
+                group_dur = prefix_dur[j] - prefix_dur[k]
+                cost = dp[i - 1][k] + (group_dur - tgt) ** 2
+                if cost < dp[i][j]:
+                    dp[i][j] = cost
+                    back[i][j] = k
+    bounds: list[tuple[int, int]] = []
+    j = m
+    for i in range(n, 0, -1):
+        k = back[i][j]
+        bounds.append((k, j))
+        j = k
+    bounds.reverse()
+    return [(islands[k][0], islands[j - 1][1]) for k, j in bounds]
+
+
+def align_subtitle_slots(
+    clip_start: float,
+    clip_end: float,
+    items: list[dict[str, Any]],
+    speech_islands: list[tuple[float, float]] | None = None,
+    *,
+    lead_in_sec: float = 0.0,
+) -> list[tuple[float, float]]:
+    """Align subtitle cue spans to acoustic vocal-band islands and optional beat hint windows.
+
+    Case 1: When items carry beat-window hints (`hintStartSec` / `hintEndSec`, relative to trimmed
+    clip start), snap each hint group to overlapping speech islands (ignoring isolated <0.30s Foley
+    clicks when real speech exists) so silent trailing/leading shots never keep lingering captions.
+    Case 2: Without hints, partition detected acoustic islands across items by character weight.
+    Case 3: Fallback to even split when no usable acoustic islands are available.
+    """
+    n = len(items)
+    if n == 0:
+        return []
+    c_start = float(clip_start)
+    c_end = max(c_start + 0.15, float(clip_end))
+    clip_dur = c_end - c_start
+    eff_lead = max(0.0, min(1.5, float(lead_in_sec or 0.0)))
+    eff_start = min(c_end - 0.1, c_start + eff_lead) if eff_lead > 0 else c_start
+    eff_offset = max(0.0, eff_start - c_start)
+    usable_end = max(eff_start + 0.1, c_end - 0.05)
+
+    clean_islands: list[tuple[float, float]] = []
+    for raw_a, raw_b in (speech_islands or []):
+        a = max(eff_offset, min(clip_dur, float(raw_a)))
+        b = max(eff_offset, min(clip_dur, float(raw_b)))
+        if b - a >= 0.12:
+            clean_islands.append((a, b))
+    clean_islands.sort()
+
+    def _even_split() -> list[tuple[float, float]]:
+        if n == 1:
+            return [(round(eff_start, 3), round(usable_end, 3))]
+        span = max(0.2, c_end - eff_start)
+        slot = span / n
+        return [
+            (round(eff_start + idx * slot, 3), round(max(eff_start + idx * slot + 0.1, eff_start + (idx + 1) * slot - 0.05), 3))
+            for idx in range(n)
+        ]
+
+    has_any_hint = any(
+        isinstance(it.get("hintStartSec"), (int, float)) and isinstance(it.get("hintEndSec"), (int, float))
+        and math.isfinite(float(it["hintStartSec"])) and math.isfinite(float(it["hintEndSec"]))
+        and float(it["hintEndSec"]) > float(it["hintStartSec"]) + 0.05
+        for it in items
+    )
+    weights = [_subtitle_char_weight(it) for it in items]
+
+    raw_slots: list[tuple[float, float]]
+    if has_any_hint:
+        raw_slots = [(eff_start, usable_end)] * n
+        i = 0
+        while i < n:
+            it = items[i]
+            hs = it.get("hintStartSec")
+            he = it.get("hintEndSec")
+            valid_hint = (
+                isinstance(hs, (int, float)) and isinstance(he, (int, float))
+                and math.isfinite(float(hs)) and math.isfinite(float(he))
+                and float(he) > float(hs) + 0.05
+            )
+            if not valid_hint:
+                slot = (c_end - eff_start) / n
+                raw_slots[i] = (eff_start + i * slot, max(eff_start + i * slot + 0.1, eff_start + (i + 1) * slot - 0.05))
+                i += 1
+                continue
+            h0 = max(eff_offset, min(clip_dur, float(hs)))
+            h1 = max(h0 + 0.1, min(clip_dur, float(he)))
+            j = i + 1
+            while j < n:
+                nxt = items[j]
+                if (
+                    isinstance(nxt.get("hintStartSec"), (int, float))
+                    and isinstance(nxt.get("hintEndSec"), (int, float))
+                    and abs(float(nxt["hintStartSec"]) - float(hs)) <= 0.05
+                    and abs(float(nxt["hintEndSec"]) - float(he)) <= 0.05
+                ):
+                    j += 1
+                else:
+                    break
+            matched: list[tuple[float, float]] = []
+            for a, b in clean_islands:
+                overlap = min(b, h1) - max(a, h0)
+                if overlap >= 0.08:
+                    matched.append((max(a, h0), min(b, h1)))
+            non_click = [(a, b) for a, b in matched if (b - a) >= 0.30]
+            if non_click:
+                matched = non_click
+            if matched:
+                rel_slots = _partition_islands_for_items(matched, weights[i:j])
+                for offset, (ra, rb) in enumerate(rel_slots):
+                    raw_slots[i + offset] = (c_start + ra, c_start + rb)
+            else:
+                group_w = weights[i:j]
+                total_gw = float(sum(group_w) or (j - i))
+                cur = c_start + h0
+                win_dur = max(0.1 * (j - i), h1 - h0)
+                for offset, gw in enumerate(group_w):
+                    seg_dur = win_dur * (float(gw) / total_gw)
+                    en = (c_start + h1) if offset == (j - i - 1) else cur + seg_dur - 0.02
+                    raw_slots[i + offset] = (cur, max(cur + 0.1, en))
+                    cur += seg_dur
+            i = j
+    elif clean_islands:
+        rel_slots = _partition_islands_for_items(clean_islands, weights)
+        raw_slots = [(c_start + ra, c_start + rb) for ra, rb in rel_slots]
+    else:
+        raw_slots = _even_split()
+
+    hard_end = max(eff_start + 0.1, c_end - 0.03)
+    out: list[list[float]] = []
+    for idx, (st, en) in enumerate(raw_slots):
+        s = max(eff_start, min(hard_end - 0.1, float(st)))
+        e = max(s + 0.1, min(hard_end, float(en)))
+        if idx > 0 and s < out[idx - 1][1] + 0.02:
+            mid = (out[idx - 1][1] + s) * 0.5
+            if mid - out[idx - 1][0] >= 0.12 and e - mid >= 0.12:
+                out[idx - 1][1] = round(mid - 0.01, 3)
+                s = round(mid + 0.01, 3)
+            else:
+                s = min(hard_end - 0.1, out[idx - 1][1] + 0.02)
+                e = max(s + 0.1, min(hard_end, e))
+        out.append([round(s, 3), round(max(s + 0.1, e), 3)])
+    return [(pair[0], pair[1]) for pair in out]
 
 
 async def audio_source_info(host, source, path, execution, *, purpose):
@@ -364,8 +651,8 @@ async def _probe_tracks(host, plan, execution, work, cancel) -> dict[str, Any]:
 
 async def _prepare(host, plan, execution, work, cancel, attempt):
     target = plan.get("targetDurationSec")
-    if type(target) not in (int, float) or not math.isfinite(target) or not 3 <= target <= 120:
-        raise ApiError(400, "INVALID_EXPORT_PLAN", "音轨目标需要真实帧格预期时长 3–120s")
+    if type(target) not in (int, float) or not math.isfinite(target) or not 1.5 <= target <= 120:
+        raise ApiError(400, "INVALID_EXPORT_PLAN", "音轨目标需要真实帧格预期时长 1.5–120s")
     policy = plan.get("longAudioPolicy", "reject")
     if policy not in ("reject", "atempo"):
         raise ApiError(400, "INVALID_EXPORT_PLAN", "长对白只支持 reject 或显式 atempo")

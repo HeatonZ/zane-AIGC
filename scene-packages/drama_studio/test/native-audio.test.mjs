@@ -145,3 +145,37 @@ test("assemble passes native segments through with original audio and without ra
   });
   expect(plan.segments[0].files[0]).toContain("/media/raw.mp4");
 });
+
+test("native mode honors explicit dialogue audio_index even with named speakers and reversed order, and persists beatTimeline", async () => {
+  const { pkg, mock, inputs } = await setup();
+  const res = await pkg.run({
+    action: "produce_segment",
+    inputs: {
+      ...inputs,
+      segment: "s04",
+      target_seconds: 8,
+      voice_reference_audio: [
+        { assetId: "voice-lu", assetVersion: 1, previewUrl: "/api/v1/assets/voice-lu/versions/1/media" },
+        { assetId: "voice-shen", assetVersion: 1, previewUrl: "/api/v1/assets/voice-shen/versions/1/media" },
+      ],
+      beats: [
+        { action: "沈清砚冷眼抬眸。", duration_sec: 3.5 },
+        { action: "陆承洲指节轻叩桌面。", duration_sec: 4.5 },
+      ],
+      dialogue: [
+        { speaker: "沈清砚", line: "你早就知道母印丢了。", audio_index: 2 },
+        { speaker: "陆承洲", line: "我是刚确认。", audio_index: 1 },
+      ],
+    },
+    runId: "native-audio-index-order",
+  });
+  const videoCall = mock.sceneCalls.find((call) => call.scene === "video").inputValues;
+  expect(videoCall.audio_references.map((r) => r.assetId)).toEqual(["voice-lu", "voice-shen"]);
+  expect(videoCall.prompt).toContain("沈清砚（");
+  expect(videoCall.prompt).toContain("严格锁定 <Audio 2> 本人音色");
+  expect(videoCall.prompt).toContain("严格锁定 <Audio 1> 本人音色");
+  const record = (await mock.framework.store.get(episodeStoreKey("test", "1"))).value.segments.s04;
+  expect(record.beatTimeline).toHaveLength(2);
+  expect(record.beatTimeline[0]).toMatchObject({ startSec: 0, endSec: 3.5, durationSec: 3.5 });
+  expect(res.outputs.receipt.audioRefCount).toBe(2);
+});

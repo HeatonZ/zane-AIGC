@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace as dataclass_replace
 import json
 import math
 from fractions import Fraction
@@ -39,7 +40,15 @@ from .editing_plan import (
     write_editing_plan_atomic,
 )
 from .editing_plan_otio import OTIO_FILENAME, OTIO_SCHEMA, write_otio_atomic
-from .segment_audio import audio_source_info, detect_speech_end, execution_cancel, verify_mixed_clip
+from .segment_audio import (
+    align_subtitle_slots,
+    audio_source_info,
+    detect_clip_volume,
+    detect_speech_end,
+    detect_speech_intervals,
+    execution_cancel,
+    verify_mixed_clip,
+)
 from .service import PackageExecution
 
 _ASSET_MEDIA_URL = re.compile(r"^/api/v1/(?:self/)?assets/([^/?#]+)/versions/(\d+)/media(?:\?.*)?$")
@@ -1087,6 +1096,7 @@ async def _compose_episode_ffmpeg(
         clip_specs: list[EpisodeClipSpec] = []
         effective_clip_entries: list[tuple[Path, dict[str, Any]]] = []
         resolved_clip_spans: dict[str, tuple[float, float]] = {}
+        resolved_clip_media: dict[str, tuple[Path, bool, float, float, float, str | None]] = {}
         mixed_spans: list[tuple[float, float]] = []
         required_dub_spans: list[tuple[str, float, float]] = []
         clip_audio: list[dict[str, Any]] = []
@@ -1149,6 +1159,14 @@ async def _compose_episode_ffmpeg(
             seg_key = str(meta.get("segment") or "").strip()
             if seg_key and seg_key not in resolved_clip_spans:
                 resolved_clip_spans[seg_key] = (clip_start, clip_end)
+                resolved_clip_media[seg_key] = (
+                    path,
+                    actual_has_audio,
+                    dur,
+                    trim_start or 0.0,
+                    min(trim_end, dur) if trim_end is not None else dur,
+                    str(audio_mode) if audio_mode is not None else None,
+                )
             effective_clip_entries.append((path, effective_meta))
             if verified_mixed and receipt.get("dialogueFingerprint"):
                 mixed_spans.append((clip_start, clip_end))
@@ -1175,39 +1193,66 @@ async def _compose_episode_ffmpeg(
                 )
             )
         raw_overlays = plan.get("overlays") if isinstance(plan.get("overlays"), list) else []
-        auto_sub_counts: dict[str, int] = {}
-        auto_sub_seen: dict[str, int] = {}
-        for item in raw_overlays[:_COMPOSE_OVERLAY_LIMIT]:
-            if isinstance(item, dict) and item.get("autoSegmentSubtitle") is True:
-                seg_id = str(item.get("segment") or "").strip()
-                if seg_id:
-                    auto_sub_counts[seg_id] = auto_sub_counts.get(seg_id, 0) + 1
-        overlay_specs: list[EpisodeOverlaySpec] = []
-        for item in raw_overlays[:_COMPOSE_OVERLAY_LIMIT]:
-            if not isinstance(item, dict):
-                continue
-            txt = str(item.get("text") or "").strip()
-            if not txt:
-                continue
-            st = float(item.get("startSec") or 0.0)
-            en = float(item.get("endSec") or (st + 2.5))
+        capped_overlays = [
+            item for item in raw_overlays[:_COMPOSE_OVERLAY_LIMIT]
+            if isinstance(item, dict) and str(item.get("text") or "").strip()
+        ]
+        auto_groups: dict[str, list[tuple[int, dict[str, Any]]]] = {}
+        for ov_idx, item in enumerate(capped_overlays):
             if item.get("autoSegmentSubtitle") is True:
                 seg_id = str(item.get("segment") or "").strip()
                 if seg_id and seg_id in resolved_clip_spans:
-                    c_start, c_end = resolved_clip_spans[seg_id]
-                    lead_in = max(0.0, min(1.5, float(item.get("leadInSec") or 0.0)))
-                    eff_start = min(c_end - 0.1, c_start + lead_in) if lead_in > 0 else c_start
-                    count = max(1, auto_sub_counts.get(seg_id, 1))
-                    pos = auto_sub_seen.get(seg_id, 0)
-                    auto_sub_seen[seg_id] = pos + 1
+                    auto_groups.setdefault(seg_id, []).append((ov_idx, item))
+        aligned_auto_spans: dict[int, tuple[float, float]] = {}
+        for seg_id, group in auto_groups.items():
+            c_start, c_end = resolved_clip_spans[seg_id]
+            clip_info = resolved_clip_media.get(seg_id)
+            lead_in = max(0.0, min(1.5, float(group[0][1].get("leadInSec") or 0.0)))
+            has_hints = any(
+                isinstance(it.get("hintStartSec"), (int, float)) and isinstance(it.get("hintEndSec"), (int, float))
+                for _oi, it in group
+            )
+            should_probe_islands = (
+                clip_info is not None
+                and clip_info[1]
+                and (len(group) > 1 or has_hints or clip_info[5] == "native")
+            )
+            if should_probe_islands and clip_info is not None:
+                c_path, _has_a, raw_dur, t_s, t_e, _am = clip_info
+                islands = await detect_speech_intervals(
+                    ffmpeg, c_path, raw_dur, cancel, trim_start=t_s, trim_end=t_e,
+                )
+                slots = align_subtitle_slots(
+                    c_start, c_end, [it for _oi, it in group], islands, lead_in_sec=lead_in,
+                )
+                for (ov_idx, _it), slot_pair in zip(group, slots, strict=True):
+                    aligned_auto_spans[ov_idx] = slot_pair
+            elif has_hints:
+                slots = align_subtitle_slots(
+                    c_start, c_end, [it for _oi, it in group], None, lead_in_sec=lead_in,
+                )
+                for (ov_idx, _it), slot_pair in zip(group, slots, strict=True):
+                    aligned_auto_spans[ov_idx] = slot_pair
+            else:
+                eff_start = min(c_end - 0.1, c_start + lead_in) if lead_in > 0 else c_start
+                count = max(1, len(group))
+                span_dur = max(0.2, c_end - eff_start)
+                slot = span_dur / count
+                for pos, (ov_idx, _it) in enumerate(group):
                     if count == 1:
                         st = eff_start
                         en = max(eff_start + 0.1, c_end - 0.05)
                     else:
-                        span_dur = max(0.2, c_end - eff_start)
-                        slot = span_dur / count
                         st = eff_start + pos * slot
                         en = max(st + 0.1, eff_start + (pos + 1) * slot - 0.05)
+                    aligned_auto_spans[ov_idx] = (st, en)
+        overlay_specs: list[EpisodeOverlaySpec] = []
+        for ov_idx, item in enumerate(capped_overlays):
+            txt = str(item.get("text") or "").strip()
+            st = float(item.get("startSec") or 0.0)
+            en = float(item.get("endSec") or (st + 2.5))
+            if ov_idx in aligned_auto_spans:
+                st, en = aligned_auto_spans[ov_idx]
             overlay_specs.append(
                 EpisodeOverlaySpec(
                     kind=str(item.get("type") or "text"),
@@ -1310,6 +1355,25 @@ async def _compose_episode_ffmpeg(
         raw_room_tone = str(plan.get("roomTone") or "none").strip().lower()
         room_tone = raw_room_tone if raw_room_tone in {"quiet_room", "night_exterior", "tension_drone"} else "none"
 
+        if audio_limiter and keep_orig and len(clip_specs) > 1:
+            for c_idx, spec in enumerate(clip_specs):
+                if not spec.has_audio or spec.keep_audio is False:
+                    continue
+                vol_stats = await detect_clip_volume(ffmpeg, spec.path, cancel)
+                if not vol_stats or vol_stats["mean_db"] < -32.0:
+                    continue
+                desired = -20.5 - vol_stats["mean_db"]
+                if desired > 0.0:
+                    peak_headroom = -1.2 - vol_stats["max_db"]
+                    gain_db = max(0.0, min(desired, peak_headroom))
+                else:
+                    gain_db = desired
+                gain_db = round(max(-4.5, min(4.5, gain_db)), 2)
+                if abs(gain_db) >= 0.05:
+                    clip_specs[c_idx] = dataclass_replace(spec, gain_db=gain_db)
+                    clip_audio[c_idx]["gainDb"] = gain_db
+
+        use_audio_xfade = 0.04 if (len(clip_specs) > 1 and any(c.has_audio for c in clip_specs)) else 0.0
         cmd, est_dur = build_episode_ffmpeg_args(
             ffmpeg=ffmpeg,
             clips=clip_specs,
@@ -1327,6 +1391,7 @@ async def _compose_episode_ffmpeg(
             dub_tracks=dub_specs,
             audio_limiter=audio_limiter,
             room_tone=room_tone,
+            audio_crossfade_sec=use_audio_xfade,
             font_path=resolve_cjk_font_path(),
             filter_script_path=work_dir / "episode_filter.ffscript",
         )

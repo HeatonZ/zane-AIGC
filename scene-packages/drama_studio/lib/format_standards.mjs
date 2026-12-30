@@ -1643,6 +1643,59 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
         ? Math.min(2, Number(seg.voice_track_gap_sec))
         : 0;
       const segLeadIn = Math.max(0, Math.min(1.5, Number(seg.audioReceipt?.leadInSec ?? seg.voice_lead_in_sec ?? 0) || 0));
+      const clipTrimStart = Number.isFinite(Number(clip.trimStart)) && Number(clip.trimStart) > 0 ? Number(clip.trimStart) : 0;
+      const beatWindows = [];
+      const rawBeatSources = Array.isArray(seg.beatTimeline) && seg.beatTimeline.length
+        ? seg.beatTimeline
+        : (Array.isArray(seg.panels) && seg.panels.length
+          ? seg.panels
+          : (Array.isArray(board?.panels) ? board.panels : []));
+      let bCursor = 0;
+      for (const bItem of rawBeatSources) {
+        if (!bItem || typeof bItem !== "object") continue;
+        const bDur = Number(bItem.durationSec ?? bItem.duration_sec);
+        const bStartRaw = Number(bItem.startSec ?? bItem.start_sec);
+        const bEndRaw = Number(bItem.endSec ?? bItem.end_sec);
+        let bStart = null;
+        let bEnd = null;
+        if (Number.isFinite(bStartRaw) && Number.isFinite(bEndRaw) && bEndRaw > bStartRaw + 0.05) {
+          bStart = bStartRaw;
+          bEnd = bEndRaw;
+          bCursor = bEnd;
+        } else if (Number.isFinite(bDur) && bDur > 0.05) {
+          bStart = Number.isFinite(bStartRaw) ? bStartRaw : bCursor;
+          bEnd = bStart + bDur;
+          bCursor = bEnd;
+        }
+        if (bStart !== null && bEnd !== null) {
+          beatWindows.push({
+            startSec: bStart,
+            endSec: bEnd,
+            text: String(bItem.dialogue || bItem.action || bItem.visual || "").trim(),
+            hasDialogue: Boolean(String(bItem.dialogue || "").trim()),
+          });
+        }
+      }
+      const normalizeMatch = (s) => String(s || "").replace(/[\s，。！？；：、“”‘’"'（）()—….,!?;:]/g, "");
+      const resolveHintWindow = (itemText, lineIdx) => {
+        if (!beatWindows.length) return null;
+        const normLine = normalizeMatch(itemText);
+        let matched = null;
+        if (normLine.length >= 2) {
+          matched = beatWindows.find((bw) => {
+            const normBw = normalizeMatch(bw.text);
+            return normBw && (normBw.includes(normLine) || normLine.includes(normBw.slice(0, Math.min(normBw.length, 8))));
+          }) || null;
+        }
+        if (!matched) {
+          const dialogueBeats = beatWindows.filter((bw) => bw.hasDialogue);
+          if (dialogueBeats.length === lines.length) matched = dialogueBeats[lineIdx];
+        }
+        if (!matched) return null;
+        const relStart = Math.max(0, Math.round((matched.startSec - clipTrimStart) * 100) / 100);
+        const relEnd = Math.min(clipDur, Math.round((matched.endSec - clipTrimStart) * 100) / 100);
+        return relEnd > relStart + 0.1 ? { hintStartSec: relStart, hintEndSec: relEnd } : null;
+      };
       const usableStart = segLeadIn > 0 ? Math.min(cursor + clipDur - 0.15, cursor + segLeadIn) : cursor;
       const usableDur = Math.max(0.2, cursor + clipDur - usableStart);
       const slot = Math.max(0.8, usableDur / lines.length);
@@ -1675,6 +1728,7 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
               text = text.replace(/^[^\s：:，。！？；、“”"‘’()（）]{1,12}[：:]\s*/, "").trim();
             }
           }
+          const hint = hasTimedVoiceLines ? null : resolveHintWindow(item.text, lineIdx);
           overlays.push({
             type: isInner ? "inner_monologue" : "text",
             text,
@@ -1686,6 +1740,7 @@ export function deriveAutoOverlaysFromEpisode(episodeDoc, orderedSegmentIds = []
             segment: segId,
             autoSegmentSubtitle: true,
             ...(segLeadIn > 0 ? { leadInSec: segLeadIn } : {}),
+            ...(hint || {}),
           });
         }
       });

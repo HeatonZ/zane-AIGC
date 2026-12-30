@@ -407,6 +407,16 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
             }, self.execution)
         self.assertEqual(err_silent.exception.code, "H3_FORCED_AUDIO_MISSING")
 
+    async def test_prepare_accepts_short_frame_grid_target_and_rejects_under_1_5s(self):
+        prepared, _ = await self.prepare(seconds=1.0, target=1.625)
+        self.assertTrue(prepared.get("ticket"))
+        self.assertAlmostEqual(prepared["audioReceipt"]["targetDurationSec"], 1.625, places=3)
+        self.runs.clear()
+        shutil.rmtree(self.root / "runs")
+        with self.assertRaises(ApiError) as err:
+            await self.prepare(seconds=0.8, target=1.0)
+        self.assertEqual(err.exception.code, "INVALID_EXPORT_PLAN")
+
 
 if __name__ == "__main__":
     unittest.main()

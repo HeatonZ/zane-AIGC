@@ -815,3 +815,62 @@ test("manage_assets upsert at series scope syncs voiceNote to episode and emits 
   const ep = (await mock.framework.store.get(episodeStoreKey(series, "1"))).value;
   expect(ep.character_assets[0].voiceNote).toBe("十岁男童童声，干净清澈");
 });
+
+test("manage_assets preserves assetVersion and previewUrl for asset_id and media URL refs, and deriveAutoOverlaysFromEpisode emits beat hints", async () => {
+  const { deriveAutoOverlaysFromEpisode } = await import("../lib/format_standards.mjs");
+  const mock = createMockFramework({});
+  const pkg = createPackage(mock.framework);
+  const series = "素材版本保真测试";
+  await pkg.run({ action: "create_series", inputs: { series, series_bible: "测试" } });
+  await pkg.run({ action: "create_episode", inputs: { series, episode_no: "1", script: "测试" } });
+
+  await pkg.run({
+    action: "manage_assets",
+    inputs: {
+      series,
+      episode_no: "1",
+      asset_op: "upsert",
+      asset_type: "character",
+      save_scope: "episode",
+      asset_name: "陆承洲",
+      asset_id: "60f5941ec9994e71",
+      voice_ref: ["/api/v1/assets/dc8e76b1f71b4a9a/versions/1/media"],
+    },
+  });
+  const ep = (await mock.framework.store.get(episodeStoreKey(series, "1"))).value;
+  expect(ep.character_assets[0]).toMatchObject({
+    assetId: "60f5941ec9994e71",
+    assetVersion: 1,
+    previewUrl: "/api/v1/assets/60f5941ec9994e71/versions/1/media",
+    voiceRef: {
+      assetId: "dc8e76b1f71b4a9a",
+      assetVersion: 1,
+      previewUrl: "/api/v1/assets/dc8e76b1f71b4a9a/versions/1/media",
+    },
+  });
+
+  const overlays = deriveAutoOverlaysFromEpisode(
+    {
+      ratio: "9:16",
+      segments: {
+        s01: {
+          segment: "s01",
+          dialogue_entries: [
+            { speaker: "陆承洲", line: "这印章的裂纹不对。", mode: "dialogue" },
+            { speaker: "沈清砚", line: "这是昨晚失窃的母印。", mode: "dialogue" },
+          ],
+          panels: [
+            { start_sec: 0.5, duration_sec: 3.3, dialogue: "这印章的裂纹不对。" },
+            { start_sec: 3.8, duration_sec: 2.7, dialogue: "这是昨晚失窃的母印。" },
+            { start_sec: 6.5, duration_sec: 2.9, dialogue: "" },
+          ],
+        },
+      },
+    },
+    ["s01"],
+    [{ trimStart: 0.5, durationSec: 8.92 }],
+  );
+  expect(overlays).toHaveLength(2);
+  expect(overlays[0]).toMatchObject({ hintStartSec: 0, hintEndSec: 3.3 });
+  expect(overlays[1]).toMatchObject({ hintStartSec: 3.3, hintEndSec: 6 });
+});
