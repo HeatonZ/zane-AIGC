@@ -290,7 +290,7 @@ POST /api/v1/settings/audiocpp-tts/check
 - MCP：`check_audiocpp_tts_settings`
 - 幂等：`none`
 
-只读检查 audio.cpp CLI 版本与 Ming3 模型文件（不加载模型）
+只读检查 audio.cpp CLI 版本与 TTS 模型文件（VoxCPM2 / Ming3，不加载模型）
 
 ## get_audiocpp_asr_settings
 

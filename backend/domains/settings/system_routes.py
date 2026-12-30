@@ -105,7 +105,7 @@ def register_system_settings_routes(registry: OperationRegistry, service: System
     @registry.operation(
         op_id="check_audiocpp_tts_settings", method="POST", path="/api/v1/settings/audiocpp-tts/check",
         access="admin", mcp_tool="check_audiocpp_tts_settings",
-        summary="只读检查 audio.cpp CLI 版本与 Ming3 模型文件（不加载模型）",
+        summary="只读检查 audio.cpp CLI 版本与 TTS 模型文件（VoxCPM2 / Ming3，不加载模型）",
         response_model=_AnyDictResponse, tags=("settings",),
     )
     async def check_audiocpp_tts_settings(_ctx: RequestContext) -> dict[str, Any]:

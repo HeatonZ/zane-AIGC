@@ -27,6 +27,8 @@ from .video_postproc import run_process
 class AudioCppTtsProvider:
     """Route voice cloning, design, and built-in synthesis through audio.cpp."""
 
+    _SUPPORTED_CONFIG_FAMILIES = frozenset({"auto", "voxcpm2", "ming3_tts"})
+    _RUNTIME_FAMILIES = frozenset({"voxcpm2", "ming3_tts"})
     _MING3_IP_VOICE_IDS = frozenset({"US_Emma", "US_James", "UK_George", "UK_Charlotte"})
     _MING3_MAX_VOICE_CLONE_REF_SECONDS = 20.0
     _MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS = 120
@@ -42,8 +44,8 @@ class AudioCppTtsProvider:
 
     async def validate_config(self, config: dict[str, Any]) -> None:
         family = config.get("family")
-        if not isinstance(family, str) or family != "ming3_tts":
-            raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "family 必须为 ming3_tts")
+        if not isinstance(family, str) or family not in self._SUPPORTED_CONFIG_FAMILIES:
+            raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "family 必须为 auto、voxcpm2 或 ming3_tts")
         language = config.get("language", "zh")
         if not isinstance(language, str) or not language.strip():
             raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "language 必须为非空字符串")
@@ -62,12 +64,15 @@ class AudioCppTtsProvider:
         if not enabled:
             raise ApiError(409, "AUDIOCPP_TTS_DISABLED", "audio.cpp TTS 未启用")
         value = {"enabled": True}
-        for key in ("executablePath", "ming3TtsModelPath", "backend"):
+        for key in ("executablePath", "ming3TtsModelPath", "voxcpm2ModelPath", "defaultFamily", "backend"):
             text = raw.get(key, "")
             if not isinstance(text, str):
                 raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
             value[key] = text
         value["backend"] = value["backend"].strip().lower()
+        value["defaultFamily"] = value["defaultFamily"].strip().lower()
+        if value["defaultFamily"] not in ("", *self._RUNTIME_FAMILIES):
+            raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
         device = raw.get("device", 0)
         if isinstance(device, bool) or not isinstance(device, int) or not 0 <= device <= 15:
             raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
@@ -77,6 +82,22 @@ class AudioCppTtsProvider:
         value["device"] = device
         value["timeoutSeconds"] = timeout
         return value
+
+    @classmethod
+    def _resolve_family(cls, requested: str, settings: dict[str, Any]) -> str:
+        if requested in cls._RUNTIME_FAMILIES:
+            return requested
+        default_family = settings.get("defaultFamily", "")
+        if default_family in cls._RUNTIME_FAMILIES:
+            return default_family
+        if settings.get("voxcpm2ModelPath", "").strip():
+            return "voxcpm2"
+        return "ming3_tts"
+
+    @staticmethod
+    def _format_voxcpm2_prompt_text(prompt: str, text: str) -> str:
+        clean = re.sub(r"\s+", " ", prompt).replace("(", "（").replace(")", "）").strip()
+        return f"({clean}){text}" if clean else text
     @staticmethod
     def _probe_wav_duration_seconds(path: Path) -> float | None:
         import wave
@@ -139,19 +160,22 @@ class AudioCppTtsProvider:
                 raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "voice_clone 必须提供恰好一条参考音频 reference_audio")
             if mode != "voice_clone" and ref_items:
                 raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "reference_audio 仅可用于 voice_clone")
-            if mode == "voice_clone" and reference_text and len(reference_text.strip()) > self._MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS:
-                raise ApiError(
-                    400,
-                    "AUDIOCPP_TTS_INVALID_INPUT",
-                    f"voice_clone 参考文本过长（{len(reference_text.strip())} 字），Ming3 语音克隆上限为 {self._MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS} 字，请裁剪为与 3–15 秒参考音频对应的短句",
-                )
             if mode == "voice_design" and not ((voice_description and voice_description.strip()) or (instruct and instruct.strip())):
                 raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "voice_design 必须提供 voice_description 或 instruct")
-            family = "ming3_tts"
-            if voice_id and voice_id.strip() not in self._MING3_IP_VOICE_IDS:
-                raise ApiError(400, "AUDIOCPP_TTS_UNKNOWN_VOICE_ID", "voice_id 仅支持 Ming3 IP 内置音色 US_Emma/US_James/UK_George/UK_Charlotte")
+            family = self._resolve_family(ctx.config["family"], settings)
+            if family == "ming3_tts":
+                if mode == "voice_clone" and reference_text and len(reference_text.strip()) > self._MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS:
+                    raise ApiError(
+                        400,
+                        "AUDIOCPP_TTS_INVALID_INPUT",
+                        f"voice_clone 参考文本过长（{len(reference_text.strip())} 字），Ming3 语音克隆上限为 {self._MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS} 字，请裁剪为与 3–15 秒参考音频对应的短句",
+                    )
+                if voice_id and voice_id.strip() not in self._MING3_IP_VOICE_IDS:
+                    raise ApiError(400, "AUDIOCPP_TTS_UNKNOWN_VOICE_ID", "voice_id 仅支持 Ming3 IP 内置音色 US_Emma/US_James/UK_George/UK_Charlotte")
+            elif voice_id and voice_id.strip():
+                raise ApiError(400, "AUDIOCPP_TTS_UNKNOWN_VOICE_ID", "VoxCPM2 不支持内置音色 voice_id，请改用 voice_design 或 voice_clone，或将 family 切换为 ming3_tts")
             exe_raw = settings["executablePath"].strip()
-            model_raw = settings["ming3TtsModelPath"].strip()
+            model_raw = settings["voxcpm2ModelPath"].strip() if family == "voxcpm2" else settings["ming3TtsModelPath"].strip()
             if not exe_raw or not model_raw:
                 raise ApiError(409, "AUDIOCPP_TTS_NOT_CONFIGURED", "audio.cpp CLI 或所选 TTS 模型路径未配置")
             exe_path, model_path = Path(exe_raw).resolve(), Path(model_raw).resolve()
@@ -179,39 +203,64 @@ class AudioCppTtsProvider:
                         error_code="AUDIOCPP_TTS_INVALID_INPUT",
                         label="参考音频无效",
                     )
-                    ref_duration = self._probe_wav_duration_seconds(ref_path)
-                    if ref_duration is not None and ref_duration > self._MING3_MAX_VOICE_CLONE_REF_SECONDS:
-                        raise ApiError(
-                            400,
-                            "AUDIOCPP_TTS_INVALID_INPUT",
-                            f"voice_clone 参考音频过长（{ref_duration:.1f}s），Ming3 语音克隆上限为 {int(self._MING3_MAX_VOICE_CLONE_REF_SECONDS)}s（建议 3–15 秒清晰片段），否则会超出 512 上下文上限",
-                        )
+                    if family == "ming3_tts":
+                        ref_duration = self._probe_wav_duration_seconds(ref_path)
+                        if ref_duration is not None and ref_duration > self._MING3_MAX_VOICE_CLONE_REF_SECONDS:
+                            raise ApiError(
+                                400,
+                                "AUDIOCPP_TTS_INVALID_INPUT",
+                                f"voice_clone 参考音频过长（{ref_duration:.1f}s），Ming3 语音克隆上限为 {int(self._MING3_MAX_VOICE_CLONE_REF_SECONDS)}s（建议 3–15 秒清晰片段），否则会超出 512 上下文上限",
+                            )
                 temp_output = (scratch_dir / filename).resolve()
                 task = {"voice_clone": "clon", "voice_design": "vdes", "custom_voice": "tts"}[mode]
                 argv = [
                     str(exe_path), "--task", task, "--family", family,
                     "--model", str(model_path), "--backend", backend,
-                    "--device", str(settings["device"]), "--language", ctx.config.get("language", "zh").strip(),
-                    "--text", text,
+                    "--device", str(settings["device"]),
                 ]
-                if mode == "voice_clone" and ref_path is not None:
-                    argv.extend(["--voice-ref", str(ref_path)])
-                    if reference_text:
-                        argv.extend(["--reference-text", reference_text])
-                    if emotion and emotion.strip():
-                        argv.extend(["--request-option", "template_name=emotion", "--request-option", f"emotion={emotion.strip()[:80]}"])
-                    elif instruct and instruct.strip():
-                        argv.extend(["--request-option", "template_name=freeform", "--request-option", f"instruct={instruct.strip()[:160]}"])
-                elif mode == "voice_design":
-                    prompt = voice_description.strip() if voice_description and voice_description.strip() else instruct.strip()
-                    argv.extend(["--request-option", f"instruct={prompt}"])
-                elif mode == "custom_voice" and voice_id:
-                    argv.extend(["--request-option", "template_name=ip", "--request-option", f"voice_id={voice_id.strip()}"])
-                if len(text.strip()) > self._MING3_DEFAULT_TEXT_CHUNK_SIZE:
-                    argv.extend([
-                        "--text-chunk-size", str(self._MING3_DEFAULT_TEXT_CHUNK_SIZE),
-                        "--text-chunk-mode", "endline",
-                    ])
+                if family == "voxcpm2":
+                    if mode == "voice_clone" and ref_path is not None:
+                        argv.extend(["--voice-ref", str(ref_path)])
+                        style = (
+                            emotion.strip()[:80]
+                            if emotion and emotion.strip()
+                            else (instruct.strip()[:160] if instruct and instruct.strip() else "")
+                        )
+                        if style:
+                            argv.extend(["--text", self._format_voxcpm2_prompt_text(style, text)])
+                        elif reference_text and reference_text.strip():
+                            argv.extend([
+                                "--reference-text", reference_text.strip(),
+                                "--request-option", "ultimate_clone=true",
+                                "--text", text,
+                            ])
+                        else:
+                            argv.extend(["--text", text])
+                    elif mode == "voice_design":
+                        prompt = voice_description.strip() if voice_description and voice_description.strip() else instruct.strip()
+                        argv.extend(["--text", self._format_voxcpm2_prompt_text(prompt, text)])
+                    else:
+                        argv.extend(["--text", text])
+                else:
+                    argv.extend(["--language", ctx.config.get("language", "zh").strip(), "--text", text])
+                    if mode == "voice_clone" and ref_path is not None:
+                        argv.extend(["--voice-ref", str(ref_path)])
+                        if reference_text:
+                            argv.extend(["--reference-text", reference_text])
+                        if emotion and emotion.strip():
+                            argv.extend(["--request-option", "template_name=emotion", "--request-option", f"emotion={emotion.strip()[:80]}"])
+                        elif instruct and instruct.strip():
+                            argv.extend(["--request-option", "template_name=freeform", "--request-option", f"instruct={instruct.strip()[:160]}"])
+                    elif mode == "voice_design":
+                        prompt = voice_description.strip() if voice_description and voice_description.strip() else instruct.strip()
+                        argv.extend(["--request-option", f"instruct={prompt}"])
+                    elif mode == "custom_voice" and voice_id:
+                        argv.extend(["--request-option", "template_name=ip", "--request-option", f"voice_id={voice_id.strip()}"])
+                    if len(text.strip()) > self._MING3_DEFAULT_TEXT_CHUNK_SIZE:
+                        argv.extend([
+                            "--text-chunk-size", str(self._MING3_DEFAULT_TEXT_CHUNK_SIZE),
+                            "--text-chunk-mode", "endline",
+                        ])
                 if seed is not None:
                     argv.extend(["--seed", str(seed)])
                 argv.extend(["--out", str(temp_output), "--out-format", "pcm16", "--metrics"])

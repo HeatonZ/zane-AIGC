@@ -203,7 +203,7 @@ _CAPABILITY_METADATA: dict[str, dict[str, Any]] = {
     },
     "core.audiocpp_tts": {
         "label": "audio.cpp TTS",
-        "description": "通过本机 audio.cpp CLI（Ming3）生成声音设计、参考音克隆或内置音色语音，输出已归档 WAV。",
+        "description": "通过本机 audio.cpp CLI（VoxCPM2 / Ming3）生成声音设计、参考音克隆或语音合成，输出已归档 WAV。",
         "category": "模型", "legacy": {"kind": "capability"},
         "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": False},
         "result": {"renderer": "media"},

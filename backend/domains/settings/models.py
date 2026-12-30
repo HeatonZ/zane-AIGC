@@ -27,6 +27,8 @@ class AudioCppTtsUpdateRequest(BaseModel):
     enabled: StrictBool
     executablePath: StrictStr = ""
     ming3TtsModelPath: StrictStr = ""
+    voxcpm2ModelPath: StrictStr = ""
+    defaultFamily: StrictStr = ""
     backend: StrictStr = "cuda"
     device: StrictInt = Field(default=0, ge=0, le=15)
     timeoutSeconds: StrictInt = Field(default=900, ge=10, le=21600)
