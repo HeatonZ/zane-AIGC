@@ -44,6 +44,34 @@ class StartDispatcherAwaitTest(unittest.TestCase):
         }
         self.assertEqual(awaited, set(calls), "dispatcher.start() must be awaited")
 
+    def test_auto_updater_initialized_before_conditional_use(self) -> None:
+        source = START_PY.read_text(encoding="utf-8")
+        tree = ast.parse(source, filename=str(START_PY))
+        run_servers = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "_run_servers"
+        )
+        init_lines = [
+            node.lineno
+            for node in ast.walk(run_servers)
+            if isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "auto_updater" for t in node.targets)
+            and isinstance(node.value, ast.Constant)
+            and node.value.value is None
+        ]
+        conditional_use_lines = [
+            node.lineno
+            for node in ast.walk(run_servers)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Compare)
+            and isinstance(node.test.left, ast.Name)
+            and node.test.left.id == "auto_updater"
+        ]
+        self.assertTrue(init_lines, "auto_updater must be initialized to None in _run_servers")
+        self.assertTrue(conditional_use_lines, "expected `if auto_updater is not None:` check")
+        self.assertLess(min(init_lines), min(conditional_use_lines))
+
 
 if __name__ == "__main__":
     unittest.main()
