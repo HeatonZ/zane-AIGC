@@ -180,3 +180,40 @@ test("native mode honors explicit dialogue audio_index even with named speakers 
   expect(record.beatTimeline[0]).toMatchObject({ startSec: 0, endSec: 3.5, durationSec: 3.5 });
   expect(res.outputs.receipt.audioRefCount).toBe(2);
 });
+
+test("first_frame_refs does not duplicate single-frame storyboard or explicit keyframe into references, and empty location/props omit refs", async () => {
+  const { pkg, mock, inputs } = await setup();
+  const key = episodeStoreKey("test", "1");
+  const doc = await mock.framework.store.get(key);
+  const sbRef = { assetId: "sb-single-1", assetVersion: 1, previewUrl: "/api/v1/assets/sb-single-1/versions/1/media" };
+  doc.value.scene_assets = [{ assetId: "scene-1", assetVersion: 1, assetName: "test-plaza" }];
+  doc.value.prop_assets = [{ assetId: "prop-1", assetVersion: 1, assetName: "test-orb" }];
+  doc.value.segments.s05 = {
+    segment: "s05",
+    storyboard_mode: "single_frame",
+    panel_count: 1,
+    storyboard_image: sbRef,
+    keyframe_image: sbRef,
+  };
+  await mock.framework.store.set(key, doc.value, { expectedRevision: doc.revision });
+
+  await pkg.run({
+    action: "produce_segment",
+    inputs: {
+      ...inputs,
+      segment: "s05",
+      production_route: "first_frame_refs",
+      panel_split_mode: "first_panel",
+      cast: ["A"],
+      location: [],
+      props: [],
+      dialogue: [{ speaker: "A", line: "测试首帧去重。" }],
+    },
+    runId: "i2v-dedupe-single",
+  });
+  const videoCall = mock.sceneCalls.find((call) => call.scene === "video").inputValues;
+  expect(videoCall.first_frame).toEqual([sbRef]);
+  expect(videoCall.references.map((r) => r.assetId)).toEqual(["a"]);
+  expect(videoCall.references.some((r) => r.assetId === "sb-single-1")).toBe(false);
+  expect(videoCall.references.some((r) => r.assetId === "scene-1" || r.assetId === "prop-1")).toBe(false);
+});
