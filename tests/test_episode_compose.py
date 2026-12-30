@@ -413,6 +413,30 @@ class EpisodeComposeTest(unittest.TestCase):
         even_slots = align_subtitle_slots(0.0, 4.0, [{"text": "一"}, {"text": "二"}], [])
         self.assertEqual(even_slots, [(0.0, 1.95), (2.0, 3.95)])
 
+        # Case 2 without beat hints: trailing Foley after >=0.90s gap is trimmed (s01)
+        s01_no_hint = align_subtitle_slots(
+            0.0,
+            9.42,
+            [{"text": "大半夜叫我，就看石头？"}, {"text": "这是昨晚失窃的母印。"}],
+            s01_islands,
+        )
+        self.assertEqual(s01_no_hint, [(1.16, 3.49), (4.2, 5.73)])
+
+        # Case 2 without beat hints: isolated leading transient click is dropped (s02)
+        s02_islands = [
+            (0.0, 0.26), (0.85, 1.65), (2.04, 2.90), (3.50, 4.13),
+            (4.67, 5.61), (6.39, 7.72), (10.13, 10.65), (11.31, 12.25),
+        ]
+        s02_items = [
+            {"text": "母印早封了，少拿假的唬我。"},
+            {"text": "裂纹里，卡着你的指纹。"},
+            {"text": "她连内芯裂纹都知道……"},
+            {"text": "没证据，这话会害死你。"},
+        ]
+        s02_no_hint = align_subtitle_slots(0.0, 12.25, s02_items, s02_islands)
+        # hard_end clamps the final cue 30ms before clip_end (12.25 - 0.03 = 12.22)
+        self.assertEqual(s02_no_hint, [(0.85, 2.9), (3.5, 5.61), (6.39, 7.72), (10.13, 12.22)])
+
     def test_clip_gain_db_and_equal_power_audio_crossfade(self) -> None:
         cmd, total_dur = build_episode_ffmpeg_args(
             ffmpeg="ffmpeg",

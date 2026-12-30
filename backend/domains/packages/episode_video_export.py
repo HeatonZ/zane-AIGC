@@ -1409,8 +1409,22 @@ async def _compose_episode_ffmpeg(
         qc = await runtime._run_video_qc(target, work_dir)
         editing_receipt = None
         if plan.get("emitEditingPlan") is True:
+            receipt_plan = plan
+            if aligned_auto_spans:
+                receipt_overlays = []
+                for ov_idx, item in enumerate(capped_overlays):
+                    if ov_idx in aligned_auto_spans:
+                        al_st, al_en = aligned_auto_spans[ov_idx]
+                        receipt_overlays.append({
+                            **item,
+                            "startSec": round(al_st, 3),
+                            "endSec": round(al_en, 3),
+                        })
+                    else:
+                        receipt_overlays.append(item)
+                receipt_plan = {**plan, "overlays": receipt_overlays}
             editing_receipt = await runtime._write_editing_plan_receipt(
-                plan,
+                receipt_plan,
                 execution,
                 effective_clip_entries,
                 target,
