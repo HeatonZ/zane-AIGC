@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -155,6 +156,13 @@ class WorkflowExecutor(_WorkflowStepExecutionMixin):
                     "completed": "run.completed",
                     "cancelled": "run.cancelled",
                 }.get(str(finished.status), "run.failed")
+                step_states_final = finished.snapshot.get("stepStates") if isinstance(finished.snapshot, dict) else None
+                skipped_count = (
+                    sum(1 for st in step_states_final.values() if isinstance(st, dict) and st.get("status") == "skipped")
+                    if isinstance(step_states_final, dict)
+                    else 0
+                )
+                extra_fields: dict[str, Any] = {"skippedStepCount": skipped_count} if skipped_count > 0 else {}
                 log(
                     "info" if finished.status == "completed" else "warn",
                     terminal_event,
@@ -162,6 +170,7 @@ class WorkflowExecutor(_WorkflowStepExecutionMixin):
                     settledCredits=finished.settled_credits,
                     outputCount=finished.output_count,
                     durationMs=round((time.monotonic() - started) * 1000, 1),
+                    **extra_fields,
                 )
                 return finished
         finally:
@@ -440,7 +449,8 @@ class WorkflowExecutor(_WorkflowStepExecutionMixin):
                 exec_cfg = step.get("execution") if isinstance(step.get("execution"), dict) else {}
                 item_scope = str(exec_cfg.get("itemScope") or "").strip() if exec_cfg.get("mode") == "for_each" else ""
                 if not item_scope and sid not in fallback_targets and not _evaluate_condition(step.get("startCondition"), inputs_map, step_outputs, None, None):
-                    log("info", "step.skipped", stepId=sid, stepIndex=idx, reason="startCondition")
+                    if os.environ.get("ZANE_LOG_SKIPPED_STEPS", "").strip().lower() in {"1", "true", "yes", "on"}:
+                        log("info", "step.skipped", stepId=sid, stepIndex=idx, reason="startCondition")
                     step_states[sid] = clear_timing({"stepId": sid, "status": "skipped", "outputs": {}})
                     step_outputs[sid] = {}
                     snapshot["stepStates"] = step_states

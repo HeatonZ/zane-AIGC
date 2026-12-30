@@ -499,5 +499,129 @@ class OpsFileTests(unittest.TestCase):
         self.assertFalse(lines[0].startswith("\ufeff"))
 
 
+class NoiseReductionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_polling_http_logs_suppressed_by_default_but_keep_errors_and_slow(self):
+        from fastapi.testclient import TestClient
+        from backend.app import create_app
+        from backend.core.config import BackendSettings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime = configure_logging(db_enabled=False, stderr=False)
+            try:
+                from backend.core.local_access import local_owner_principal
+
+                async def _admin(_req):
+                    return local_owner_principal()
+
+                settings = BackendSettings(data_dir=Path(tmp) / "data", source_root=Path(tmp) / "src")
+                app = create_app(settings, local_only=False, auth_resolver=_admin)
+                runtime = get_runtime()
+
+                @app.get("/api/workspace/status")
+                async def ws_status():
+                    return {"ok": True}
+
+                @app.get("/api/v1/self/runtime-release")
+                async def runtime_rel():
+                    return {"ok": True}
+
+                @app.get("/api/v1/settings/task-concurrency")
+                async def task_conc_err():
+                    from backend.core.errors import ApiError
+                    raise ApiError(500, "BOOM", "ops fail")
+
+                client = TestClient(app, raise_server_exceptions=False)
+                with mock.patch.dict("os.environ", {"ZANE_LOG_POLLING": "false"}):
+                    self.assertEqual(client.get("/api/workspace/status").status_code, 200)
+                    self.assertEqual(client.get("/api/v1/self/runtime-release").status_code, 200)
+                    reqs = runtime.buffer.query(LogFilter(event="http.request"), limit=20).entries
+                    self.assertEqual(len(reqs), 0)
+
+                    # Errors on polling paths are ALWAYS logged.
+                    self.assertEqual(client.get("/api/v1/settings/task-concurrency").status_code, 500)
+                    reqs_err = runtime.buffer.query(LogFilter(event="http.request"), limit=20).entries
+                    self.assertEqual(len(reqs_err), 1)
+                    self.assertEqual(reqs_err[0].fields.get("status"), 500)
+
+                    # Slow (>= 500ms) polling requests are ALWAYS logged.
+                    tick = {"v": 10.0}
+                    def _slow_clock():
+                        val = tick["v"]
+                        tick["v"] += 0.6
+                        return val
+                    with mock.patch("backend.app.time.perf_counter", side_effect=_slow_clock):
+                        self.assertEqual(client.get("/api/workspace/status").status_code, 200)
+                    reqs_slow = runtime.buffer.query(LogFilter(event="http.request"), limit=20).entries
+                    self.assertEqual(len(reqs_slow), 2)
+                    self.assertEqual(reqs_slow[0].fields.get("path"), "/api/workspace/status")
+
+                # Opt-in ZANE_LOG_POLLING=true records fast 200 polling requests.
+                with mock.patch.dict("os.environ", {"ZANE_LOG_POLLING": "true"}):
+                    self.assertEqual(client.get("/api/workspace/status").status_code, 200)
+                    reqs_opt = runtime.buffer.query(LogFilter(event="http.request"), limit=20).entries
+                    self.assertEqual(len(reqs_opt), 3)
+            finally:
+                reset_logging_for_tests()
+
+    async def test_step_skipped_log_gated_and_counted_on_run_completed(self):
+        from uuid import uuid4
+        from backend.engine.executor import WorkflowExecutor
+        from backend.engine.queue_memory import MemoryRunStore
+        from backend.engine.scheduler import ResourceScheduler
+
+        class _NoopRegistry:
+            def get(self, _cap):
+                return None
+
+        workflow = {
+            "inputs": [],
+            "steps": [
+                {
+                    "id": "skipped_branch",
+                    "capabilityId": "core.code",
+                    "startCondition": {
+                        "match": "all",
+                        "rules": [{"leftRef": "literal.x", "operator": "equals", "rightValue": "never", "valueSource": "literal"}],
+                    },
+                    "outputs": [],
+                }
+            ],
+        }
+
+        for enabled, expected_skip_logs in ((False, 0), (True, 1)):
+            runtime = configure_logging(db_enabled=False, stderr=False)
+            try:
+                store = MemoryRunStore()
+                rid = uuid4()
+                await store.submit_run(
+                    run_id=rid,
+                    project_key="p",
+                    scene_id="s",
+                    scene_version=1,
+                    owner_user_id=None,
+                    package_run_id=None,
+                    resumed_from_run_id=None,
+                    rerun_from_run_id=None,
+                    step_count=1,
+                    max_reserved_credits=0,
+                    submission={},
+                    snapshot={"workflow": workflow, "inputValues": {}, "stepStates": {}},
+                    max_active_runs_per_user=None,
+                )
+                claimed = await store.claim_next(project_key="p", claim_token=uuid4(), lease_seconds=30)
+                assert claimed is not None
+                executor = WorkflowExecutor(store, _NoopRegistry(), ResourceScheduler())
+                with mock.patch.dict("os.environ", {"ZANE_LOG_SKIPPED_STEPS": "true" if enabled else "false"}):
+                    finished = await executor.execute_claimed(claimed)
+                self.assertEqual(finished.status, "completed")
+                self.assertEqual(finished.snapshot["stepStates"]["skipped_branch"]["status"], "skipped")
+                skip_logs = runtime.buffer.query(LogFilter(event="step.skipped"), limit=10).entries
+                self.assertEqual(len(skip_logs), expected_skip_logs)
+                done_logs = runtime.buffer.query(LogFilter(event="run.completed"), limit=10).entries
+                self.assertEqual(done_logs[0].fields.get("skippedStepCount"), 1)
+            finally:
+                reset_logging_for_tests()
+
+
 if __name__ == "__main__":
     unittest.main()
