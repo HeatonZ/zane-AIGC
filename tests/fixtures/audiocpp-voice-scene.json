@@ -28,6 +28,12 @@
         "required": false
       },
       {
+        "key": "emotion",
+        "label": "情绪提示（可选，用于可控克隆或 Ming3 情绪模板）",
+        "type": "text",
+        "required": false
+      },
+      {
         "key": "voice_id",
         "label": "内置音色（仅 US_Emma/US_James/UK_George/UK_Charlotte）",
         "type": "text",
@@ -59,7 +65,7 @@
         "kind": "capability",
         "capabilityId": "core.audiocpp_tts",
         "capabilityConfig": {
-          "family": "ming3_tts",
+          "family": "auto",
           "language": "zh"
         },
         "inputs": [
@@ -78,6 +84,10 @@
           {
             "key": "instruct",
             "sourceRef": "input.instruct"
+          },
+          {
+            "key": "emotion",
+            "sourceRef": "input.emotion"
           },
           {
             "key": "voice_id",

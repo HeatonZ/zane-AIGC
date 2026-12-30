@@ -4,6 +4,7 @@ import DirectLlmConfig from "../components/DirectLlmConfig";
 import McpServersConfig from "../components/McpServersConfig";
 import TelaConfig from "../components/TelaConfig";
 import MusicConfig from "../components/MusicConfig";
+import AudioCppTtsConfig from "../components/AudioCppTtsConfig";
 import AudioCppAsrConfig from "../components/AudioCppAsrConfig";
 import VideoPostprocConfig from "../components/VideoPostprocConfig";
 import NotificationWebhookConfig from "../components/NotificationWebhookConfig";
@@ -178,6 +179,7 @@ export default function Connections({ connectors, onRefresh }: ConnectionsProps)
         <>
           <TelaConfig />
           <MusicConfig />
+          <AudioCppTtsConfig />
           <AudioCppAsrConfig />
           <VideoPostprocConfig />
         </>

@@ -40,16 +40,34 @@ class _SystemIntegrationsMixin:
 
     # ---- Tela H3 ----
 
-    # ---- audio.cpp TTS (Ming3 CLI) ----
+    # ---- audio.cpp TTS (VoxCPM2 / Ming3 CLI) ----
+    _AUDIOCPP_TTS_FAMILIES = frozenset({"voxcpm2", "ming3_tts"})
+
+    @classmethod
+    def _resolve_audiocpp_tts_family(cls, default_family: str, voxcpm2_path: str, ming_path: str) -> str:
+        clean = default_family.strip().lower()
+        if clean in cls._AUDIOCPP_TTS_FAMILIES:
+            return clean
+        if voxcpm2_path.strip():
+            return "voxcpm2"
+        if ming_path.strip():
+            return "ming3_tts"
+        return "ming3_tts"
+
     def _project_audiocpp_tts(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:
         v = saved or {}
         exe = str(v.get("executablePath") or "")
         ming = str(v.get("ming3TtsModelPath") or "")
+        voxcpm2 = str(v.get("voxcpm2ModelPath") or "")
+        default_family = str(v.get("defaultFamily") or "").strip().lower()
+        active_family = self._resolve_audiocpp_tts_family(default_family, voxcpm2, ming)
+        active_model_path = voxcpm2 if active_family == "voxcpm2" else ming
         return {
             "id": "audiocpp-tts", "format": "zane-studio.audiocpp-tts/v1",
-            "configured": bool(exe and ming), "nextAction": "check_audiocpp_tts_settings",
+            "configured": bool(exe and active_model_path), "nextAction": "check_audiocpp_tts_settings",
             "revision": revision, "enabled": bool(v.get("enabled", False)),
-            "executablePath": exe, "ming3TtsModelPath": ming,
+            "executablePath": exe, "ming3TtsModelPath": ming, "voxcpm2ModelPath": voxcpm2,
+            "defaultFamily": default_family, "activeFamily": active_family,
             "backend": str(v.get("backend") or "cuda").strip().lower(),
             "device": int(v.get("device") if v.get("device") is not None else 0),
             "timeoutSeconds": int(v.get("timeoutSeconds") or 900),
@@ -59,7 +77,12 @@ class _SystemIntegrationsMixin:
         exe = Path(cfg["executablePath"]) if cfg["executablePath"] else None
         exe_ok = bool(exe and exe.is_file())
         ming_ok = bool(cfg["ming3TtsModelPath"] and Path(cfg["ming3TtsModelPath"]).is_file())
+        voxcpm2_ok = bool(cfg["voxcpm2ModelPath"] and Path(cfg["voxcpm2ModelPath"]).is_file())
         backend_ok = cfg["backend"] in {"cuda", "cpu", "vulkan", "hip", "best"}
+        default_family = cfg["defaultFamily"]
+        family_ok = default_family in {"", *self._AUDIOCPP_TTS_FAMILIES}
+        active_family = cfg["activeFamily"]
+        active_model_ok = voxcpm2_ok if active_family == "voxcpm2" else ming_ok
         version, version_ok = "", False
         message = "未找到 audio.cpp CLI，跳过版本探测"
         if exe_ok and exe is not None:
@@ -80,14 +103,28 @@ class _SystemIntegrationsMixin:
                 message = "audio.cpp --version 执行超时"
             except OSError:
                 message = "无法执行 audio.cpp CLI"
+        family_message = (
+            f"默认家族：{active_family}（自动）"
+            if not default_family
+            else (f"默认家族：{default_family}" if family_ok else "默认家族无效，仅支持留空/voxcpm2/ming3_tts")
+        )
         checks = [
             {"code": "executable", "status": "pass" if exe_ok else "fail", "message": "CLI 存在" if exe_ok else "CLI 文件缺失"},
             {"code": "version", "status": "pass" if version_ok else "fail", "message": message},
             {"code": "backend", "status": "pass" if backend_ok else "fail", "message": "后端配置有效" if backend_ok else "后端配置无效"},
-            {"code": "ming3_tts_model", "status": "pass" if ming_ok else "fail", "message": "Ming3 模型存在" if ming_ok else "Ming3 模型文件缺失"},
+            {"code": "default_family", "status": "pass" if family_ok else "fail", "message": family_message},
         ]
-        return {"ready": exe_ok and version_ok and backend_ok and ming_ok,
+        if active_family == "voxcpm2":
+            checks.append({"code": "voxcpm2_model", "status": "pass" if voxcpm2_ok else "fail", "message": "VoxCPM2 模型存在" if voxcpm2_ok else "VoxCPM2 模型文件缺失"})
+            if cfg["ming3TtsModelPath"]:
+                checks.append({"code": "ming3_tts_model", "status": "pass" if ming_ok else "warn", "message": "Ming3 备用模型存在" if ming_ok else "Ming3 备用模型文件缺失（不影响当前 VoxCPM2）"})
+        else:
+            checks.append({"code": "ming3_tts_model", "status": "pass" if ming_ok else "fail", "message": "Ming3 模型存在" if ming_ok else "Ming3 模型文件缺失"})
+            if cfg["voxcpm2ModelPath"]:
+                checks.append({"code": "voxcpm2_model", "status": "pass" if voxcpm2_ok else "warn", "message": "VoxCPM2 备用模型存在" if voxcpm2_ok else "VoxCPM2 备用模型文件缺失（不影响当前 Ming3）"})
+        return {"ready": exe_ok and version_ok and backend_ok and family_ok and active_model_ok,
                 "executableExists": exe_ok, "ming3TtsModelExists": ming_ok,
+                "voxcpm2ModelExists": voxcpm2_ok, "activeFamily": active_family,
                 "version": version, "checks": checks}
 
     async def get_audiocpp_tts(self) -> dict[str, Any]:
@@ -99,16 +136,20 @@ class _SystemIntegrationsMixin:
         backend = req.backend.strip().lower()
         if backend not in {"cuda", "cpu", "vulkan", "hip", "best"}:
             raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp backend 仅支持 cuda/cpu/vulkan/hip/best")
+        default_family = req.defaultFamily.strip().lower()
+        if default_family not in {"", *self._AUDIOCPP_TTS_FAMILIES}:
+            raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "defaultFamily 仅支持留空（自动）、voxcpm2 或 ming3_tts")
         payload = req.model_dump(exclude={"revision"})
-        for key in ("executablePath", "ming3TtsModelPath"):
+        for key in ("executablePath", "ming3TtsModelPath", "voxcpm2ModelPath"):
             payload[key] = payload[key].strip()
+        payload["defaultFamily"] = default_family
         payload["backend"] = backend
         stored = await self._repo.put_checked("audiocpp-tts", req.revision, payload)
         return self._project_audiocpp_tts(stored.value, stored.revision)
 
     async def check_audiocpp_tts(self) -> dict[str, Any]:
         cfg = await self.get_audiocpp_tts()
-        return {key: cfg[key] for key in ("revision", "configured", "enabled", "ready", "executableExists", "ming3TtsModelExists", "version", "checks")}
+        return {key: cfg[key] for key in ("revision", "configured", "enabled", "ready", "executableExists", "ming3TtsModelExists", "voxcpm2ModelExists", "defaultFamily", "activeFamily", "version", "checks")}
 
     # ---- audio.cpp ASR (configurable family CLI) ----
     def _project_audiocpp_asr(self, saved: dict[str, Any] | None, revision: int) -> dict[str, Any]:

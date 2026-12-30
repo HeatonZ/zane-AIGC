@@ -71,8 +71,10 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         self.root = Path(self.tmp.name)
         self.exe = self.root / "audiocpp_cli.exe"
         self.model = self.root / "ming3.gguf"
+        self.voxcpm2_model = self.root / "voxcpm2.gguf"
         self.exe.write_bytes(b"fake")
         self.model.write_bytes(b"fake")
+        self.voxcpm2_model.write_bytes(b"fake")
         self.settings = dict(enabled=True, executablePath=str(self.exe), ming3TtsModelPath=str(self.model), backend="cpu", device=0, timeoutSeconds=900)
         self.repo = Repo(self.settings)
         self.run_id = uuid4()
@@ -101,12 +103,13 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_config_family_and_language_validation(self):
         provider = self.provider()
-        for bad in ({}, {"family": "ace_step"}, {"family": "index_tts2"}, {"family": "MING3_TTS"}, {"family": True}, {"family": []}, {"family": "ming3_tts", "language": 1}, {"family": "ming3_tts", "language": " "}):
+        for bad in ({}, {"family": "ace_step"}, {"family": "index_tts2"}, {"family": "MING3_TTS"}, {"family": "VOXCPM2"}, {"family": True}, {"family": []}, {"family": "ming3_tts", "language": 1}, {"family": "ming3_tts", "language": " "}, {"family": "voxcpm2", "language": " "}):
             with self.subTest(bad=bad), self.assertRaises(ApiError) as err:
                 await provider.validate_config(bad)
             self.assertEqual(err.exception.code, "AUDIOCPP_TTS_INVALID_CONFIG")
             self.assertEqual(err.exception.status_code, 400)
-        await self.provider().validate_config({"family": "ming3_tts"})
+        for valid in ({"family": "auto"}, {"family": "voxcpm2"}, {"family": "ming3_tts"}):
+            await self.provider().validate_config(valid)
 
     async def test_invalid_inputs_never_spawn(self):
         variants = [{**self.inputs, "text": v} for v in (None, "", " ", 123, True)]
@@ -133,6 +136,8 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
             {**self.settings, "timeoutSeconds": 1},
             {**self.settings, "backend": 1},
             {**self.settings, "ming3TtsModelPath": 7},
+            {**self.settings, "voxcpm2ModelPath": 7},
+            {**self.settings, "defaultFamily": "index_tts2"},
             {**self.settings, "enabled": "true"},
         )
         with patch.object(audiocpp_tts, "run_process", new=AsyncMock()) as spawn:
@@ -342,6 +347,47 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("0.9.8", checked.json()["version"])
                 got = await client.get(route)
                 self.assertIn("0.9.8", got.json()["version"])
+                self.assertEqual(got.json()["activeFamily"], "ming3_tts")
+                self.assertTrue(got.json()["ming3TtsModelExists"])
+                self.assertFalse(got.json()["voxcpm2ModelExists"])
+
+                # Invalid defaultFamily rejected with 400
+                bad_fam = await client.patch(route, json={**payload, "revision": 1, "defaultFamily": "index_tts2"})
+                self.assertEqual(bad_fam.status_code, 400)
+
+                # VoxCPM2-only config becomes activeFamily=voxcpm2 and ready=True
+                vox_payload = {
+                    **self.settings,
+                    "revision": 1,
+                    "ming3TtsModelPath": "",
+                    "voxcpm2ModelPath": str(self.voxcpm2_model),
+                    "defaultFamily": "",
+                }
+                vox_saved = await client.patch(route, json=vox_payload)
+                self.assertEqual(vox_saved.status_code, 200, vox_saved.text)
+                self.assertEqual(vox_saved.json()["activeFamily"], "voxcpm2")
+                self.assertTrue(vox_saved.json()["configured"])
+                vox_checked = await client.post(route + "/check", json={})
+                self.assertEqual(vox_checked.status_code, 200)
+                self.assertTrue(vox_checked.json()["ready"])
+                self.assertTrue(vox_checked.json()["voxcpm2ModelExists"])
+                self.assertEqual(vox_checked.json()["activeFamily"], "voxcpm2")
+
+                # Missing active VoxCPM2 model file fails readiness even if Ming3 exists
+                missing_vox = {
+                    **vox_payload,
+                    "revision": 2,
+                    "ming3TtsModelPath": str(self.model),
+                    "voxcpm2ModelPath": str(self.root / "missing-voxcpm2.gguf"),
+                    "defaultFamily": "voxcpm2",
+                }
+                self.assertEqual((await client.patch(route, json=missing_vox)).status_code, 200)
+                missing_checked = await client.post(route + "/check", json={})
+                self.assertEqual(missing_checked.status_code, 200)
+                self.assertFalse(missing_checked.json()["ready"])
+                self.assertEqual(missing_checked.json()["activeFamily"], "voxcpm2")
+                self.assertTrue(missing_checked.json()["ming3TtsModelExists"])
+                self.assertFalse(missing_checked.json()["voxcpm2ModelExists"])
 
 
     async def test_voice_clone_rejects_overlong_reference_audio_and_text_before_spawn(self):
@@ -400,6 +446,167 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res_ins.status, "completed", res_ins.error_message)
         self.assertIn("template_name=freeform", captured_ins)
         self.assertIn("instruct=压低声音、语尾微颤", captured_ins)
+
+    async def test_voxcpm2_voice_design_inlines_sanitized_parentheses_and_omits_language(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        captured = []
+        async def spawn(argv, **_kw):
+            captured.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(
+                self.ctx(
+                    inputs={"text": "你好", "mode": "voice_design", "voice_description": "温暖\n(略低沉)  清晰"},
+                    config={"family": "voxcpm2", "language": "zh"},
+                )
+            )
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(captured[captured.index("--task") + 1], "vdes")
+        self.assertEqual(captured[captured.index("--family") + 1], "voxcpm2")
+        self.assertEqual(captured[captured.index("--model") + 1], str(self.voxcpm2_model.resolve()))
+        self.assertEqual(captured[captured.index("--text") + 1], "(温暖 （略低沉） 清晰)你好")
+        self.assertNotIn("--language", captured)
+        self.assertNotIn("--request-option", captured)
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        receipt = json.loads((self.run_dir / "outputs" / "media" / filename).with_suffix(".wav.audio-source.json").read_text())
+        self.assertEqual(receipt["family"], "voxcpm2")
+        self.assertEqual(receipt["model"], "voxcpm2.gguf")
+
+    async def test_voxcpm2_voice_clone_modes_controllable_ultimate_and_standard(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        # 1. Controllable cloning with emotion (even if reference_text is also present)
+        captured_emo = []
+        async def spawn_emo(argv, **_kw):
+            captured_emo.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn_emo):
+            res = await self.provider(repo).execute(
+                self.ctx(
+                    inputs={**self.inputs, "mode": "voice_clone", "text": "你好", "reference_text": "参考句子", "emotion": "冷笑"},
+                    config={"family": "voxcpm2"},
+                )
+            )
+        self.assertEqual(res.status, "completed", res.error_message)
+        self.assertEqual(captured_emo[captured_emo.index("--text") + 1], "(冷笑)你好")
+        self.assertNotIn("--reference-text", captured_emo)
+        self.assertNotIn("ultimate_clone=true", captured_emo)
+        self.assertNotIn("--language", captured_emo)
+
+        # 2. Controllable cloning with instruct
+        captured_ins = []
+        async def spawn_ins(argv, **_kw):
+            captured_ins.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn_ins):
+            res = await self.provider(repo).execute(
+                self.ctx(
+                    inputs={**self.inputs, "mode": "voice_clone", "text": "你好", "instruct": "压低声音(微颤)"},
+                    config={"family": "voxcpm2"},
+                )
+            )
+        self.assertEqual(res.status, "completed", res.error_message)
+        self.assertEqual(captured_ins[captured_ins.index("--text") + 1], "(压低声音（微颤）)你好")
+        self.assertNotIn("ultimate_clone=true", captured_ins)
+
+        # 3. Ultimate cloning when no emotion/instruct and reference_text is provided
+        captured_ult = []
+        async def spawn_ult(argv, **_kw):
+            captured_ult.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn_ult):
+            res = await self.provider(repo).execute(
+                self.ctx(
+                    inputs={**self.inputs, "mode": "voice_clone", "text": "你好", "reference_text": "参考句子"},
+                    config={"family": "voxcpm2"},
+                )
+            )
+        self.assertEqual(res.status, "completed", res.error_message)
+        self.assertEqual(captured_ult[captured_ult.index("--reference-text") + 1], "参考句子")
+        self.assertIn("ultimate_clone=true", captured_ult)
+        self.assertEqual(captured_ult[captured_ult.index("--text") + 1], "你好")
+
+        # 4. Standard cloning without style or reference_text
+        captured_std = []
+        async def spawn_std(argv, **_kw):
+            captured_std.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn_std):
+            res = await self.provider(repo).execute(
+                self.ctx(inputs={**self.inputs, "mode": "voice_clone", "text": "你好"}, config={"family": "voxcpm2"})
+            )
+        self.assertEqual(res.status, "completed", res.error_message)
+        self.assertIn("--voice-ref", captured_std)
+        self.assertNotIn("--reference-text", captured_std)
+        self.assertNotIn("ultimate_clone=true", captured_std)
+
+    async def test_voxcpm2_bypasses_ming3_length_guards_and_chunking(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        long_ref = self.run_dir / "inputs" / "files" / "long_ref_vox.wav"
+        pcm = b"\x00\x00" * 25000
+        long_ref.write_bytes(
+            struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(pcm), b"WAVE", b"fmt ", 16, 1, 1, 1000, 2000, 2, 16, b"data", len(pcm)) + pcm
+        )
+        long_ref_input = {"kind": "media", "mediaKind": "audio", "items": [{"kind": "audio", "locator": {"type": "path", "value": str(long_ref)}}]}
+        captured = []
+        async def spawn(argv, **_kw):
+            captured.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            res = await self.provider(repo).execute(
+                self.ctx(
+                    inputs={"text": "长台词" * 50, "mode": "voice_clone", "reference_audio": long_ref_input, "reference_text": "字" * 150},
+                    config={"family": "voxcpm2"},
+                )
+            )
+        self.assertEqual(res.status, "completed", res.error_message)
+        self.assertNotIn("--text-chunk-mode", captured)
+        self.assertNotIn("--text-chunk-size", captured)
+
+    async def test_voxcpm2_custom_voice_and_voice_id_rejection(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        captured = []
+        async def spawn(argv, **_kw):
+            captured.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+            return 0, b"", b""
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            ok = await self.provider(repo).execute(self.ctx(inputs={"text": "你好"}, config={"family": "voxcpm2"}))
+        self.assertEqual(ok.status, "completed", ok.error_message)
+        self.assertEqual(captured[captured.index("--task") + 1], "tts")
+        bad = await self.provider(repo).execute(self.ctx(inputs={"text": "你好", "voice_id": "US_Emma"}, config={"family": "voxcpm2"}))
+        self.assertEqual(bad.status, "failed")
+        self.assertEqual(bad.error_code, "AUDIOCPP_TTS_UNKNOWN_VOICE_ID")
+
+    async def test_auto_family_resolution_and_missing_explicit_model_fails_closed(self):
+        cases = (
+            ({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model), "defaultFamily": "ming3_tts"}, "ming3_tts"),
+            ({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model), "defaultFamily": ""}, "voxcpm2"),
+            ({**self.settings, "voxcpm2ModelPath": "", "defaultFamily": ""}, "ming3_tts"),
+        )
+        for cfg_row, expected in cases:
+            with self.subTest(expected=expected, defaultFamily=cfg_row["defaultFamily"]):
+                captured = []
+                async def spawn(argv, **_kw):
+                    captured.extend(argv)
+                    Path(argv[argv.index("--out") + 1]).write_bytes(wav())
+                    return 0, b"", b""
+                with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+                    res = await self.provider(Repo(cfg_row)).execute(self.ctx(inputs={"text": "你好"}, config={"family": "auto"}))
+                self.assertEqual(res.status, "completed", res.error_message)
+                self.assertEqual(captured[captured.index("--family") + 1], expected)
+
+        # Explicit voxcpm2 with only ming3 configured fails closed
+        with patch.object(audiocpp_tts, "run_process", new=AsyncMock()) as spawn:
+            res = await self.provider(Repo(self.settings)).execute(self.ctx(inputs={"text": "你好"}, config={"family": "voxcpm2"}))
+            self.assertEqual(res.status, "failed")
+            self.assertEqual(res.error_code, "AUDIOCPP_TTS_NOT_CONFIGURED")
+            spawn.assert_not_awaited()
 
 if __name__ == "__main__":
     unittest.main()

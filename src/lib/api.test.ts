@@ -1,4 +1,5 @@
 import { applyRunWire, diffRunWire } from "./contracts/runStreamDelta";
+import { audioCppTtsReadinessSchema, audioCppTtsSettingsSchema } from "./contracts/audiocppTts";
 import assert from "node:assert/strict";
 import { afterEach, jest, test } from "bun:test";
 import { loadWorkspaceStatus, loadWorkflowCapabilities, ApiError, cancelWorkflowRun, loadWorkflowRun, loadWorkflowRuns, runWorkflow, subscribeWorkflowRun, previewWorkflowRerun, submitWorkflowRerun, waitForWorkflowRun } from "./api";
@@ -329,4 +330,41 @@ test("run deltas handle deleted reviews, reordered steps and truncated items wit
   assert.equal(applyRunWire(a, [[["steps",1000000000],"set",{ stepId: "hole" }]]), undefined);
   assert.equal(applyRunWire(a, [[["runId"],"set","other"]]), undefined);
   assert.equal(applyRunWire(a, [[["steps",0,"items"],"trim",40]]), undefined);
+});
+
+test("audioCppTts schema validates valid responses and rejects malformed payloads", () => {
+  const settings = {
+    id: "audiocpp-tts",
+    format: "zane-studio.audiocpp-tts/v1",
+    revision: 2,
+    enabled: true,
+    executablePath: "D:/soft/audio-cpp/audiocpp_cli.exe",
+    voxcpm2ModelPath: "D:/soft/audio-cpp/models/VoxCPM2-GGUF/voxcpm2-q8_0.gguf",
+    ming3TtsModelPath: "",
+    defaultFamily: "",
+    activeFamily: "voxcpm2",
+    backend: "cuda",
+    device: 0,
+    timeoutSeconds: 900,
+    configured: true,
+    nextAction: "check_audiocpp_tts_settings",
+  };
+  assert.deepEqual(audioCppTtsSettingsSchema.parse(settings), settings);
+  assert.throws(() => audioCppTtsSettingsSchema.parse({ ...settings, format: "wrong" }));
+
+  const readiness = {
+    revision: 2,
+    configured: true,
+    enabled: true,
+    ready: true,
+    executableExists: true,
+    voxcpm2ModelExists: true,
+    ming3TtsModelExists: false,
+    defaultFamily: "",
+    activeFamily: "voxcpm2",
+    version: "audio.cpp 0.9.8",
+    checks: [{ code: "voxcpm2_model", status: "pass", message: "VoxCPM2 模型存在" }],
+  };
+  assert.deepEqual(audioCppTtsReadinessSchema.parse(readiness), readiness);
+  assert.throws(() => audioCppTtsReadinessSchema.parse({ ...readiness, checks: "bad" }));
 });

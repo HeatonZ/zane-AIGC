@@ -36,9 +36,12 @@ test("retired Qwen capability is absent and audio.cpp has optional reference and
   const audio = builtinCapabilities.find((cap) => cap.id === "core.audiocpp_tts");
   assert.ok(audio);
   const ports = new Map(audio.inputs?.map((port) => [port.key, port]));
-  for (const key of ["text", "mode", "reference_audio", "reference_text", "voice_description", "instruct", "voice_id", "seed"]) assert.ok(ports.has(key), key);
+  for (const key of ["text", "mode", "reference_audio", "reference_text", "voice_description", "instruct", "emotion", "voice_id", "seed"]) assert.ok(ports.has(key), key);
   assert.equal(ports.get("text")?.required, true);
   assert.notEqual(ports.get("reference_audio")?.required, true);
+  const familyField = audio.config?.find((field) => field.key === "family");
+  assert.deepEqual(familyField?.options, ["auto", "voxcpm2", "ming3_tts"]);
+  assert.equal(familyField?.defaultValue, "auto");
 });
 
 test("first-paint builtin catalog covers every core execution capability", () => {

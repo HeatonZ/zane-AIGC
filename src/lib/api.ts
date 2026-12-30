@@ -3,6 +3,7 @@ import { sceneDiffPageSchema, sceneDiffValuePageSchema, type SceneDiffPage, type
 import { telaInventorySchema, telaReadinessSchema, telaSettingsSchema, type TelaDirectory, type TelaSettings } from "./contracts/tela";
 import { musicReadinessSchema, musicSettingsSchema, type MusicSettings } from "./contracts/music";
 import { audioCppAsrReadinessSchema, audioCppAsrSettingsSchema, type AudioCppAsrSettings } from "./contracts/audiocppAsr";
+import { audioCppTtsReadinessSchema, audioCppTtsSettingsSchema, type AudioCppTtsSettings } from "./contracts/audiocppTts";
 import { videoPostprocReadinessSchema, videoPostprocSettingsSchema, type VideoPostprocSettings } from "./contracts/videoPostproc";
 import { ApiError, requestJson } from "./httpClient";
 import type {
@@ -156,6 +157,21 @@ export async function saveMusicSettings(input: MusicSettingsUpdate) {
 
 export async function checkMusic() {
   return musicReadinessSchema.parse(await request<unknown>(`${musicSettingsRoute}/check`, { method: "POST", body: "{}" }, 15_000));
+}
+
+const audioCppTtsSettingsRoute = "/api/v1/settings/audiocpp-tts";
+export type AudioCppTtsSettingsUpdate = Omit<AudioCppTtsSettings, "id" | "format" | "configured" | "nextAction" | "activeFamily">;
+
+export async function loadAudioCppTtsSettings() {
+  return audioCppTtsSettingsSchema.parse(await request<unknown>(audioCppTtsSettingsRoute));
+}
+
+export async function saveAudioCppTtsSettings(input: AudioCppTtsSettingsUpdate) {
+  return audioCppTtsSettingsSchema.parse(await request<unknown>(audioCppTtsSettingsRoute, { method: "PATCH", body: JSON.stringify(input) }));
+}
+
+export async function checkAudioCppTts() {
+  return audioCppTtsReadinessSchema.parse(await request<unknown>(`${audioCppTtsSettingsRoute}/check`, { method: "POST", body: "{}" }, 15_000));
 }
 
 const audioCppAsrSettingsRoute = "/api/v1/settings/audiocpp-asr";
