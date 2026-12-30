@@ -211,7 +211,7 @@ describe('single-call H3 video prompt scene', () => {
       {mp: 1, ratio: '16:9', shots: [{prompt: 'Bird.', seconds: 0.5}]},
       {mp: 1, ratio: '16:9', shots: [{prompt: 'Bird.', seconds: 31}]},
       {mp: 1, ratio: '16:9', shots: Array.from({length: 11}, () => ({prompt: 'Bird.', seconds: 30}))},
-      {mp: 1, ratio: '16:9', time: 2, prompt: 'Bird.'},
+      {mp: 1, ratio: '16:9', time: 0.5, prompt: 'Bird.'},
       {mp: 1, ratio: '16:9', time: 31, prompt: 'Bird.'},
       {mp: 1, ratio: '16:9', prompt: 'Bird.'},
       {mp: 1, ratio: '16:9', time: 5, prompt: 'Bird.', shots: [{prompt: 'Bird.', seconds: 3}]},
