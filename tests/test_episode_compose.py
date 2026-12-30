@@ -391,6 +391,56 @@ class EpisodeComposeTest(unittest.TestCase):
         self.assertIn("sidechaincompress=", fc)
         self.assertIn("[abgm_duck]", fc)
 
+    def test_align_subtitle_slots_all_three_cases(self) -> None:
+        from backend.domains.packages.segment_audio import align_subtitle_slots
+
+        # Case 1: beat-hint windows exclude trailing silent push-seal Foley island (6.94, 7.84)
+        s01_islands = [(1.16, 2.17), (2.89, 3.49), (4.2, 5.73), (6.94, 7.84)]
+        s01_items = [
+            {"text": "这印章的裂纹不对。", "hintStartSec": 0.0, "hintEndSec": 3.8},
+            {"text": "这是昨晚失窃的母印。", "hintStartSec": 3.8, "hintEndSec": 6.5},
+        ]
+        s01_slots = align_subtitle_slots(0.0, 9.42, s01_items, s01_islands)
+        self.assertEqual(s01_slots, [(1.16, 3.49), (4.2, 5.73)])
+
+        # Case 2: acoustic islands without hints partition monotonically by character weight
+        s04_islands = [(0.71, 2.23), (2.55, 2.88), (5.23, 6.01)]
+        s04_items = [{"text": "你早就知道母印失窃了？"}, {"text": "对。"}]
+        s04_slots = align_subtitle_slots(10.0, 16.58, s04_items, s04_islands)
+        self.assertEqual(s04_slots, [(10.71, 12.88), (15.23, 16.01)])
+
+        # Case 3: fallback to even split when no usable acoustic islands exist
+        even_slots = align_subtitle_slots(0.0, 4.0, [{"text": "一"}, {"text": "二"}], [])
+        self.assertEqual(even_slots, [(0.0, 1.95), (2.0, 3.95)])
+
+    def test_clip_gain_db_and_equal_power_audio_crossfade(self) -> None:
+        cmd, total_dur = build_episode_ffmpeg_args(
+            ffmpeg="ffmpeg",
+            clips=[
+                EpisodeClipSpec(path=Path("s01.mp4"), duration_sec=4.0, has_audio=True, trim_start=0.0, trim_end=3.0, gain_db=2.0),
+                EpisodeClipSpec(path=Path("s02.mp4"), duration_sec=4.0, has_audio=True, trim_start=0.5, trim_end=3.5, gain_db=-1.5),
+            ],
+            output_path=Path("out.mp4"),
+            width=768,
+            height=1344,
+            fps=24.0,
+            keep_original_audio=True,
+            audio_crossfade_sec=0.04,
+            audio_limiter=False,
+        )
+        self.assertEqual(total_dur, 6.0)
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        # Zero-drift video concat + adelay/amix audio overlap
+        self.assertIn("concat=n=2:v=1:a=0[vcat]", fc)
+        self.assertIn("amix=inputs=3:duration=first:dropout_transition=0:normalize=0[acat]", fc)
+        self.assertIn("curve=qsin", fc)
+        self.assertIn("atrim=start=0.000:end=3.020", fc)
+        self.assertIn("atrim=start=0.480:end=3.500", fc)
+        self.assertIn("adelay=2980|2980", fc)
+        # Per-clip bounded linear gain: +2.0 dB ~= 1.259, -1.5 dB ~= 0.841
+        self.assertIn("volume=1.259", fc)
+        self.assertIn("volume=0.841", fc)
+
 
 if __name__ == "__main__":
     unittest.main()

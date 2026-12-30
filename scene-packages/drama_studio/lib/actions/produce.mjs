@@ -594,6 +594,15 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   // omit audio_references so H3 produces pure ambience/foley without speech).
   const audioRefsForPrompt = (() => {
     if (segmentAudioMode !== "native" || !prelimDialogueInfo.entries.length) return [];
+    const explicitIndices = prelimDialogueInfo.entries
+      .map((entry) => entry?.audio_index)
+      .filter((idx) => Number.isInteger(idx) && idx >= 1 && idx <= voiceRefEntries.length);
+    if (explicitIndices.length > 0) {
+      const hasUnindexedSpeaker = prelimDialogueInfo.entries.some(
+        (entry) => !Number.isInteger(entry?.audio_index) && entry?.speaker,
+      );
+      return hasUnindexedSpeaker ? voiceRefEntries : voiceRefEntries.slice(0, Math.max(...explicitIndices));
+    }
     const picked = [];
     const seen = new Set();
     for (const entry of prelimDialogueInfo.entries) {
@@ -1108,6 +1117,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       record.brief = brief;
       if (explicitBriefChanged && parsedBriefPanelBeats.length > 0) {
         record.panels = normalizeBriefPanelRecords(parsedBriefPanelBeats, segment);
+      }
+      if (beatsInfo.beatTimeline.length > 0) {
+        record.beatTimeline = beatsInfo.beatTimeline;
       }
       if (autoSplitPanelKeyframes && autoSplitPanelKeyframes.length > 0) {
         record.panel_keyframes = autoSplitPanelKeyframes;

@@ -94,6 +94,17 @@ export function deriveStableEntityId(ref, field = "character_assets", seriesName
   return `${prefix}_${hashStoreToken(basis).slice(0, 8)}`;
 }
 
+const ASSET_MEDIA_URL_RE = /^\/api\/v1\/(?:self\/)?assets\/([^/?#]+)\/versions\/(\d+)\/media(?:\?.*)?$/;
+
+function parseAssetMediaUrl(raw) {
+  if (typeof raw !== "string") return null;
+  const match = raw.trim().match(ASSET_MEDIA_URL_RE);
+  if (!match) return null;
+  const ver = Number(match[2]);
+  if (!Number.isInteger(ver) || ver < 1) return null;
+  return { assetId: match[1], assetVersion: ver, previewUrl: raw.trim() };
+}
+
 export function toCompactAssetRef(ref, fallbackName = "", options = {}) {
   if (!ref) return null;
   const { field = "", seriesName = "", voiceRef, voiceNote, voiceSampleText } = options || {};
@@ -101,13 +112,37 @@ export function toCompactAssetRef(ref, fallbackName = "", options = {}) {
   if (typeof ref === "string") {
     const trimmed = ref.trim();
     if (!trimmed) return null;
+    const parsed = parseAssetMediaUrl(trimmed);
     if (fallbackName || field || voiceRef !== undefined || voiceNote !== undefined || voiceSampleText !== undefined) {
-      out = { url: trimmed, ...(fallbackName ? { assetName: fallbackName } : {}) };
+      out = {
+        url: trimmed,
+        ...(parsed ? { assetId: parsed.assetId, assetVersion: parsed.assetVersion, previewUrl: parsed.previewUrl } : {}),
+        ...(fallbackName ? { assetName: fallbackName } : {}),
+      };
+    } else if (parsed) {
+      return {
+        assetId: parsed.assetId,
+        assetVersion: parsed.assetVersion,
+        previewUrl: parsed.previewUrl,
+        url: trimmed,
+      };
     } else {
       return trimmed;
     }
   } else if (typeof ref === "object") {
     out = { ...ref };
+    const parsed = parseAssetMediaUrl(out.previewUrl || out.url || "");
+    if (parsed) {
+      if (!out.assetId) out.assetId = parsed.assetId;
+      if (!Number.isInteger(Number(out.assetVersion)) || Number(out.assetVersion) < 1) {
+        out.assetVersion = parsed.assetVersion;
+      }
+      if (!out.previewUrl) out.previewUrl = parsed.previewUrl;
+    }
+    if (out.assetVersion !== undefined) {
+      const verNum = Number(out.assetVersion);
+      if (Number.isInteger(verNum) && verNum >= 1) out.assetVersion = verNum;
+    }
     if (fallbackName && !out.assetName && !out.name) out.assetName = fallbackName;
   } else {
     return null;

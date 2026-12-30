@@ -89,9 +89,14 @@ function resolveIncomingRefs(inputs, field, fallbackName, seriesName = "") {
       if (norm) out.push(norm);
     }
   } else if (inputs.asset_id && String(inputs.asset_id).trim()) {
+    const assetId = String(inputs.asset_id).trim();
+    const verRaw = Number(inputs.asset_version ?? inputs.assetVersion);
+    const assetVersion = Number.isInteger(verRaw) && verRaw >= 1 ? verRaw : 1;
     const norm = toCompactAssetRef(
       {
-        assetId: String(inputs.asset_id).trim(),
+        assetId,
+        assetVersion,
+        previewUrl: `/api/v1/assets/${assetId}/versions/${assetVersion}/media`,
         ...(fallbackName ? { assetName: fallbackName } : {}),
       },
       fallbackName,

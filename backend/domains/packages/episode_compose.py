@@ -17,6 +17,7 @@ class EpisodeClipSpec:
     j_cut_sec: float = 0.0
     l_cut_sec: float = 0.0
     keep_audio: bool | None = None
+    gain_db: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -402,6 +403,7 @@ def build_episode_ffmpeg_args(
     dub_tracks: list[EpisodeDubSpec] | None = None,
     audio_limiter: bool = True,
     room_tone: str = "none",
+    audio_crossfade_sec: float = 0.0,
     font_path: str | None = None,
     filter_script_path: Path | None = None,
 ) -> tuple[list[str], float]:
@@ -442,11 +444,14 @@ def build_episode_ffmpeg_args(
         (float(c.j_cut_sec or 0.0) > 0.0) or (float(c.l_cut_sec or 0.0) > 0.0)
         for c in clips
     )
+    safe_xfade = max(0.0, min(0.15, float(audio_crossfade_sec or 0.0)))
+    use_xfade_timeline = (not has_jl_cut) and safe_xfade > 0.0 and len(clips) > 1
 
     filters: list[str] = []
     concat_v_inputs: list[str] = []
     concat_va_inputs: list[str] = []
     jl_audio_labels: list[str] = []
+    xf_audio_labels: list[str] = []
     total_duration = 0.0
 
     for idx, clip in enumerate(clips):
@@ -465,19 +470,50 @@ def build_episode_ffmpeg_args(
         filters.append(v_chain)
         concat_v_inputs.append(f"[v{idx}]")
 
-        if not has_jl_cut:
+        clip_gain_db = max(-12.0, min(12.0, float(clip.gain_db or 0.0)))
+        clip_vol = max(0.0, min(4.0, float(original_volume) * (10.0 ** (clip_gain_db / 20.0))))
+
+        if use_xfade_timeline:
             keep_clip_audio = clip.has_audio and (keep_original_audio if clip.keep_audio is None else clip.keep_audio)
             if keep_clip_audio:
-                vol = max(0.0, min(3.0, float(original_volume)))
+                pad_left = min(safe_xfade * 0.5, start) if idx > 0 else 0.0
+                pad_right = (
+                    min(safe_xfade * 0.5, max(0.0, clip.duration_sec - end))
+                    if (idx < len(clips) - 1 and clip.duration_sec > 0)
+                    else 0.0
+                )
+                a_src_start = max(0.0, start - pad_left)
+                a_src_end = min(clip.duration_sec, end + pad_right) if clip.duration_sec > 0 else end + pad_right
+                a_dur = max(0.05, a_src_end - a_src_start)
+                a_timeline_start = max(0.0, v_start - pad_left)
+                delay_ms = max(0, int(round(a_timeline_start * 1000)))
+                fade_in_d = min(max(0.015, safe_xfade * 0.5 + (pad_left if pad_left > 0 else 0.0)), a_dur * 0.2)
+                fade_out_d = min(max(0.015, safe_xfade * 0.5 + (pad_right if pad_right > 0 else 0.0)), a_dur * 0.2)
+                fade_out_st = max(0.0, a_dur - fade_out_d)
+                a_chain = (
+                    f"[{idx}:a]"
+                    f"atrim=start={a_src_start:.3f}:end={a_src_end:.3f},asetpts=PTS-STARTPTS,"
+                    f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                    f"volume={clip_vol:.3f},"
+                    f"afade=t=in:st=0:d={fade_in_d:.3f}:curve=qsin,"
+                    f"afade=t=out:st={fade_out_st:.3f}:d={fade_out_d:.3f}:curve=qsin,"
+                    f"adelay={delay_ms}|{delay_ms}"
+                    f"[axf{idx}]"
+                )
+                filters.append(a_chain)
+                xf_audio_labels.append(f"[axf{idx}]")
+        elif not has_jl_cut:
+            keep_clip_audio = clip.has_audio and (keep_original_audio if clip.keep_audio is None else clip.keep_audio)
+            if keep_clip_audio:
                 fade_d = min(0.015, clip_dur * 0.2)
                 fade_out_st = max(0.0, clip_dur - fade_d)
                 a_chain = (
                     f"[{idx}:a]"
                     f"atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS,"
                     f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                    f"volume={vol:.3f},"
-                    f"afade=t=in:st=0:d={fade_d:.3f},"
-                    f"afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}"
+                    f"volume={clip_vol:.3f},"
+                    f"afade=t=in:st=0:d={fade_d:.3f}:curve=qsin,"
+                    f"afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}:curve=qsin"
                     f"[a{idx}]"
                 )
             else:
@@ -491,7 +527,6 @@ def build_episode_ffmpeg_args(
         else:
             keep_clip_audio = clip.has_audio and (keep_original_audio if clip.keep_audio is None else clip.keep_audio)
             if keep_clip_audio:
-                vol = max(0.0, min(3.0, float(original_volume)))
                 a_timeline_start, a_src_start, a_src_end, a_dur = _episode_jl_audio_bounds(clip, start, end, v_start)
                 delay_ms = max(0, int(round(a_timeline_start * 1000)))
                 fade_d = min(0.015, a_dur * 0.2)
@@ -500,16 +535,28 @@ def build_episode_ffmpeg_args(
                     f"[{idx}:a]"
                     f"atrim=start={a_src_start:.3f}:end={a_src_end:.3f},asetpts=PTS-STARTPTS,"
                     f"aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                    f"volume={vol:.3f},"
-                    f"afade=t=in:st=0:d={fade_d:.3f},"
-                    f"afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f},"
+                    f"volume={clip_vol:.3f},"
+                    f"afade=t=in:st=0:d={fade_d:.3f}:curve=qsin,"
+                    f"afade=t=out:st={fade_out_st:.3f}:d={fade_d:.3f}:curve=qsin,"
                     f"adelay={delay_ms}|{delay_ms}"
                     f"[ajl{idx}]"
                 )
                 filters.append(a_chain)
                 jl_audio_labels.append(f"[ajl{idx}]")
 
-    if not has_jl_cut:
+    if use_xfade_timeline:
+        filters.append(f"{''.join(concat_v_inputs)}concat=n={len(clips)}:v=1:a=0[vcat]")
+        filters.append(
+            f"anullsrc=r=48000:cl=stereo,atrim=start=0:duration={total_duration:.3f},asetpts=PTS-STARTPTS[abase]"
+        )
+        if xf_audio_labels:
+            all_xf = ["[abase]", *xf_audio_labels]
+            filters.append(
+                f"{''.join(all_xf)}amix=inputs={len(all_xf)}:duration=first:dropout_transition=0:normalize=0[acat]"
+            )
+        else:
+            filters.append("[abase]acopy[acat]")
+    elif not has_jl_cut:
         filters.append(f"{''.join(concat_va_inputs)}concat=n={len(clips)}:v=1:a=1[vcat][acat]")
     else:
         filters.append(f"{''.join(concat_v_inputs)}concat=n={len(clips)}:v=1:a=0[vcat]")
