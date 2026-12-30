@@ -11,6 +11,11 @@ from typing import Any
 from backend.core.errors import ApiError
 from backend.engine.archived_media import resolve_or_fetch_media_file
 from backend.engine.contracts import GpuMode, ProviderContext, ProviderOutcome
+from backend.engine.gpu_vram import (
+    GpuVramRequirement,
+    estimate_model_vram_mb,
+    format_process_stderr_detail,
+)
 
 from .common import _MUSIC_BACKENDS, _provider_failure, _safe_provider_message
 from .direct_llm import DirectLlmProvider
@@ -92,6 +97,44 @@ class AudioCppAsrProvider:
         value["timeoutSeconds"] = timeout
         return value
 
+    async def gpu_vram_requirement(
+        self, config: dict[str, Any], inputs: dict[str, Any]
+    ) -> GpuVramRequirement | None:
+        del inputs
+        try:
+            settings = await self._settings_snapshot()
+        except ApiError:
+            return None
+        backend = settings["backend"].strip().lower()
+        if backend == "cpu":
+            return GpuVramRequirement(
+                device=None,
+                required_mb=0,
+                allow_skip_yield=True,
+                retry_on_oom=False,
+                cpu_only=True,
+                label="audiocpp_asr:cpu",
+            )
+        if backend not in {"cuda", "best"}:
+            return GpuVramRequirement(
+                device=None,
+                required_mb=None,
+                allow_skip_yield=False,
+                retry_on_oom=False,
+                label=f"audiocpp_asr:{backend}",
+            )
+        family = str(config.get("family") or settings["defaultFamily"] or "asr").strip()
+        required_mb = estimate_model_vram_mb(
+            settings["modelPath"].strip(), multiplier=1.4, overhead_mb=512, min_mb=1024
+        )
+        return GpuVramRequirement(
+            device=settings["device"],
+            required_mb=required_mb,
+            allow_skip_yield=required_mb is not None,
+            retry_on_oom=required_mb is not None,
+            label=f"audiocpp_asr:{family}",
+        )
+
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
         try:
             await self.validate_config(ctx.config)
@@ -170,7 +213,9 @@ class AudioCppAsrProvider:
                 if ctx.cancel_event.is_set():
                     return _provider_failure("RUN_CANCELLED", "audio.cpp ASR 任务已取消")
                 if returncode != 0:
-                    detail = _safe_provider_message(stderr.decode("utf-8", "replace"))
+                    detail = format_process_stderr_detail(
+                        stderr.decode("utf-8", "replace"), _safe_provider_message
+                    )
                     return _provider_failure("AUDIOCPP_ASR_PROCESS_FAILED", f"audio.cpp ASR 失败（exit {returncode}）：{detail}")
                 if not text_out.is_file():
                     raise ApiError(502, "AUDIOCPP_ASR_INVALID_OUTPUT", "audio.cpp ASR 未在预期路径生成转写文本")

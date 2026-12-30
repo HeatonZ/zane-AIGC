@@ -19,6 +19,11 @@ from backend.core.errors import ApiError
 from backend.core.logging import log
 from backend.engine.archived_media import media_items, resolve_or_fetch_media_file
 from backend.engine.contracts import GpuMode, ProviderContext, ProviderOutcome
+from backend.engine.gpu_vram import (
+    GpuVramRequirement,
+    estimate_model_vram_mb,
+    format_process_stderr_detail,
+)
 
 from .common import _MUSIC_BACKENDS, _media_value, _provider_failure, _safe_provider_message
 from .video_postproc import run_process
@@ -98,6 +103,70 @@ class MusicProvider:
     @staticmethod
     def _is_valid_wav(data: bytes) -> bool:
         return len(data) > 44 and data[:4] == b"RIFF" and data[8:12] == b"WAVE"
+
+    async def gpu_vram_requirement(
+        self, config: dict[str, Any], inputs: dict[str, Any]
+    ) -> GpuVramRequirement | None:
+        try:
+            settings = await self._settings_snapshot()
+        except ApiError:
+            return None
+        backend = str(settings.get("backend") or "cuda").strip().lower()
+        if backend == "cpu":
+            return GpuVramRequirement(
+                device=None,
+                required_mb=0,
+                allow_skip_yield=True,
+                retry_on_oom=False,
+                cpu_only=True,
+                label="music:cpu",
+            )
+        if backend not in {"cuda", "best"}:
+            return GpuVramRequirement(
+                device=None,
+                required_mb=None,
+                allow_skip_yield=False,
+                retry_on_oom=False,
+                label=f"music:{backend}",
+            )
+        raw_duration = inputs.get("duration_seconds")
+        if raw_duration in (None, ""):
+            raw_duration = inputs.get("duration")
+        if raw_duration in (None, ""):
+            raw_duration = config.get("durationSeconds")
+        if raw_duration in (None, ""):
+            raw_duration = settings.get("defaultDurationSeconds")
+        if raw_duration in (None, ""):
+            duration_sec = 30.0
+        elif isinstance(raw_duration, bool):
+            duration_sec = 60.0
+        else:
+            try:
+                duration_sec = float(raw_duration)
+            except (TypeError, ValueError):
+                duration_sec = 60.0
+        if not math.isfinite(duration_sec):
+            duration_sec = 60.0
+        duration_sec = min(600.0, max(5.0, duration_sec))
+        extra_duration_mb = int(math.ceil(duration_sec * 8.0))
+        required_mb = estimate_model_vram_mb(
+            str(settings.get("modelPath") or "").strip(),
+            multiplier=1.45,
+            overhead_mb=1024 + extra_duration_mb,
+            min_mb=2048,
+        )
+        raw_device = settings.get("device")
+        try:
+            device = 0 if raw_device is None or isinstance(raw_device, bool) else int(raw_device)
+        except (TypeError, ValueError):
+            device = None
+        return GpuVramRequirement(
+            device=device,
+            required_mb=required_mb,
+            allow_skip_yield=device is not None and required_mb is not None,
+            retry_on_oom=device is not None and required_mb is not None,
+            label="music:ace_step",
+        )
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
         try:
@@ -275,7 +344,9 @@ class MusicProvider:
                     return _provider_failure(str(err.code), _safe_provider_message(err.message))
 
                 if returncode != 0:
-                    detail = _safe_provider_message(stderr.decode("utf-8", "replace").strip())
+                    detail = format_process_stderr_detail(
+                        stderr.decode("utf-8", "replace").strip(), _safe_provider_message
+                    )
                     return _provider_failure(
                         "MUSIC_PROCESS_FAILED",
                         f"audio.cpp 音乐生成失败（exit {returncode}）{f'：{detail}' if detail else ''}",
