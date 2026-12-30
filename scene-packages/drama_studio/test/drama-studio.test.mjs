@@ -2085,12 +2085,13 @@ describe("drama_studio full pipeline", () => {
     expect(vCall1.inputValues.first_frame[0].assetId).toBe("kf-s01");
     expect(vCall1.inputValues.references).toBeUndefined();
     expect(vCall1.inputValues.prompt).toContain("【单镜头关键帧首帧硬锁定（I2V 高精度保脸模式）】");
-    expect(vCall1.inputValues.prompt).toContain("【3 秒单镜头快切纪律】");
+    expect(vCall1.inputValues.prompt).toContain("【3 秒单镜头纪律】");
+    expect(vCall1.inputValues.prompt).not.toContain("起手即进入高张力表演");
     expect(s01.outputs.receipt.firstFrameSource).toBe("keyframe");
-    expect(s01.outputs.receipt.shotMode).toBe("fast_cut");
+    expect(s01.outputs.receipt.shotMode).toBe("standard");
     expect(s01.outputs.receipt.mode).toBe("I2VA");
 
-    await pkg.run({
+    const s02 = await pkg.run({
       action: "run_segment",
       inputs: {
         series: "精品母图快切测试剧",
@@ -2098,9 +2099,13 @@ describe("drama_studio full pipeline", () => {
         segment: "s02",
         brief: "林晚甩出红章黑卡砸在桌面，反派呆滞",
         target_seconds: 3,
+        shot_mode: "fast_cut",
       },
       runId: "pro-6",
     });
+    const vCall2 = mock.sceneCalls.filter(c => c.scene === "video")[1];
+    expect(vCall2.inputValues.prompt).toContain("【3 秒单镜头快切纪律】");
+    expect(s02.outputs.receipt.shotMode).toBe("fast_cut");
 
     // 4. assemble_episode：按段号与相对偏移精准换算 SFX 成片时间轴（含 clips 裁切）
     const asm = await pkg.run({

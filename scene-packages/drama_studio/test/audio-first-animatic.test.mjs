@@ -53,6 +53,16 @@ async function seedEpisode({ series, segments = {}, characters = [], sceneAssets
 
 describe("Audio-First segment pre-dubbing & animatic", () => {
   test("recommendedSecondsForAudio picks smallest valid grid covering audio + pad", () => {
+    const short1 = recommendedSecondsForAudio(0.9, { padSec: 0.4, leadInSec: 0.25 });
+    expect(short1.overflow).toBe(false);
+    expect(short1.targetSeconds).toBe(1);
+    expect(frameDuration(1)).toBeGreaterThanOrEqual(1.55);
+
+    const short2 = recommendedSecondsForAudio(1.4, { padSec: 0.4, leadInSec: 0.25 });
+    expect(short2.overflow).toBe(false);
+    expect(short2.targetSeconds).toBe(2);
+    expect(frameDuration(2)).toBeGreaterThanOrEqual(2.05);
+
     const r = recommendedSecondsForAudio(4.2, { padSec: 0.4 });
     expect(r.overflow).toBe(false);
     expect(frameDuration(r.targetSeconds)).toBeGreaterThanOrEqual(4.6);
