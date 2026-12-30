@@ -67,6 +67,9 @@ export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
   const badges = [{ label: meta.label, tone: "accent" }];
   if (frameId) badges.push({ label: frameId, tone: "neutral" });
   if (outputs.reusedVoice === true) badges.push({ label: "复用旁白", tone: "ok" });
+  if (receipt.exportBackend === "vox" || outputs.exportBackend === "vox") {
+    badges.push({ label: "Vox 动效渲染", tone: "accent" });
+  }
   if (receipt.visualVerified === true) {
     badges.push({ label: "画面已核验", tone: "ok" });
   } else if (receipt.visualVerified === false) {
@@ -140,6 +143,12 @@ export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
 
   const receiptItems = [];
   pushField(receiptItems, "执行模式", receipt.mode);
+  pushField(receiptItems, "合成后端", receipt.exportBackend || outputs.exportBackend);
+  pushField(receiptItems, "Vox 模板版本", receipt.templateVersion || outputs.templateVersion);
+  if (receipt.integratedLufs !== undefined) pushField(receiptItems, "响度 (LUFS)", `${receipt.integratedLufs} LUFS`);
+  if (receipt.truePeakDbfs !== undefined) pushField(receiptItems, "真峰值 (dBFS)", `${receipt.truePeakDbfs} dBFS`);
+  if (receipt.blackFrameCount !== undefined) pushField(receiptItems, "黑帧数", receipt.blackFrameCount);
+  pushField(receiptItems, "回退原因", receipt.exportFallbackReason || outputs.exportFallbackReason);
   if (receipt.imageCount !== undefined) pushField(receiptItems, "分镜数量", receipt.imageCount);
   if (receipt.frameCount !== undefined) pushField(receiptItems, "本次出图数", receipt.frameCount);
   if (receipt.propRefCount !== undefined && receipt.propRefCount > 0) pushField(receiptItems, "绑定道具数", receipt.propRefCount);

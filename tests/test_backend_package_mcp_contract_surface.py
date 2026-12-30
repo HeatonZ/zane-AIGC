@@ -102,10 +102,12 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # voice_lead_in_sec (default 0.25s) added to render_voice_tracks / produce_segment and
     # voice_tail_pad_sec default updated to 0.35s (0.65s final-shot hold); refresh projected_actions/combined only.
     # room_tone select added to assemble_episode / export_editing_plan; refresh projected_actions/combined only.
-    "combined": "c30688c44fc43c980557d2b2c1c93b26aebaae8663068da014d248eb69627a9f",
+    # story_video v3.12.0 adds 3 native Vox presets, export_backend (ffmpeg/vox), export_backend_fallback,
+    # bgm_sidechain, vox_narration_pacing, and vox_spec; refresh projected_actions/projected_resources/combined.
+    "combined": "68f42c39a4187048565b4227de36289838fff853398505783df5322e6cecd4f3",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "bd86a25409244a47a555a8a0f1e3425aeff734c02a41d8491135e0334325eb59",
-    "projected_resources": "7b93c39ed9eeeaff2c029b4c87574b7d4042fd208bd41e60d61bb64b47162fcd",
+    "projected_actions": "8a97024bae45e051a35e7561a92079d419c306bc266d4c553d00b0e6daa8ae45",
+    "projected_resources": "e30b75e3351bea60a2ff58fd6fedd29eaceaac2f2d1a83e296829648968be9aa",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
 BASELINE_HTTP_DIGESTS: dict[str, str] = {

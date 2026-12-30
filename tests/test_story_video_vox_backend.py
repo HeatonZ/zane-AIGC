@@ -1,0 +1,306 @@
+"""Unit tests for native Vox backend (vox_audio, vox_assets, vox_backend, sidechain compose)."""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import shutil
+import tempfile
+import unittest
+from unittest.mock import patch
+import wave
+
+import numpy as np
+from PIL import Image
+
+from backend.core.errors import ApiError
+from backend.domains.packages.story_video_compose import build_story_ffmpeg_args
+from backend.domains.packages.vox_assets import (
+    extract_alpha_cutout,
+    make_depth_pair,
+    make_grain_tile,
+    prepare_full_frame,
+)
+from backend.domains.packages.vox_audio import (
+    generate_vox_sfx_pack,
+    parse_ebur128_stats,
+    prepare_vox_narration,
+)
+from backend.domains.packages.vox_backend import (
+    VOX_TEMPLATE_VERSION,
+    build_auto_vox_spec,
+    render_vox_video,
+    resolve_spec_assets,
+)
+
+
+def _write_test_wav(path: Path, sr: int = 48000) -> None:
+    """Create a 3-sentence WAV with generous silence gaps."""
+    tone = lambda freq, sec: (0.4 * np.sin(2.0 * np.pi * freq * np.arange(int(sec * sr)) / sr)).astype(np.float32)
+    sil = lambda sec: np.zeros(int(sec * sr), dtype=np.float32)
+    audio = np.concatenate([tone(320.0, 0.4), sil(0.9), tone(400.0, 0.4), sil(0.9), tone(480.0, 0.4)])
+    pcm = np.clip(audio * 32767.0, -32768, 32767).astype(np.int16)
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(pcm.tobytes())
+
+
+class StoryVideoVoxBackendTests(unittest.IsolatedAsyncioTestCase):
+    def test_generate_vox_sfx_pack_produces_12_clean_wavs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            sfx_dir = Path(tmp) / "sfx"
+            paths = generate_vox_sfx_pack(sfx_dir)
+            self.assertEqual(len(paths), 12)
+            for name, p in paths.items():
+                self.assertTrue(p.is_file() and p.stat().st_size > 1000, name)
+                with wave.open(str(p), "rb") as wf:
+                    self.assertEqual(wf.getframerate(), 48000)
+                    raw = wf.readframes(wf.getnframes())
+                    samples = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+                    self.assertFalse(np.isnan(samples).any(), name)
+                    self.assertGreater(float(np.max(np.abs(samples))), 0.05, name)
+
+    def test_prepare_vox_narration_tightens_dead_air_and_keeps_elderly_pauses(self) -> None:
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            self.skipTest("ffmpeg not installed in PATH")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src = root / "raw.wav"
+            dst = root / "paced.wav"
+            _write_test_wav(src)
+            timings = prepare_vox_narration(ffmpeg, src, dst, fps=25, max_gap=0.48, dramatic_sentences={2}, dramatic_gap=0.65)
+            self.assertTrue(dst.is_file())
+            self.assertEqual(timings["segmentCount"], 3)
+            # 0.9s gaps tightened to ~0.65s (dramatic sentence 2) and ~0.48s (normal sentence 3)
+            self.assertAlmostEqual(timings["segments"][0]["gapAfterSec"], 0.65, delta=0.05)
+            self.assertAlmostEqual(timings["segments"][1]["gapAfterSec"], 0.48, delta=0.05)
+            self.assertGreater(timings["totalFrames"], 25)
+
+    def test_parse_ebur128_stats(self) -> None:
+        sample = """
+        [Parsed_ebur128_0] Summary:
+          Integrated loudness:
+            I:         -16.2 LUFS
+          True peak:
+            Peak:       -1.3 dBFS
+        """
+        lufs, tp = parse_ebur128_stats(sample)
+        self.assertEqual(lufs, -16.2)
+        self.assertEqual(tp, -1.3)
+
+    def test_ffmpeg_compose_supports_optional_bgm_sidechain(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script_no_sc = root / "no_sc.ffscript"
+            build_story_ffmpeg_args(
+                ffmpeg="ffmpeg",
+                image_paths=[root / "f1.png"],
+                image_durations=[2.0],
+                narration_paths=[root / "v.wav"],
+                bgm_path=root / "bgm.wav",
+                bgm_volume=0.25,
+                total_duration=2.0,
+                width=720,
+                height=1280,
+                fps=25,
+                motion="cinematic",
+                transition="cut",
+                ass_filename=None,
+                output_path=root / "a.mp4",
+                filter_script_path=script_no_sc,
+                bgm_sidechain=False,
+            )
+            self.assertNotIn("sidechaincompress", script_no_sc.read_text(encoding="utf-8"))
+
+            script_sc = root / "sc.ffscript"
+            build_story_ffmpeg_args(
+                ffmpeg="ffmpeg",
+                image_paths=[root / "f1.png"],
+                image_durations=[2.0],
+                narration_paths=[root / "v.wav"],
+                bgm_path=root / "bgm.wav",
+                bgm_volume=0.25,
+                total_duration=2.0,
+                width=720,
+                height=1280,
+                fps=25,
+                motion="cinematic",
+                transition="cut",
+                ass_filename=None,
+                output_path=root / "b.mp4",
+                filter_script_path=script_sc,
+                bgm_sidechain=True,
+            )
+            self.assertIn("sidechaincompress=threshold=0.025:ratio=7.5:attack=15:release=420:makeup=1", script_sc.read_text(encoding="utf-8"))
+
+    def test_vox_assets_pure_pil_pipeline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Studio light backdrop with centered dark square prop
+            arr = np.full((300, 300, 3), [244, 241, 234], dtype=np.uint8)
+            arr[80:220, 90:210] = [180, 120, 40]
+            src = root / "prop.png"
+            Image.fromarray(arr, mode="RGB").save(src)
+
+            grain = make_grain_tile(root / "grain.png", width=64, height=96)
+            self.assertTrue(grain.is_file())
+
+            full = prepare_full_frame(src, root / "full.png", width=180, height=320)
+            with Image.open(full) as full_im:
+                self.assertEqual(full_im.size, (180, 320))
+
+            cutout = extract_alpha_cutout(src, root / "cutout.png", target_h=120)
+            with Image.open(cutout) as cut_im:
+                self.assertEqual(cut_im.mode, "RGBA")
+                self.assertEqual(cut_im.height, 120)
+
+            # Pre-transparent RGBA PNGs must keep their alpha channel untouched
+            rgba_arr = np.zeros((160, 160, 4), dtype=np.uint8)
+            rgba_arr[30:130, 40:120] = [210, 160, 50, 255]
+            rgba_src = root / "rgba_prop.png"
+            Image.fromarray(rgba_arr, mode="RGBA").save(rgba_src)
+            rgba_out = extract_alpha_cutout(rgba_src, root / "rgba_cutout.png", target_h=100)
+            with Image.open(rgba_out) as rc:
+                self.assertEqual(rc.mode, "RGBA")
+                self.assertEqual(rc.getpixel((0, 0))[3], 255)  # tightly cropped
+                self.assertEqual(rc.size, (80, 100))
+
+            fg, bg = make_depth_pair(src, root / "fg.png", root / "bg.png", width=180, height=320)
+            with Image.open(fg) as fg_im:
+                self.assertEqual(fg_im.mode, "RGBA")
+            with Image.open(bg) as bg_im:
+                self.assertEqual(bg_im.size, (180, 320))
+
+    def test_build_auto_vox_spec_is_eye_friendly_and_complete(self) -> None:
+        spec = build_auto_vox_spec(
+            title="测试拆局",
+            fps=25,
+            total_frames=250,
+            width=1080,
+            height=1920,
+            frame_ids=["f01", "f02", "f03", "f04"],
+            frame_texts=["第一句", "第二句", "第三句", "第四句"],
+            prop_names=["brass_weight"],
+            cue_texts=["第一句", "第二句", "第三句", "第四句"],
+            has_bgm=True,
+            bgm_volume=0.30,
+            bgm_sidechain=True,
+            style_preset="Vox报刊拼贴",
+        )
+        self.assertEqual(spec["confetti"]["enabled"], False)
+        self.assertTrue(spec["bgmSidechain"])
+        self.assertEqual(spec["shots"][0]["kind"], "hook_25d")
+        self.assertEqual(spec["shots"][-1]["kind"], "scrapbook_ending")
+        self.assertEqual(sum(s["dur"] for s in spec["shots"]), 250)
+        for s in spec["shots"]:
+            self.assertNotIn("shakeAt", s)
+        self.assertTrue(any(s.get("props") for s in spec["shots"]))
+
+    def test_resolve_spec_assets_expands_logical_refs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            src_img = root / "src.png"
+            Image.new("RGB", (200, 300), (120, 60, 40)).save(src_img)
+            active = root / "active"
+            active.mkdir()
+            spec = {
+                "shots": [
+                    {"id": "s1", "src": "frame:f01", "props": [{"src": "prop:weight"}]},
+                ],
+            }
+            resolved = resolve_spec_assets(
+                spec,
+                frame_map={"f01": src_img},
+                prop_map={"weight": src_img},
+                active_dir=active,
+                width=180,
+                height=320,
+            )
+            self.assertEqual(resolved["shots"][0]["src"], "full/f01.png")
+            self.assertEqual(resolved["shots"][0]["props"][0]["src"], "props/weight.png")
+            self.assertTrue((active / "full/f01.png").is_file())
+            self.assertTrue((active / "props/weight.png").is_file())
+
+    async def test_render_vox_video_fails_closed_when_remotion_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch("backend.domains.packages.vox_backend.resolve_vox_remotion_dir", return_value=None):
+                with self.assertRaises(ApiError) as ctx:
+                    await render_vox_video(
+                        ffmpeg="ffmpeg",
+                        image_paths=[],
+                        frame_ids=[],
+                        frame_texts=[],
+                        narration_paths=[root / "n.wav"],
+                        bgm_path=None,
+                        prop_paths={},
+                        cue_texts=[],
+                        output_path=root / "out.mp4",
+                        work_dir=root,
+                    )
+            self.assertEqual(ctx.exception.code, "VOX_BACKEND_UNAVAILABLE")
+
+    async def test_render_vox_video_invokes_remotion_with_isolated_props_and_public_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_rem = root / "remotion"
+            (fake_rem / "node_modules" / ".bin").mkdir(parents=True)
+            (fake_rem / "node_modules" / ".bin" / "remotion.cmd").write_text("@echo off\n", encoding="utf-8")
+            img = root / "f01.png"
+            Image.new("RGB", (200, 300), (200, 180, 150)).save(img)
+            narr = root / "n.wav"
+            _write_test_wav(narr)
+            captured_cmds: list[list[str]] = []
+
+            async def fake_run_process(cmd, cwd=None, timeout_seconds=None):
+                captured_cmds.append(list(cmd))
+                # Write fake wav for ffmpeg transcode and fake mp4 for remotion render
+                if cmd and cmd[-1].endswith("narration.wav"):
+                    Path(cmd[-1]).write_bytes(narr.read_bytes())
+                for token in cmd:
+                    if token.endswith("vox_raw.mp4"):
+                        Path(token).write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+                return 0, b"", b""
+
+            async def fake_mix(*args, **kwargs):
+                Path(args[4]).write_bytes(b"\x00\x00\x00\x18ftypmp42final")
+                return {"integratedLufs": -16.1, "truePeakDbfs": -1.4, "blackFrameCount": 0}
+
+            with patch("backend.domains.packages.vox_backend.resolve_vox_remotion_dir", return_value=fake_rem), \
+                 patch("backend.domains.packages.vox_backend.run_process", side_effect=fake_run_process), \
+                 patch("backend.domains.packages.vox_backend.mix_vox_master_audio", side_effect=fake_mix):
+                result = await render_vox_video(
+                    ffmpeg="ffmpeg",
+                    image_paths=[img],
+                    frame_ids=["f01"],
+                    frame_texts=["第一句文案"],
+                    narration_paths=[narr],
+                    bgm_path=None,
+                    prop_paths={},
+                    cue_texts=["第一句文案"],
+                    output_path=root / "final.mp4",
+                    work_dir=root / "work",
+                    width=180,
+                    height=320,
+                    fps=25,
+                    vox_narration_pacing=False,
+                    title="单镜测试",
+                    style_preset="Vox报刊拼贴",
+                )
+            # Verify remotion was called with isolated --props and --public-dir
+            rem_cmd = [c for c in captured_cmds if "vox_entry.ts" in " ".join(c)][0]
+            self.assertTrue(any(t.startswith("--props=") for t in rem_cmd))
+            self.assertTrue(any(t.startswith("--public-dir=") for t in rem_cmd))
+            props_path = Path([t.split("=", 1)[1] for t in rem_cmd if t.startswith("--props=")][0])
+            props_data = json.loads(props_path.read_text(encoding="utf-8"))
+            self.assertEqual(props_data["spec"]["shots"][0]["kind"], "hook_25d")
+            self.assertEqual(result["exportBackend"], "vox")
+            self.assertEqual(result["templateVersion"], VOX_TEMPLATE_VERSION)
+            self.assertEqual(result["integratedLufs"], -16.1)
+
+
+if __name__ == "__main__":
+    unittest.main()

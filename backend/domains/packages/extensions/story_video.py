@@ -28,7 +28,7 @@ LEGACY_ACTION_LABELS: dict[str, str] = {
 
 _STORY_VIDEO_INPUT_COMPATIBILITY = InputCompatibilityPolicy(
     default_action="create_story_video",
-    json_text_fields=frozenset({"storyboard_frames", "character_names", "prop_names"}),
+    json_text_fields=frozenset({"storyboard_frames", "character_names", "prop_names", "vox_spec"}),
     ratio_fields=frozenset({"ratio", "cover_ratio"}),
 )
 

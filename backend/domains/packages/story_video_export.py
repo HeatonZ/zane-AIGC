@@ -19,6 +19,7 @@ from .story_video_compose import (
     distribute_cue_timings,
     resolve_canvas_dimensions,
 )
+from .vox_backend import render_vox_video
 
 STORY_VIDEO_FILENAME = "story.mp4"
 _STORY_COMPOSE_TIMEOUT_SECONDS = 1200
@@ -56,6 +57,17 @@ async def compose_story_video_export(
     except (TypeError, ValueError):
         bgm_volume = 0.18
     bgm_volume = max(0.02, min(0.8, bgm_volume))
+    export_backend = str(plan.get("exportBackend") or "ffmpeg").strip().lower()
+    if export_backend not in ("ffmpeg", "vox"):
+        export_backend = "ffmpeg"
+    export_fallback = str(plan.get("exportBackendFallback") or "none").strip().lower()
+    if export_fallback not in ("none", "ffmpeg"):
+        export_fallback = "none"
+    bgm_sidechain = bool(plan.get("bgmSidechain", export_backend == "vox"))
+    vox_narration_pacing = bool(plan.get("voxNarrationPacing", True))
+    vox_spec = plan.get("voxSpec") if isinstance(plan.get("voxSpec"), dict) else None
+    export_fallback_reason: str | None = None
+    vox_result: dict[str, Any] | None = None
 
     ffmpeg = await runtime._ffmpeg_path()
     target = runtime._export_path(execution.package_run_id, STORY_VIDEO_FILENAME)
@@ -91,6 +103,74 @@ async def compose_story_video_export(
 
         # Build subtitle cues
         raw_cues = plan.get("cues")
+        cue_texts: list[str] = []
+        if isinstance(raw_cues, list):
+            for entry in raw_cues:
+                t = str(entry.get("text") if isinstance(entry, dict) else entry or "").strip()
+                if t:
+                    cue_texts.append(t)
+
+        # Native Remotion Vox rendering path when exportBackend == "vox"
+        if export_backend == "vox":
+            raw_frame_ids = plan.get("frameIds") if isinstance(plan.get("frameIds"), list) else []
+            frame_ids = [
+                str(raw_frame_ids[i] if i < len(raw_frame_ids) and raw_frame_ids[i] else f"f{i + 1:02d}").strip()
+                for i in range(len(image_paths))
+            ]
+            raw_frame_texts = plan.get("frameTexts") if isinstance(plan.get("frameTexts"), list) else []
+            frame_texts = [str(t or "").strip() for t in raw_frame_texts]
+            prop_paths: dict[str, Path] = {}
+            raw_props = plan.get("propAssets")
+            if isinstance(raw_props, list):
+                for p_idx, item in enumerate(raw_props):
+                    p_name = (
+                        str(item.get("assetName") or item.get("name") or f"prop_{p_idx + 1}").strip()
+                        if isinstance(item, dict)
+                        else f"prop_{p_idx + 1}"
+                    )
+                    prop_paths[p_name] = await runtime._materialize_story_media(
+                        item, "image", execution, work_dir, f"prop-{p_idx + 1}"
+                    )
+            try:
+                vox_result = await render_vox_video(
+                    ffmpeg=ffmpeg,
+                    image_paths=image_paths,
+                    frame_ids=frame_ids,
+                    frame_texts=frame_texts,
+                    narration_paths=narration_paths,
+                    bgm_path=bgm_path,
+                    prop_paths=prop_paths,
+                    cue_texts=cue_texts,
+                    output_path=temp,
+                    work_dir=work_dir,
+                    width=width,
+                    height=height,
+                    fps=max(12, min(60, int(plan.get("fps") or 25))),
+                    bgm_volume=bgm_volume if bgm_volume != 0.18 else 0.30,
+                    bgm_sidechain=bgm_sidechain,
+                    vox_narration_pacing=vox_narration_pacing,
+                    vox_spec=vox_spec,
+                    title=str(plan.get("storyTitle") or "").strip(),
+                    style_preset=str(plan.get("stylePreset") or "").strip(),
+                    timeout_seconds=_STORY_COMPOSE_TIMEOUT_SECONDS,
+                )
+            except ApiError as exc:
+                if exc.code == "VOX_BACKEND_UNAVAILABLE" and export_fallback == "ffmpeg":
+                    export_fallback_reason = exc.message
+                    export_backend = "ffmpeg"
+                    vox_result = None
+                else:
+                    raise
+
+        if vox_result is not None:
+            with temp.open("rb") as handle:
+                head = handle.read(12)
+            if b"ftyp" not in head:
+                raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", "Vox Remotion 输出不是有效的 MP4")
+            os.replace(temp, target)
+            url = f"/api/v1/self/packages/{execution.package_id}/runs/{execution.package_run_id}/export"
+            return {"url": url, **vox_result}
+
         cues: list[SubtitleCue] = []
         if isinstance(raw_cues, list) and raw_cues:
             if len(raw_cues) == len(narration_durs) and len(narration_durs) > 1:
@@ -155,6 +235,7 @@ async def compose_story_video_export(
             ass_filename=ass_filename,
             output_path=temp,
             filter_script_path=work_dir / "story_filter.ffscript",
+            bgm_sidechain=bgm_sidechain,
         )
         code, _stdout, stderr = await run_process(
             cmd, cwd=work_dir, timeout_seconds=_STORY_COMPOSE_TIMEOUT_SECONDS
@@ -183,4 +264,6 @@ async def compose_story_video_export(
         "burnSubtitles": subtitle_burn,
         "cues": [{"start": c.start, "end": c.end, "text": c.text} for c in cues],
         "hasBgm": bgm_path is not None,
+        "exportBackend": "ffmpeg",
+        **({"exportFallbackReason": export_fallback_reason} if export_fallback_reason else {}),
     }

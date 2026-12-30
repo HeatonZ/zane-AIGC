@@ -16,8 +16,11 @@ import {
   loadDoc,
   mergeAssetList,
   normalizeBool,
+  normalizeExportBackend,
+  normalizeExportBackendFallback,
   normalizeMpOption,
   normalizeRatioOption,
+  normalizeVoxSpec,
   resolveInheritedContext,
   safeId,
   seriesStoreKey,
@@ -102,6 +105,21 @@ function applyStoryFields(doc, seriesDoc, inputs) {
   if (inputs.bgm_prompt !== undefined) doc.bgm_prompt = String(inputs.bgm_prompt ?? "").trim();
   if (inputs.bgm_volume !== undefined && Number.isFinite(Number(inputs.bgm_volume))) {
     doc.bgm_volume = Math.max(0.05, Math.min(0.5, Number(inputs.bgm_volume)));
+  }
+  if (inputs.bgm_sidechain !== undefined && inputs.bgm_sidechain !== null && inputs.bgm_sidechain !== "") {
+    doc.bgm_sidechain = normalizeBool(inputs.bgm_sidechain, false);
+  }
+  if (inputs.export_backend !== undefined && String(inputs.export_backend).trim()) {
+    doc.export_backend = normalizeExportBackend(inputs.export_backend, "ffmpeg");
+  }
+  if (inputs.export_backend_fallback !== undefined && String(inputs.export_backend_fallback).trim()) {
+    doc.export_backend_fallback = normalizeExportBackendFallback(inputs.export_backend_fallback, "none");
+  }
+  if (inputs.vox_narration_pacing !== undefined && inputs.vox_narration_pacing !== null && inputs.vox_narration_pacing !== "") {
+    doc.vox_narration_pacing = normalizeBool(inputs.vox_narration_pacing, true);
+  }
+  if (inputs.vox_spec !== undefined && inputs.vox_spec !== null && String(inputs.vox_spec).trim() !== "") {
+    doc.vox_spec = normalizeVoxSpec(inputs.vox_spec);
   }
   if (inputs.motion !== undefined && String(inputs.motion).trim()) doc.motion = String(inputs.motion).trim();
   if (inputs.transition !== undefined && String(inputs.transition).trim()) {

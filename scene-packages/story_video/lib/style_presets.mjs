@@ -13,6 +13,9 @@ export const SYMBOLIC_PROP_GUARD =
 export const STORYBOARD_CINEMATOGRAPHY_GUARD =
   "单格全画幅电影级分镜关键帧，严禁多格拼图、分屏白边、漫画框线、文字气泡或水印；画面须有明确前景/中景/背景纵深层次、主光与轮廓光分离、戏剧明暗对比与真实透视张力，拒绝平光正面摆拍与扁平插画感";
 
+export const VOX_SINGLE_FRAME_GUARD =
+  "单幅竖屏完整画面，严禁多格拼图、分屏边框、文字气泡、水印或乱码文字；关键实物证据尽量落在画面中下部（竖向50%至72%）且避开最底端25%字幕区";
+
 const ANTI_FLAT_NEGATIVE = "扁平正光、证件照式呆板构图、无景深贴图背景";
 
 export const STORY_STYLE_PRESETS = {
@@ -96,8 +99,57 @@ export const STORY_STYLE_PRESETS = {
     cameraRhythm: ["真实生活环境全景", "普通家庭中景互动", "关键物件手部特写", "情绪克制中近景", "暖阳余韵收束中景"],
     subtitleColor: "yellow_outline",
   },
+  "Vox报刊拼贴": {
+    label: "Vox报刊拼贴",
+    styleFamily: "vox_collage",
+    skipCinemaGuard: true,
+    defaultExportBackend: "vox",
+    bgmSidechain: true,
+    imageStyle: "Vox风格编辑报刊纸片拼贴，单一纯色平涂纸底配手撕白纸边人物/道具剪影、半调印刷网点、半透明和纸胶带、克制层次投影，构图干净留白充足，画面无文字",
+    styleNegative: "乱码文字、AI英文假字、水印字幕、畸形手指、二次元动漫感、过度磨皮网红脸、密集噪点花纹、多格分屏",
+    cinematography: "报刊编辑视觉层级，前中后纸层错落叠加、软投影清晰区分主体与底纸，关键证据集中在中下部安全区",
+    voiceInstruct: "普通话克制纪实解说腔，45至55岁低中音男声，气息沉稳、句尾自然下沉，像权威调查栏目解说，不要评书腔、不要拖腔、不要朗诵腔",
+    bgmCaption: "editorial documentary investigative background music, soft marimba pulse, warm upright bass, light felt piano, subtle tension building, instrumental only, no vocals",
+    cameraRhythm: ["纸层建立主视觉", "证物局部拆解特写", "人物与关键证据对照", "数据与结构切换", "剪贴簿总览收束"],
+    subtitleColor: "yellow_outline",
+  },
+  "Vox纪实摄影拼贴": {
+    label: "Vox纪实摄影拼贴",
+    styleFamily: "vox_photo_collage",
+    skipCinemaGuard: true,
+    defaultExportBackend: "vox",
+    bgmSidechain: true,
+    imageStyle: "纪实摄影连续调电影定帧质感，真实镜头景深与自然暗部层次，单一动机光源（夜灯/日光/台灯随剧情变化），仅以单一朱红细节作证据点缀（≤3%），少量档案纸条边角衬托，画面无文字",
+    styleNegative: "满屏纸纹网点、放射光芒背景、夸张海报贴纸、乱码文字、水印字幕、畸形手指、廉价高饱和滤镜、多格分屏",
+    cinematography: "连续调纪实摄影景深与单一动机光源，主体清楚、暗部通透、证据物件轮廓锐利",
+    voiceInstruct: "普通话克制纪实解说腔，45至55岁低中音男声，气息沉稳、句尾自然下沉，客观冷静有分量，不要评书腔、不要拖腔、不要朗诵腔",
+    bgmCaption: "minimalist documentary underscore, muted cello, warm felt piano, restrained rhythmic pulse, calm investigative mood, instrumental only, no vocals",
+    cameraRhythm: ["纪实环境建立镜头", "证据细节微距特写", "人物冷静反打近景", "关键机制对照镜头", "克制余韵定帧收束"],
+    subtitleColor: "yellow_outline",
+  },
+  "Vox档案拆局": {
+    label: "Vox档案拆局",
+    styleFamily: "vox_editorial",
+    skipCinemaGuard: true,
+    defaultExportBackend: "vox",
+    bgmSidechain: true,
+    imageStyle: "编辑部档案拆解视觉风格，米黄/深蓝/墨黑低饱和纸媒背景，清晰几何结构与实物切图对比，克制朱红与亮黄双色标注层次，大量可读留白，画面无文字",
+    styleNegative: "乱码中文、假数字图表、水印字幕、畸形手指、杂乱发光霓虹、拥挤背景、多格分屏",
+    cinematography: "编辑部信息图秩序感，主体居中或三分位清晰摆放，证据细节干净可读",
+    voiceInstruct: "普通话克制纪实解说腔，45至55岁低中音男声，咬字清楚节奏稳健，像深度新闻拆解栏目，不要评书腔、不要拖腔、不要朗诵腔",
+    bgmCaption: "modern explainer journalism music, crisp pizzicato strings, soft synth pulse, clean analytical rhythm, subtle piano chords, instrumental only, no vocals",
+    cameraRhythm: ["档案立题主视觉", "关键物件基准特写", "对比验证画面", "机制逻辑拆解", "结论档案封存收束"],
+    subtitleColor: "yellow_outline",
+  },
   "自由发挥（自定义）": null,
 };
+
+export function isVoxStylePreset(stylePreset = "", imageStyle = "", styleLock = "") {
+  const preset = resolveStylePreset(stylePreset);
+  if (preset?.skipCinemaGuard) return true;
+  const combined = `${String(stylePreset || "")} ${String(imageStyle || "")} ${String(styleLock || "")}`;
+  return /\bvox\b|纸片拼贴|报刊拼贴|纪实摄影拼贴|档案拆局/i.test(combined);
+}
 
 export function isDefaultOrPresetStyle(styleText) {
   const clean = String(styleText || "").trim();
@@ -280,15 +332,20 @@ export function composeShotPrompt({
       : body;
     body = `${cleanBody}，统一画风：${styleText}`;
   }
+  const useVoxGuard = isVoxStylePreset(stylePreset, styleText, styleLock);
   parts.push(body);
-  parts.push(`；${STORYBOARD_CINEMATOGRAPHY_GUARD}`);
+  parts.push(`；${useVoxGuard ? VOX_SINGLE_FRAME_GUARD : STORYBOARD_CINEMATOGRAPHY_GUARD}`);
 
   if (symbolicPropMode) {
     parts.push(`；${SYMBOLIC_PROP_GUARD}`);
   }
-  const mergedNegative = negativeText
-    ? (negativeText.includes(ANTI_FLAT_NEGATIVE) ? negativeText : `${negativeText}，${ANTI_FLAT_NEGATIVE}`)
-    : ANTI_FLAT_NEGATIVE;
-  parts.push(`；画面规避：${mergedNegative}`);
+  const mergedNegative = useVoxGuard
+    ? negativeText
+    : (negativeText
+      ? (negativeText.includes(ANTI_FLAT_NEGATIVE) ? negativeText : `${negativeText}，${ANTI_FLAT_NEGATIVE}`)
+      : ANTI_FLAT_NEGATIVE);
+  if (mergedNegative) {
+    parts.push(`；画面规避：${mergedNegative}`);
+  }
   return parts.join("");
 }
