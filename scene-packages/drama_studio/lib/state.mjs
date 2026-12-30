@@ -249,9 +249,9 @@ export function snapshotTake(segmentRecord, take) {
   if (Array.isArray(take.outputs)) {
     take.outputs = sanitizeSegmentOutputs(take.outputs);
   }
-  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "visualReview", "audioReview", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode", "audioMode", "audioReceipt", "dialogueFingerprint", "at"]) {
+  for (const field of ["status", "packageRunId", "sceneRunId", "files", "error", "wroteScript", "upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode", "audioMode", "audioReceipt", "dialogueFingerprint", "at"]) {
     if (take[field] !== undefined) segmentRecord[field] = take[field];
-    else if (["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "visualReview", "audioReview", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode", "audioMode", "audioReceipt", "dialogueFingerprint"].includes(field)) delete segmentRecord[field];
+    else if (["upscaledFile", "previewFrames", "lastFrame", "contactSheet", "openingSheet", "qc", "trim", "trimmedFile", "subClips", "productionRoute", "panelSplitMode", "audioMode", "audioReceipt", "dialogueFingerprint"].includes(field)) delete segmentRecord[field];
   }
   if ("outputs" in segmentRecord) delete segmentRecord.outputs;
 }
@@ -334,44 +334,6 @@ function compactQcSummary(qc) {
     warnings: Array.isArray(qc.warnings) ? qc.warnings.slice(0, 5) : [],
     durationSec: qc.probe?.durationSec ?? null,
     clippingRisk: Boolean(qc.audio?.clippingRisk),
-  };
-}
-
-export function compactVisualReview(vr) {
-  if (!vr || typeof vr !== "object") return null;
-  const allDefects = Array.isArray(vr.defects) ? vr.defects : [];
-  const blockerCount = allDefects.filter((d) => String(d?.severity || "").toLowerCase() === "blocker").length;
-  const defects = [
-    ...allDefects.filter((d) => String(d?.severity || "").toLowerCase() === "blocker"),
-    ...allDefects.filter((d) => String(d?.severity || "").toLowerCase() !== "blocker"),
-  ].slice(0, 8);
-  const rawScore = vr.score;
-  const validScore = rawScore !== null && rawScore !== undefined && rawScore !== "" && typeof rawScore !== "boolean"
-    && Number.isFinite(Number(rawScore));
-  return {
-    passed: vr.passed === true && blockerCount === 0,
-    ...(validScore ? { score: Math.max(0, Math.min(100, Math.round(Number(rawScore)))) } : {}),
-    ...(vr.summary ? { summary: String(vr.summary).slice(0, 400) } : {}),
-    defectCount: allDefects.length,
-    blockerCount,
-    defects,
-    ...(vr.suggestedDirectorNotes ? { suggestedDirectorNotes: String(vr.suggestedDirectorNotes).slice(0, 600) } : {}),
-    ...(vr.sceneRunId ? { sceneRunId: vr.sceneRunId } : {}),
-    ...(vr.at ? { at: vr.at } : {}),
-  };
-}
-
-export function compactAudioReview(ar) {
-  const base = compactVisualReview(ar);
-  if (!base) return null;
-  const cov = ar.dialogueCoverage;
-  const hasCoverage = cov !== null && cov !== undefined && cov !== "" && typeof cov !== "boolean"
-    && Number.isFinite(Number(cov));
-  return {
-    ...base,
-    ...(hasCoverage ? { dialogueCoverage: Number(Number(cov).toFixed(2)) } : {}),
-    voiceVerified: false,
-    bgmVerified: false,
   };
 }
 
@@ -482,22 +444,8 @@ export function resolveSegmentReviewBreakdown(segRecord) {
   const overall = resolveSegmentReviewStatus(segRecord);
   const rev = segRecord?.director_review;
   const takeMatches = !segRecord?.activeTakeId || !rev?.takeId || rev.takeId === segRecord.activeTakeId;
-  const activeTake = Array.isArray(segRecord?.takes) && segRecord?.activeTakeId
-    ? segRecord.takes.find((t) => t?.takeId === segRecord.activeTakeId)
-    : null;
-  const vr = activeTake?.visualReview || segRecord?.visualReview || segRecord?.visual_review || null;
-  const ar = activeTake?.audioReview || segRecord?.audioReview || null;
-  const autoStatus = (r) => {
-    if (!r || typeof r !== "object") return "pending";
-    if (r.ok === false) return "skipped";
-    if (r.passed === true) return "passed";
-    if (r.passed === false) return "failed";
-    return "pending";
-  };
   return {
     overall,
-    autoVisual: autoStatus(vr),
-    autoAudioAsr: autoStatus(ar),
     agentVerified: overall === "passed" || overall === "agent_passed",
     humanAudioVerified: overall === "passed",
     pendingHumanAudio: overall === "agent_passed",
@@ -548,8 +496,6 @@ export async function syncSummary(framework, episodeDoc, log, seriesDoc = null) 
       contactSheet: rec.contactSheet ? { ref: rec.contactSheet.ref || null, previewUrl: rec.contactSheet.previewUrl || null } : null,
       openingSheet: rec.openingSheet ? { ref: rec.openingSheet.ref || null, previewUrl: rec.openingSheet.previewUrl || null } : null,
       qc: compactQcSummary(rec.qc),
-      visualReview: compactVisualReview(rec.visualReview || rec.visual_review),
-      audioReview: compactAudioReview(rec.audioReview),
       storyboard_image: rec.storyboard_image || null,
       keyframe_image: rec.keyframe_image || null,
       director_review: compactDirectorReview(rec.director_review),

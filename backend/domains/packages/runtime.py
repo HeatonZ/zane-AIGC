@@ -419,43 +419,70 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
         source = request.get("source") if isinstance(request, dict) else None
         contract = self._extensions.for_package(execution.package_id)
         if contract is None or not contract.asset_save or not isinstance(source, dict):
-            raise ApiError(400, "INVALID_ASSET_REFERENCE", "需要已归档的来源图片")
+            raise ApiError(400, "INVALID_ASSET_REFERENCE", "需要已归档的来源媒体")
         run_id, key, index = source.get("runId"), source.get("outputKey"), source.get("mediaIndex", 0)
         if not isinstance(run_id, str) or not isinstance(key, str) or type(index) is not int or index < 0:
-            raise ApiError(400, "INVALID_ASSET_REFERENCE", "来源图片引用无效")
+            raise ApiError(400, "INVALID_ASSET_REFERENCE", "来源媒体引用无效")
         run = await self._source_run(run_id, execution)
         outputs = self._outputs(run)
+        size_limits = {
+            "image": MAX_REFERENCE_IMAGE_BYTES,
+            "audio": 100 * 1024 * 1024,
+            "video": 512 * 1024 * 1024,
+        }
+        kind_labels = {"image": "图片", "audio": "音频", "video": "视频"}
+        requested_kind = str(request.get("kind") or "").strip().lower()
+        preferred_kinds = (
+            (requested_kind,) if requested_kind in size_limits
+            else ("image", "audio", "video")
+        )
         all_approved = list(dict.fromkeys(
-            url for output in outputs if output["type"] == "image_list"
+            url for output in outputs if output["type"] in {"image_list", "audio_list", "video_list"}
             for url in output["value"]
         ))
         chosen_url: str | None = None
+        resolved_kind: str | None = None
         if isinstance(_media, str) and _media in all_approved:
             chosen_url = _media
+            for output in outputs:
+                if output["type"] in {"image_list", "audio_list", "video_list"} and _media in output["value"]:
+                    resolved_kind = output["type"].removesuffix("_list")
+                    break
         else:
-            key_batches = [
-                list(dict.fromkeys(output["value"]))
+            key_batches: list[tuple[str, list[str]]] = [
+                (output["type"].removesuffix("_list"), list(dict.fromkeys(output["value"])))
                 for output in outputs
-                if output["key"] == key and output["type"] == "image_list" and output["value"]
+                if output["key"] == key
+                and output["type"] in {"image_list", "audio_list", "video_list"}
+                and output["value"]
+                and output["type"].removesuffix("_list") in preferred_kinds
             ]
             if not key_batches:
                 key_batches = [
-                    list(dict.fromkeys(output["value"]))
+                    (output["type"].removesuffix("_list"), list(dict.fromkeys(output["value"])))
                     for output in outputs
-                    if output["type"] == "image_list" and output["value"]
+                    if output["type"] in {"image_list", "audio_list", "video_list"}
+                    and output["value"]
+                    and output["type"].removesuffix("_list") in preferred_kinds
                 ]
-            urls = key_batches[-1] if key_batches else []
-            chosen_url = urls[index] if index < len(urls) else None
-        path = self._archive_file(chosen_url, run.runId, "image") if chosen_url else None
+            if key_batches:
+                resolved_kind, urls = key_batches[-1]
+                chosen_url = urls[index] if index < len(urls) else None
+        if resolved_kind not in size_limits:
+            resolved_kind = requested_kind if requested_kind in size_limits else "image"
+        kind_label = kind_labels[resolved_kind]
+        max_bytes = size_limits[resolved_kind]
+        path = self._archive_file(chosen_url, run.runId, resolved_kind) if chosen_url else None
         if path is None:
-            raise ApiError(404, "OBJECT_NOT_FOUND", "来源图片不存在")
+            raise ApiError(404, "OBJECT_NOT_FOUND", f"来源{kind_label}不存在")
         with path.open("rb") as file:
-            content = file.read(MAX_REFERENCE_IMAGE_BYTES + 1)
-        if len(content) > MAX_REFERENCE_IMAGE_BYTES:
-            raise ApiError(413, "ASSET_MEDIA_TOO_LARGE", "来源图片超过 20MB")
+            content = file.read(max_bytes + 1)
+        if len(content) > max_bytes:
+            mb = max(1, max_bytes // (1024 * 1024))
+            raise ApiError(413, "ASSET_MEDIA_TOO_LARGE", f"来源{kind_label}超过 {mb}MB")
         saved = await self._assets.upload_asset(
             raw_bytes=content, raw_filename_header=path.name, asset_id=None,
-            name=str(request.get("name") or path.name), kind="image", project=execution.package_id,
+            name=str(request.get("name") or path.name), kind=resolved_kind, project=execution.package_id,
             owner_user_id=execution.owner_user_id, expected_revision=None, enforce_quota=False,
         )
         return {"reference": saved.reference}
@@ -511,7 +538,9 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
         except Exception:
             return {}
 
-    async def _run_video_qc(self, video_path: Path, work_dir: Path) -> dict[str, Any] | None:
+    async def _run_video_qc(
+        self, video_path: Path, work_dir: Path, *, skip_freeze_detect: bool = False
+    ) -> dict[str, Any] | None:
         try:
             ffmpeg = await self._ffmpeg_path()
             probe_data: dict[str, Any] | None = None
@@ -519,11 +548,16 @@ class PackageRuntime(EpisodeComposeMixin, MediaOpsMixin):
                 probe_data = await self._probe_media_info(video_path) or None
             except Exception:
                 probe_data = None
+            vf_filter = (
+                "blackdetect=d=0.25:pix_th=0.10"
+                if skip_freeze_detect
+                else "blackdetect=d=0.25:pix_th=0.10,freezedetect=n=0.003:d=0.6"
+            )
             _q_code, _q_out, q_err = await run_process(
                 [
                     ffmpeg, "-nostdin", "-hide_banner", "-v", "info",
                     "-i", str(video_path),
-                    "-vf", "blackdetect=d=0.25:pix_th=0.10,freezedetect=n=0.003:d=0.6",
+                    "-vf", vf_filter,
                     "-af", "volumedetect,silencedetect=n=-40dB:d=1.5",
                     "-f", "null", "-",
                 ],

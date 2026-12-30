@@ -405,16 +405,29 @@ async def _prepare(host, plan, execution, work, cancel, attempt):
         "pad": f"apad=whole_dur={target:.9f}",
         "limiter": "alimiter=limit=0.794:attack=1:release=50:level=false:latency=true"}
     ref = None
+    forced_ref = None
     stored_receipt = host._export_path(execution.package_run_id, f"audio-{ticket}.json")
     if paths or sfx_sources:
         complete.replace(stored_wav)
         receipt["sha256"] = sha256(stored_wav.read_bytes()).hexdigest()
         ref = await attempt.upload_path(stored_wav, "完整段对白", "audio")
         receipt["trackRef"] = ref
+        drive_wav = work / "forced-drive.wav"
+        await _process(
+            [
+                ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(stored_wav),
+                "-af", f"aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur={target:.9f}",
+                "-t", f"{target:.9f}", "-c:a", "pcm_s16le", str(drive_wav),
+            ],
+            work, cancel,
+        )
+        forced_ref = await attempt.upload_path(drive_wav, "声驱对白轨", "audio")
+        receipt["forcedAudioRef"] = forced_ref
+        receipt["forcedAudioSha256"] = sha256(drive_wav.read_bytes()).hexdigest()
     check_execution_cancel(execution, cancel)
     receipt["attemptUploads"] = list(attempt.uploads)
     stored_receipt.write_text(json.dumps(receipt, ensure_ascii=False), encoding="utf-8")
-    return {"ticket": ticket, "ref": ref, "audioReceipt": receipt}
+    return {"ticket": ticket, "ref": ref, "forcedAudioRef": forced_ref, "audioReceipt": receipt}
 
 
 async def _cleanup(host, plan, execution):
@@ -477,8 +490,8 @@ def _h3_raw_source(host, run, delivered: Path | None):
             if raw_meta:
                 original, meta = raw, raw_meta
                 break
-    if not isinstance(meta, dict) or meta.get("provider") != "core.tela" or meta.get("audio") != "none":
-        raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "H3 raw 缺少后端 provider/none 回执")
+    if not isinstance(meta, dict) or meta.get("provider") != "core.tela" or meta.get("audio") not in ("none", "forced"):
+        raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "H3 raw 缺少后端 provider/none|forced 回执")
     if meta.get("stepId") is not None:
         if meta.get("runId") != run.runId or not _recorded_step(run, meta.get("stepId"), "core.tela"):
             raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "H3 raw 不属于本次执行步骤")
@@ -517,30 +530,43 @@ async def _mix(host, plan, execution, work, cancel, attempt):
             raise ApiError(400, "INVALID_EXPORT_PLAN", "每个H3子镜头需要一个主视频")
         content, suffix = await host._export_source(files[0], "video", execution)
         original, meta, tela_steps, post_steps = _h3_raw_source(host, run, host._archive_file(files[0], run.runId, "video"))
+        clip_audio_mode = meta.get("audio")
         _, original_count, _ = await _probe(host, original, cancel)
-        if original_count:
+        if clip_audio_mode == "forced":
+            expected_forced_sha = receipt.get("forcedAudioSha256")
+            if not expected_forced_sha or meta.get("forcedAudioInputSha256") != expected_forced_sha:
+                raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "H3 forced 驱动音轨与本段 audio.cpp 票据不匹配")
+            if not original_count:
+                raise ApiError(502, "H3_FORCED_AUDIO_MISSING", "H3 forced raw 缺少实测驱动音轨")
+        elif original_count:
             raise ApiError(502, "H3_RAW_AUDIO_PRESENT", "H3 raw 含音轨，禁止后处理绕过")
         path = work / f"raw-{idx}{suffix}"
         path.write_bytes(content)
         seconds, count, video = await _probe(host, path, cancel)
-        if count:
+        if clip_audio_mode != "forced" and count:
             raise ApiError(502, "H3_RAW_AUDIO_PRESENT", "H3 raw 含音轨，禁止混音/交付")
         if not video or seconds < 3:
             raise ApiError(400, "INVALID_EXPORT_SOURCE", "H3每镜必须至少3s")
-        paths.append(path)
+        paths.append((path, count))
         duration += seconds
         children.append({"runId": run.runId, "stepIds": tela_steps, "provider": meta["provider"],
             "postprocessStepIds": post_steps, "rawSha256": meta["sha256"],
-            "model": meta["checkpoint"], "sha256": sha256(content).hexdigest(), "durationSec": seconds})
+            "model": meta["checkpoint"], "sha256": sha256(content).hexdigest(), "durationSec": seconds,
+            "audioMode": clip_audio_mode,
+            **({"forcedAudioInputSha256": meta["forcedAudioInputSha256"], "rawAudioStreamCount": original_count} if clip_audio_mode == "forced" else {})})
     if receipt.get("preparedAudioDurationSec", receipt["afterDurationSec"]) > duration:
         raise ApiError(400, "DIALOGUE_AUDIO_TOO_LONG", "完整对白/用户SFX超过实测H3片长，禁止截断")
     ffmpeg = await host._ffmpeg_path()
     raw = work / "segment-raw.mp4"
     if len(paths) == 1:
-        shutil.copyfile(paths[0], raw)
+        single_path, single_audio_count = paths[0]
+        if single_audio_count > 0:
+            await _process([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(single_path), "-an", "-c:v", "copy", str(raw)], work, cancel)
+        else:
+            shutil.copyfile(single_path, raw)
     else:
         listing = work / "concat.txt"
-        listing.write_text("".join(f"file '{p.as_posix()}'\n" for p in paths), encoding="utf-8")
+        listing.write_text("".join(f"file '{p.as_posix()}'\n" for p, _ in paths), encoding="utf-8")
         await _process([ffmpeg, "-nostdin", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", str(listing), "-an", "-c:v", "copy", str(raw)], work, cancel)
     mixed = work / "segment-mixed.mp4"
     track = host._export_path(execution.package_run_id, f"audio-{ticket}.wav")
@@ -568,7 +594,9 @@ async def _mix(host, plan, execution, work, cancel, attempt):
     kf = await host._extract_keyframes_from_path(mixed, title=str(plan.get("title") or "segment"), execution=execution,
         cancel_event=cancel, upload_asset=attempt.upload_asset)
     check_execution_cancel(execution, cancel)
+    h3_audio_mode = "forced" if any(c.get("audioMode") == "forced" for c in children) else "none"
     receipt.update(durationSec=duration, rawAudioStreamCount=0, mixedAudioStreamCount=final_count,
+        h3AudioMode=h3_audio_mode,
         h3Children=children, rawRef=raw_ref, mixedRef=ref, mixedSha256=sha256(mixed.read_bytes()).hexdigest(),
         mixFilter=graph, attemptUploads=list(attempt.uploads))
     # Commit only after derived work and cancellation checks; failed attempts are rollbackable.

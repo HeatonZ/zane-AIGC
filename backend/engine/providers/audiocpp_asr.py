@@ -9,7 +9,7 @@ import tempfile
 from typing import Any
 
 from backend.core.errors import ApiError
-from backend.engine.archived_media import resolve_media_files
+from backend.engine.archived_media import resolve_or_fetch_media_file
 from backend.engine.contracts import GpuMode, ProviderContext, ProviderOutcome
 
 from .common import _MUSIC_BACKENDS, _provider_failure, _safe_provider_message
@@ -116,15 +116,6 @@ class AudioCppAsrProvider:
             if self._artifacts_root is None:
                 raise ApiError(503, "AUDIOCPP_ASR_NOT_CONFIGURED", "audio.cpp ASR 归档目录未装配")
             run_dir = (self._artifacts_root / str(ctx.run_id)).resolve()
-            try:
-                if has_audio:
-                    sources = resolve_media_files(raw_audio, kind="audio", run_dir=run_dir, max_items=1)
-                else:
-                    sources = resolve_media_files(raw_video, kind="video", run_dir=run_dir, max_items=1)
-            except ApiError as err:
-                raise ApiError(400, "AUDIOCPP_ASR_INVALID_INPUT", f"音频/视频输入无效：{err.message}") from err
-            if len(sources) != 1:
-                raise ApiError(400, "AUDIOCPP_ASR_INVALID_INPUT", "必须提供恰好一条已归档音频或视频")
             exe_raw = settings["executablePath"].strip()
             model_raw = settings["modelPath"].strip()
             if not exe_raw or not model_raw:
@@ -141,9 +132,18 @@ class AudioCppAsrProvider:
             media_dir.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix="audiocpp-asr-", dir=str(media_dir)) as scratch:
                 scratch_dir = Path(scratch)
-                wav_path = sources[0]
+                source_path = await resolve_or_fetch_media_file(
+                    raw_audio if has_audio else raw_video,
+                    kind="audio" if has_audio else "video",
+                    run_dir=run_dir,
+                    scratch_dir=scratch_dir,
+                    cancel_event=ctx.cancel_event,
+                    error_code="AUDIOCPP_ASR_INVALID_INPUT",
+                    label="音频/视频输入无效",
+                )
+                wav_path = source_path
                 if has_video or wav_path.suffix.lower() != ".wav":
-                    wav_bytes = await asyncio.to_thread(DirectLlmProvider._extract_audio_track, sources[0])
+                    wav_bytes = await asyncio.to_thread(DirectLlmProvider._extract_audio_track, source_path)
                     wav_path = (scratch_dir / "input.wav").resolve()
                     wav_path.write_bytes(wav_bytes)
                 text_out = (scratch_dir / "transcript.txt").resolve()

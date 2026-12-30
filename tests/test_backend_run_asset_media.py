@@ -395,6 +395,138 @@ class _AssetSubmitTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(resolved), 1)
         self.assertEqual(resolved[0].read_bytes(), self.v1)
         self.assertIn(rerun.runId, rerun_inputs["images"][0]["locator"]["value"])
+    async def test_full_origin_cross_run_and_asset_media_urls_are_materialized(self) -> None:
+        src_run = await self._submit({"images": [{"assetId": "CHAR_FIXTURE", "assetVersion": 1}]})
+        src_inputs = await self._submission(src_run.runId)
+        rel_run_url = src_inputs["images"][0]["locator"]["value"]
+        full_run_url = f"http://127.0.0.1:8799{rel_run_url}"
+
+        dst_run = await self._submit(
+            {
+                "images": [
+                    full_run_url,
+                    "/api/v1/assets/CHAR_FIXTURE/versions/2/media",
+                    "http://127.0.0.1:8799/api/v1/assets/CHAR_FIXTURE/versions/1/media",
+                    {"url": "/api/v1/assets/CHAR_FIXTURE/versions/2/media"},
+                    {"assetId": "CHAR_FIXTURE", "assetVersion": 1, "previewUrl": "/api/v1/assets/CHAR_FIXTURE/versions/1/media"},
+                ]
+            }
+        )
+        dst_inputs = await self._submission(dst_run.runId)
+        resolved = resolve_media_files(
+            dst_inputs["images"],
+            kind="image",
+            run_dir=self.data_dir / "runs" / dst_run.runId,
+            max_items=9,
+        )
+        self.assertEqual([p.read_bytes() for p in resolved], [self.v1, self.v2, self.v1, self.v2, self.v1])
+        for item in dst_inputs["images"]:
+            self.assertIn(dst_run.runId, item["locator"]["value"])
+
+        # Foreign user cannot use full-origin cross-run URL or asset media URL of another user.
+        with self.assertRaises(ApiError) as caught_run:
+            await self._submit({"images": [full_run_url]}, principal=self.other)
+        self.assertEqual(caught_run.exception.code, "OBJECT_NOT_FOUND")
+
+        with self.assertRaises(ApiError) as caught_asset:
+            await self._submit({"images": ["/api/v1/assets/CHAR_FIXTURE/versions/1/media"]}, principal=self.other)
+        self.assertEqual(caught_asset.exception.code, "OBJECT_NOT_FOUND")
+
+    async def test_mcp_step_reference_images_custom_input_key_is_materialized(self) -> None:
+        req = SubmitRunRequest(
+            runId=str(uuid4()),
+            projectKey="asset-ref-test",
+            sceneId="custom_mcp_scene",
+            workflow={
+                "inputs": [{"key": "custom_refs", "type": "json"}],
+                "steps": [
+                    {
+                        "id": "mcp_gen",
+                        "capability": "core.mcp_tool",
+                        "inputs": [{"key": "refs", "sourceRef": "input.custom_refs"}],
+                        "capabilityConfig": {
+                            "connectionId": "magpie",
+                            "toolName": "generate_image",
+                            "referenceImages": [{"inputKey": "refs", "argument": "reference_images", "mode": "data_url"}],
+                        },
+                    }
+                ],
+            },
+            inputValues={"custom_refs": ["http://127.0.0.1:8799/api/v1/assets/CHAR_FIXTURE/versions/2/media"]},
+        )
+        run = await self.service.submit_run(
+            req, owner_user_id=self.user.user_id, enforce_user_cap=False, principal=self.user
+        )
+        inputs = await self._submission(run.runId)
+        resolved = resolve_media_files(
+            inputs["custom_refs"],
+            kind="image",
+            run_dir=self.data_dir / "runs" / run.runId,
+            max_items=4,
+        )
+        self.assertEqual([p.read_bytes() for p in resolved], [self.v2])
+
+    async def test_video_and_audio_asset_refs_cross_run_and_data_urls_materialize(self) -> None:
+        mp4_bytes = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom" + b"\x00" * 32
+        wav_bytes = b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80\x3e\x00\x00\x00\x7d\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00"
+        await self._upload_image("VID_FIXTURE", mp4_bytes, "clip.mp4", kind="video")
+        await self._upload_image("AUD_FIXTURE", wav_bytes, "voice.wav", kind="audio")
+
+        fields = [
+            {"key": "video", "type": "video_list"},
+            {"key": "audio", "type": "audio_list"},
+        ]
+        src_run = await self._submit(
+            {
+                "video": [{"assetId": "VID_FIXTURE", "assetVersion": 1}],
+                "audio": [{"assetId": "AUD_FIXTURE", "assetVersion": 1}],
+            },
+            fields=fields,
+        )
+        src_inputs = await self._submission(src_run.runId)
+        src_dir = self.data_dir / "runs" / src_run.runId
+        resolved_vids = resolve_media_files(src_inputs["video"], kind="video", run_dir=src_dir, max_items=2)
+        resolved_auds = resolve_media_files(src_inputs["audio"], kind="audio", run_dir=src_dir, max_items=2)
+        self.assertEqual([p.read_bytes() for p in resolved_vids], [mp4_bytes])
+        self.assertEqual([p.read_bytes() for p in resolved_auds], [wav_bytes])
+
+        # Cross-run URLs, asset media URLs, and inline data URLs all materialize for video/audio.
+        src_vid_url = src_inputs["video"][0]["locator"]["value"]
+        src_aud_url = src_inputs["audio"][0]["locator"]["value"]
+        self_aud_url = src_aud_url.replace("/api/v1/runs/", "/api/v1/self/runs/")
+        vid_data_url = "data:video/mp4;base64," + base64.b64encode(mp4_bytes).decode("ascii")
+        aud_data_url = "data:audio/wav;base64," + base64.b64encode(wav_bytes).decode("ascii")
+        dst_run = await self._submit(
+            {
+                "video": [
+                    f"http://127.0.0.1:8799{src_vid_url}",
+                    "/api/v1/self/assets/VID_FIXTURE/versions/1/media",
+                    vid_data_url,
+                ],
+                "audio": [
+                    self_aud_url,
+                    "http://127.0.0.1:8799/api/v1/assets/AUD_FIXTURE/versions/1/media",
+                    aud_data_url,
+                ],
+            },
+            fields=fields,
+        )
+        dst_inputs = await self._submission(dst_run.runId)
+        dst_dir = self.data_dir / "runs" / dst_run.runId
+        self.assertEqual(
+            [p.read_bytes() for p in resolve_media_files(dst_inputs["video"], kind="video", run_dir=dst_dir, max_items=5)],
+            [mp4_bytes, mp4_bytes, mp4_bytes],
+        )
+        self.assertEqual(
+            [p.read_bytes() for p in resolve_media_files(dst_inputs["audio"], kind="audio", run_dir=dst_dir, max_items=5)],
+            [wav_bytes, wav_bytes, wav_bytes],
+        )
+
+        # Kind mismatch: passing an image asset into a video_list field is rejected.
+        with self.assertRaises(ApiError) as caught:
+            await self._submit({"video": [{"assetId": "CHAR_FIXTURE", "assetVersion": 1}]}, fields=fields)
+        self.assertEqual(caught.exception.code, "INVALID_ASSET_MEDIA")
+
 
 
 if __name__ == "__main__":

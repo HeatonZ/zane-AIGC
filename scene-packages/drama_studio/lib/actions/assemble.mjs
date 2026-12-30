@@ -285,6 +285,7 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
   const autoJCutSec = inputs.auto_j_cut_sec != null && Number.isFinite(Number(inputs.auto_j_cut_sec))
     ? Math.max(0, Math.min(2.0, Number(inputs.auto_j_cut_sec)))
     : 0;
+  const autoTrimVoiceTail = inputs.auto_trim_voice_tail !== false;
   const allowPartial = inputs.allow_partial === true || inputs.completed_only === true;
   let editingPlanImport = null;
   let editingPlanCaptionOverlays = [];
@@ -346,6 +347,23 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
         }));
       }
     }
+    let autoTrim = null;
+    if (autoTrimVoiceTail && !hasTrim && verifiedMixed && Number.isFinite(Number(seg.voice_duration_sec)) && Number(seg.voice_duration_sec) > 0) {
+      const pad = Number.isFinite(Number(seg.voice_pad_sec)) && Number(seg.voice_pad_sec) >= 0
+        ? Math.min(3, Number(seg.voice_pad_sec))
+        : 0.4;
+      const gap = Number.isFinite(Number(seg.voice_track_gap_sec)) && Number(seg.voice_track_gap_sec) >= 0
+        ? Math.min(2, Number(seg.voice_track_gap_sec))
+        : 0;
+      const lineCount = Array.isArray(seg.voice_lines) ? seg.voice_lines.length : 1;
+      const span = Number(seg.voice_duration_sec) + gap * Math.max(0, lineCount - 1);
+      const rawDur = Number(seg.qc?.probe?.durationSec ?? seg.qc?.durationSec ?? seg.audioReceipt?.durationSec ?? 0);
+      const targetEnd = Math.round(Math.max(1.5, span + pad) * 1000) / 1000;
+      if (Number.isFinite(rawDur) && rawDur > targetEnd + 0.5 && targetEnd < rawDur) {
+        autoTrim = { trimStart: 0, trimEnd: targetEnd, durationSec: targetEnd };
+      }
+    }
+    const effectiveTrim = segTrim || autoTrim;
     return [{
       runId: seg.sceneRunId,
       files: prioritizeUpscaledFiles(seg.files),
@@ -355,9 +373,9 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
         ticket: seg.audioReceipt.ticket,
         dialogueFingerprint: seg.audioReceipt.dialogueFingerprint,
       } } : { keepOriginalAudio: false, requiresDialogue: Boolean(seg.dialogue_entries?.length || seg.dialogue_lines?.length) }),
-      ...(segTrim?.trimStart != null ? { trimStart: segTrim.trimStart } : {}),
-      ...(segTrim?.trimEnd != null ? { trimEnd: segTrim.trimEnd } : {}),
-      ...(segTrim?.durationSec != null ? { durationSec: segTrim.durationSec } : {}),
+      ...(effectiveTrim?.trimStart != null ? { trimStart: effectiveTrim.trimStart } : {}),
+      ...(effectiveTrim?.trimEnd != null ? { trimEnd: effectiveTrim.trimEnd } : {}),
+      ...(effectiveTrim?.durationSec != null ? { durationSec: effectiveTrim.durationSec } : {}),
       ...(jCutSec > 0 ? { jCutSec } : {}),
     }];
   };
@@ -597,20 +615,6 @@ async function prepareEpisodeAssembly({ framework, inputs, log }) {
     (segId) => resolveSegmentReviewStatus(target.segments?.[segId]) === "agent_passed",
   );
   const notFullyReviewedSegments = [...unreviewedSegments, ...pendingHumanAudioSegments];
-  const blockerSegments = segments.filter((segId) => {
-    const seg = target.segments?.[segId];
-    const activeTake = Array.isArray(seg?.takes) && seg?.activeTakeId
-      ? seg.takes.find((t) => t?.takeId === seg.activeTakeId)
-      : null;
-    const vr = activeTake?.visualReview || seg?.visualReview || seg?.visual_review;
-    const ar = activeTake?.audioReview || seg?.audioReview;
-    return Boolean((vr && vr.ok !== false && vr.passed === false) || (ar && ar.ok !== false && ar.passed === false));
-  });
-  if (blockerSegments.length > 0 && inputs.allow_blocker_segments !== true) {
-    throw new Error(
-      `合片拦截：分段 ${blockerSegments.join("、")} 的当前选片未通过自动视听审片（画面或声音存在 blocker）；请先重拍或切回通过的 take，若确需强行合片做粗剪预览，请显式传入 allow_blocker_segments: true。`,
-    );
-  }
   if (reviewGate === "full" && notFullyReviewedSegments.length > 0) {
     const gateLabel = inputs.require_reviewed === true ? "require_reviewed=true" : "review_gate=full";
     const details = [];

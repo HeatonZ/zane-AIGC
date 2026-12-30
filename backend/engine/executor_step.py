@@ -21,7 +21,7 @@ from .contracts import (
     resolve_gpu_mode,
     step_capability_id,
 )
-from .executor_eval import _cancelled_wait_outcome, _evaluate_condition, _match_step_fallback, _resolve_input_entry, _resolve_ref
+from .executor_eval import _cancelled_wait_outcome, _evaluate_condition, _match_step_fallback, _resolve_for_each_concurrency, _resolve_input_entry, _resolve_ref
 from .queue import StoredRun, _iso
 from .scheduler import StepWaitCancelled
 
@@ -341,7 +341,15 @@ class _WorkflowStepExecutionMixin:
                     else None
                 )
                 item_outputs_list: list[dict[str, Any]] = []
-                for item_idx, item_val in enumerate(items_list):
+                concurrency = _resolve_for_each_concurrency(
+                    exec_cfg,
+                    child_inputs,
+                    child_outputs,
+                    item_count=len(items_list),
+                    has_carry=carry_cfg is not None,
+                )
+
+                async def run_nested_item(item_idx: int, item_val: Any, cur_carry: Any) -> ProviderOutcome:
                     if await self._is_cancelled(run_id, cancel_event):
                         return ProviderOutcome(
                             status="failed",
@@ -351,15 +359,15 @@ class _WorkflowStepExecutionMixin:
                         )
                     r_in = {
                         inp["key"]: _resolve_ref(
-                            inp.get("sourceRef", inp.get("literalValue")), child_inputs, child_outputs, carry_val, item_val
+                            inp.get("sourceRef", inp.get("literalValue")), child_inputs, child_outputs, cur_carry, item_val
                         )
                         for inp in (raw_step.get("inputs") or [])
                         if isinstance(inp, dict) and inp.get("key")
                     }
                     r_in.setdefault("item", deepcopy(item_val))
-                    if carry_val is not None:
-                        r_in.setdefault("carry", deepcopy(carry_val))
-                    out = await self._invoke_step_item(
+                    if cur_carry is not None:
+                        r_in.setdefault("carry", deepcopy(cur_carry))
+                    return await self._invoke_step_item(
                         run=run_ref,
                         step=scoped_step,
                         item_key=f"item:{item_idx}",
@@ -368,21 +376,53 @@ class _WorkflowStepExecutionMixin:
                         step_outputs=child_outputs,
                         call_stack=call_stack,
                     )
-                    if out.status != "completed":
-                        log(
-                            "error",
-                            "scene.nested.failed",
-                            runId=str(run_id),
-                            parentStepId=parent_step_id,
-                            targetSceneId=target_scene_id,
-                            childStepId=child_sid,
-                            errorCode=out.error_code or "STEP_FAILED",
-                        )
-                        return out
-                    item_outputs_list.append(deepcopy(out.outputs))
-                    if carry_cfg is not None:
-                        carry_key = str(carry_cfg.get("outputKey") or "carry")
-                        carry_val = out.outputs.get(carry_key, out.outputs)
+
+                if concurrency == 1:
+                    for item_idx, item_val in enumerate(items_list):
+                        out = await run_nested_item(item_idx, item_val, carry_val)
+                        if out.status != "completed":
+                            log(
+                                "error",
+                                "scene.nested.failed",
+                                runId=str(run_id),
+                                parentStepId=parent_step_id,
+                                targetSceneId=target_scene_id,
+                                childStepId=child_sid,
+                                errorCode=out.error_code or "STEP_FAILED",
+                            )
+                            return out
+                        item_outputs_list.append(deepcopy(out.outputs))
+                        if carry_cfg is not None:
+                            carry_key = str(carry_cfg.get("outputKey") or "carry")
+                            carry_val = out.outputs.get(carry_key, out.outputs)
+                else:
+                    sem = asyncio.Semaphore(concurrency)
+
+                    async def bounded_nested(i: int, v: Any) -> ProviderOutcome:
+                        async with sem:
+                            return await run_nested_item(i, v, None)
+
+                    tasks = [asyncio.create_task(bounded_nested(i, value)) for i, value in enumerate(items_list)]
+                    try:
+                        outcomes = list(await asyncio.gather(*tasks))
+                    except (Exception, asyncio.CancelledError):
+                        for task in tasks:
+                            task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                        raise
+                    for out in outcomes:
+                        if out.status != "completed":
+                            log(
+                                "error",
+                                "scene.nested.failed",
+                                runId=str(run_id),
+                                parentStepId=parent_step_id,
+                                targetSceneId=target_scene_id,
+                                childStepId=child_sid,
+                                errorCode=out.error_code or "STEP_FAILED",
+                            )
+                            return out
+                        item_outputs_list.append(deepcopy(out.outputs))
                 child_outputs[child_sid] = {"items": item_outputs_list}
             else:
                 r_in = {

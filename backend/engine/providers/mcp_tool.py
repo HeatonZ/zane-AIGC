@@ -24,7 +24,7 @@ import httpx
 from PIL import Image, UnidentifiedImageError
 
 from backend.core.errors import ApiError
-from backend.engine.contracts import ProviderContext, ProviderOutcome
+from backend.engine.contracts import ExternalReceiptState, ProviderContext, ProviderOutcome
 from backend.engine.http_client import ExternalTransportError, SafeHttpClient
 
 from .common import (
@@ -372,11 +372,86 @@ class McpToolProvider:
             mappings.append({"inputKey": input_key, "argument": argument, "mode": mode, "maxItems": max_items_raw})
         return mappings
 
-    def _apply_reference_images(self, ctx: ProviderContext, args: dict[str, Any]) -> None:
+    @staticmethod
+    def _extract_reference_data_url(item: Any) -> str | None:
+        if isinstance(item, str):
+            return item.strip() if item.lstrip().lower().startswith("data:") else None
+        if not isinstance(item, dict):
+            return None
+        raw_kind = item.get("kind") or item.get("mediaKind")
+        if isinstance(raw_kind, str) and raw_kind not in ("", "image", "media"):
+            return None
+        for key in ("dataUrl", "url"):
+            val = item.get(key)
+            if isinstance(val, str) and val.lstrip().lower().startswith("data:"):
+                return val.strip()
+        locator = item.get("locator")
+        if isinstance(locator, dict) and locator.get("type") in ("data_url", "dataUrl", "url"):
+            val = locator.get("value")
+            if isinstance(val, str) and val.lstrip().lower().startswith("data:"):
+                return val.strip()
+        return None
+
+    @staticmethod
+    def _extract_reference_http_url(item: Any) -> str | None:
+        raw: str | None = None
+        if isinstance(item, str):
+            raw = item.strip()
+        elif isinstance(item, dict):
+            raw_kind = item.get("kind") or item.get("mediaKind")
+            if isinstance(raw_kind, str) and raw_kind not in ("", "image", "media"):
+                return None
+            locator = item.get("locator")
+            if isinstance(locator, dict):
+                if locator.get("type") == "url" and isinstance(locator.get("value"), str):
+                    raw = locator["value"].strip()
+            elif isinstance(item.get("url"), str):
+                raw = item["url"].strip()
+        if not raw or not raw.lower().startswith(("http://", "https://")):
+            return None
+        return raw
+
+    async def _download_reference_image(self, url: str, *, cancel_event: asyncio.Event) -> bytes:
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
+            raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片地址无效")
+        from backend.core.config import is_loopback_host
+        from backend.core.security import validate_public_http_url
+
+        loopback = is_loopback_host(parsed.hostname)
+        if not loopback:
+            validate_public_http_url(url)
+        client = self._http
+        if client is None and self._http_factory is not None:
+            client = self._http_factory()
+        if client is None:
+            client = SafeHttpClient(allow_loopback_hosts=loopback, timeout_seconds=60.0)
+        response = await client.request(
+            "GET",
+            url,
+            cancel_event=cancel_event,
+            allow_loopback=loopback,
+            idempotent_retries=1,
+            max_response_bytes=_MCP_RESPONSE_MAX_BYTES,
+        )
+        if response.status_code >= 400:
+            raise ApiError(502, "MCP_IMAGE_INVALID", f"下载 MCP 参考图片失败：HTTP {response.status_code}")
+        length = response.headers.get("content-length")
+        if length and length.isdigit() and int(length) > _MCP_IMAGE_MAX_BYTES:
+            raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片超过 20MB")
+        data = response.content
+        if not data or len(data) > _MCP_IMAGE_MAX_BYTES:
+            raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片为空或超过 20MB")
+        if not _image_extension(data):
+            raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片格式不受支持")
+        return data
+
+    async def _apply_reference_images(self, ctx: ProviderContext, args: dict[str, Any]) -> None:
         mappings = self._normalize_reference_image_mappings(ctx.config)
         if not mappings:
             return
         run_dir = self._run_dir(ctx)
+        media_root = (run_dir / "outputs" / "media").resolve()
         mime_by_ext = {
             ".png": "image/png",
             ".jpg": "image/jpeg",
@@ -386,39 +461,106 @@ class McpToolProvider:
             ".avif": "image/avif",
         }
         total_bytes = 0
+
+        def _archive_inline_bytes(data: bytes, ext: str) -> Path:
+            media_root.mkdir(parents=True, exist_ok=True)
+            filename = f"ref-{sha256(data).hexdigest()[:16]}{ext}"
+            target = media_root / filename
+            if not target.exists():
+                target.write_bytes(data)
+            return target
+
+        def _validate_image_bytes(data: bytes, fallback_ext: str = "") -> tuple[str, str]:
+            nonlocal total_bytes
+            if not data or len(data) > _MCP_IMAGE_MAX_BYTES:
+                raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片为空或超过 20MB")
+            total_bytes += len(data)
+            if total_bytes > _MCP_TOTAL_IMAGE_MAX_BYTES:
+                raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片总大小超过 64MB")
+            ext = _image_extension(data) or fallback_ext.lower()
+            mime = mime_by_ext.get(ext)
+            if mime is None:
+                raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片格式不受支持")
+            return ext, mime
+
         for mapping in mappings:
             raw_value = ctx.inputs.get(mapping["inputKey"])
-            if not media_items(raw_value):
+            items = media_items(raw_value)
+            if not items:
                 continue
-            try:
-                files = resolve_media_files(raw_value, kind="image", run_dir=run_dir, max_items=mapping["maxItems"])
-            except ApiError as exc:
-                raise ApiError(400, "MCP_IMAGE_INVALID", f"MCP 参考图片无效：{exc.message}") from exc
+            if len(items) > mapping["maxItems"]:
+                raise ApiError(400, "MCP_IMAGE_INVALID", f"MCP 参考图片数量超过 {mapping['maxItems']} 张限制")
             mode = mapping["mode"]
             encoded: list[str] = []
-            if mode == "path":
-                encoded = [str(path) for path in files]
-            elif mode == "url":
-                media_root = (run_dir / "outputs" / "media").resolve()
-                for path in files:
-                    if not path.is_relative_to(media_root):
-                        raise ApiError(400, "MCP_IMAGE_INVALID", "MCP url 模式参考图必须位于本次运行 media 目录")
-                    encoded.append(f"/api/v1/runs/{ctx.run_id}/media/{path.name}")
-            else:
-                for path in files:
-                    data = path.read_bytes()
-                    if not data or len(data) > _MCP_IMAGE_MAX_BYTES:
-                        raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片为空或超过 20MB")
-                    total_bytes += len(data)
-                    if total_bytes > _MCP_TOTAL_IMAGE_MAX_BYTES:
-                        raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片总大小超过 64MB")
-                    ext = _image_extension(data) or path.suffix.lower()
-                    mime = mime_by_ext.get(ext)
-                    if mime is None:
-                        raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片格式不受支持")
-                    encoded.append(f"data:{mime};base64," + base64.b64encode(data).decode("ascii"))
-            args[mapping["argument"]] = encoded
+            for item in items:
+                data_url = self._extract_reference_data_url(item)
+                if data_url is not None:
+                    header, sep, b64_payload = data_url.partition(",")
+                    if not sep or ";base64" not in header.lower():
+                        raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片 data URL 仅支持 base64 编码")
+                    try:
+                        data = base64.b64decode(re.sub(r"\s+", "", b64_payload), validate=True)
+                    except Exception as exc:
+                        raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片 base64 解码失败") from exc
+                    ext, mime = _validate_image_bytes(data)
+                    if mode == "data_url":
+                        encoded.append(f"data:{mime};base64," + base64.b64encode(data).decode("ascii"))
+                    elif mode == "url":
+                        target = _archive_inline_bytes(data, ext)
+                        encoded.append(f"/api/v1/runs/{ctx.run_id}/media/{target.name}")
+                    else:
+                        target = _archive_inline_bytes(data, ext)
+                        encoded.append(str(target))
+                    continue
 
+                resolved_path: Path | None = None
+                try:
+                    resolved_files = resolve_media_files([item], kind="image", run_dir=run_dir, max_items=1)
+                    resolved_path = resolved_files[0] if resolved_files else None
+                except ApiError:
+                    resolved_path = None
+
+                if resolved_path is not None:
+                    if mode == "path":
+                        encoded.append(str(resolved_path))
+                    elif mode == "url":
+                        if not resolved_path.is_relative_to(media_root):
+                            raise ApiError(400, "MCP_IMAGE_INVALID", "MCP url 模式参考图必须位于本次运行 media 目录")
+                        encoded.append(f"/api/v1/runs/{ctx.run_id}/media/{resolved_path.name}")
+                    else:
+                        data = resolved_path.read_bytes()
+                        _, mime = _validate_image_bytes(data, fallback_ext=resolved_path.suffix)
+                        encoded.append(f"data:{mime};base64," + base64.b64encode(data).decode("ascii"))
+                    continue
+
+                http_url = self._extract_reference_http_url(item)
+                if http_url is not None:
+                    if mode == "url":
+                        parsed = urlsplit(http_url)
+                        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
+                            raise ApiError(400, "MCP_IMAGE_INVALID", "MCP 参考图片地址无效")
+                        from backend.core.config import is_loopback_host
+                        from backend.core.security import validate_public_http_url
+
+                        if not is_loopback_host(parsed.hostname):
+                            validate_public_http_url(http_url)
+                        encoded.append(http_url)
+                    else:
+                        data = await self._download_reference_image(http_url, cancel_event=ctx.cancel_event)
+                        ext, mime = _validate_image_bytes(data)
+                        if mode == "data_url":
+                            encoded.append(f"data:{mime};base64," + base64.b64encode(data).decode("ascii"))
+                        else:
+                            target = _archive_inline_bytes(data, ext)
+                            encoded.append(str(target))
+                    continue
+
+                raise ApiError(
+                    400,
+                    "MCP_IMAGE_INVALID",
+                    "MCP 参考图片无效：仅支持已归档图片、跨运行/素材媒体 URL、data URL 或 http(s) 图片地址",
+                )
+            args[mapping["argument"]] = encoded
     async def _connection(self, config: dict[str, Any]) -> dict[str, Any]:
         if self._settings is None:
             raise ApiError(503, "MCP_SERVER_NOT_CONFIGURED", "MCP 设置仓库未装配")
@@ -726,7 +868,7 @@ class McpToolProvider:
             elif existing:
                 return _provider_failure("MCP_SUBMIT_UNCERTAIN", "MCP 上次提交状态未知，禁止重发", outcome_unknown=True)
             else:
-                self._apply_reference_images(ctx, args)
+                await self._apply_reference_images(ctx, args)
                 self._write_marker(marker_path, {"status": "submitting", "toolName": tool_name})
                 submitted = True
                 result = await client.call_tool(tool_name, args)

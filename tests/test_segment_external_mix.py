@@ -323,6 +323,90 @@ class ExternalMixTests(unittest.IsolatedAsyncioTestCase):
                 "dubTracks": [{"audio": dub_url, "startSec": 0, "durationSec": 1}]}, self.execution)
         self.assertEqual(caught.exception.code, "DIALOGUE_AUDIO_TOO_LONG")
 
+    async def test_forced_audio_prepare_and_mix_strips_raw_and_preserves_lossless_audio(self):
+        prepared, original = await self.prepare(seconds=1, target=3)
+        receipt = prepared["audioReceipt"]
+        self.assertIsNotNone(prepared.get("forcedAudioRef"))
+        forced_bytes = self.assets[prepared["forcedAudioRef"]["assetId"]]["raw_bytes"]
+        forced_sha = sha256(forced_bytes).hexdigest()
+        self.assertEqual(receipt["forcedAudioSha256"], forced_sha)
+        # Padded drive WAV must match target duration exactly (3.0s @ 48kHz stereo)
+        forced_pcm = self.pcm(forced_bytes, ".wav")
+        self.assertEqual(len(forced_pcm), 3 * 48000 * 2 * 2)
+
+        url, raw_path = self.source("forced-vid", "video", 3, audio=True, checkpoint="10Eros_v1.safetensors")
+        write_tela_artifact_meta(raw_path, {
+            "provider": "core.tela",
+            "audio": "forced",
+            "forcedAudioInputSha256": forced_sha,
+            "checkpoint": "10Eros_v1.safetensors",
+            "filename": raw_path.name,
+            "sha256": sha256(raw_path.read_bytes()).hexdigest(),
+        })
+        result = await self.runtime.write_export({
+            "kind": "segment-audio",
+            "phase": "mix",
+            "ticket": prepared["ticket"],
+            "clips": [{"runId": "forced-vid", "files": [url]}],
+        }, self.execution)
+        mixed_receipt = result["audioReceipt"]
+        self.assertEqual(mixed_receipt["h3AudioMode"], "forced")
+        self.assertEqual(mixed_receipt["rawAudioStreamCount"], 0)
+        self.assertEqual(mixed_receipt["mixedAudioStreamCount"], 1)
+        self.assertEqual(mixed_receipt["h3Children"][0]["audioMode"], "forced")
+        self.assertEqual(mixed_receipt["h3Children"][0]["forcedAudioInputSha256"], forced_sha)
+        self.assertEqual(mixed_receipt["h3Children"][0]["rawAudioStreamCount"], 1)
+        # rawRef must be video-only (0 audio streams)
+        raw_ref_bytes = self.assets[mixed_receipt["rawRef"]["assetId"]]["raw_bytes"]
+        raw_ref_path = self.root / "check_raw_ref.mp4"
+        raw_ref_path.write_bytes(raw_ref_bytes)
+        probe_raw = json.loads(subprocess.check_output(
+            [shutil.which("ffprobe"), "-v", "error", "-show_streams", "-of", "json", str(raw_ref_path)]
+        ))
+        self.assertEqual(sum(s.get("codec_type") == "audio" for s in probe_raw["streams"]), 0)
+        # Lossless mix retains original audio.cpp energy in first 1s and silence after
+        lossless_bytes = self.assets[mixed_receipt["losslessMixRef"]["assetId"]]["raw_bytes"]
+        pcm = struct.unpack("<" + "h" * (len(self.pcm(lossless_bytes, ".wav")) // 2), self.pcm(lossless_bytes, ".wav"))
+        self.assertGreater(max(abs(s) for s in pcm[:48000]), 100)
+        self.assertLess(max(abs(s) for s in pcm[3 * 48000:]), 5)
+        self.assertTrue(original.exists())
+
+    async def test_forced_audio_mix_rejects_mismatched_sha(self):
+        prepared, _ = await self.prepare(seconds=1, target=3)
+        bad_sha_url, bad_sha_path = self.source("bad-sha", "video", 3, audio=True, checkpoint="10Eros_v1.safetensors")
+        write_tela_artifact_meta(bad_sha_path, {
+            "provider": "core.tela",
+            "audio": "forced",
+            "forcedAudioInputSha256": "f" * 64,
+            "checkpoint": "10Eros_v1.safetensors",
+            "filename": bad_sha_path.name,
+            "sha256": sha256(bad_sha_path.read_bytes()).hexdigest(),
+        })
+        with self.assertRaises(ApiError) as err_sha:
+            await self.runtime.write_export({
+                "kind": "segment-audio", "phase": "mix", "ticket": prepared["ticket"],
+                "clips": [{"runId": "bad-sha", "files": [bad_sha_url]}],
+            }, self.execution)
+        self.assertEqual(err_sha.exception.code, "H3_RAW_SOURCE_UNVERIFIED")
+
+    async def test_forced_audio_mix_rejects_silent_raw(self):
+        prepared, _ = await self.prepare(seconds=1, target=3)
+        silent_url, silent_path = self.source("silent-forced", "video", 3, audio=False, checkpoint="10Eros_v1.safetensors")
+        write_tela_artifact_meta(silent_path, {
+            "provider": "core.tela",
+            "audio": "forced",
+            "forcedAudioInputSha256": prepared["audioReceipt"]["forcedAudioSha256"],
+            "checkpoint": "10Eros_v1.safetensors",
+            "filename": silent_path.name,
+            "sha256": sha256(silent_path.read_bytes()).hexdigest(),
+        })
+        with self.assertRaises(ApiError) as err_silent:
+            await self.runtime.write_export({
+                "kind": "segment-audio", "phase": "mix", "ticket": prepared["ticket"],
+                "clips": [{"runId": "silent-forced", "files": [silent_url]}],
+            }, self.execution)
+        self.assertEqual(err_silent.exception.code, "H3_FORCED_AUDIO_MISSING")
+
 
 if __name__ == "__main__":
     unittest.main()

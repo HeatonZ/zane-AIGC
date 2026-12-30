@@ -22,13 +22,10 @@ import { buildH3StructuredPromptBlock } from "../h3_prompt_compiler.mjs";
 import { PreflightError, resolveSelectedAssets, validateSegmentPreflight } from "../preflight.mjs";
 import { extractFinalByType, extractTexts, runBoundScene, saveMediaAsset } from "../sdk.mjs";
 import { audioMode, dialogueVoiceBindings, frameDuration, matchLockedVoiceLines, mixDialogue, prepareDialogue, recommendedSecondsForAudio, rejectAutomaticSfx, silentH3Prompt } from "../segment_audio.mjs";
-import { buildAutoReviewEntry, isAutoReviewSource, runAutoAudioReview, runAutoVisualReview } from "./review.mjs";
 import { buildSingleFrameImagePrompt } from "./storyboard.mjs";
 import {
   assetRefIdentity,
   auditEpisodeAssetCoverage,
-  compactAudioReview,
-  compactVisualReview,
   filterPropsForContext,
   resolveSegmentAssetBindings,
   createEmptyEpisode,
@@ -708,6 +705,30 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   // 画面与表演最优先：先给导演返工指令、本段核心画面与多镜头硬切结构，再给台词与参考图锚定，最后附精简全局约束
   const parts = [];
   const isReplacePromptMode = inherited.prompt_mode === "replace";
+  const requestedLipSync = String(inputs.lip_sync_mode ?? "auto").trim().toLowerCase();
+  if (!["auto", "forced", "speak", "closed"].includes(requestedLipSync)) {
+    throw new Error("INVALID_LIP_SYNC_MODE: lip_sync_mode 仅支持 auto/forced/speak/closed");
+  }
+  const hasOnCameraDialogue = dialogueInfo.entries.some((entry) => entry?.mode !== "inner_monologue");
+  const useForcedAudio = segmentAudioMode === "external"
+    && !isPerPanelRoute
+    && dialogueInfo.entries.length > 0
+    && (requestedLipSync === "forced" || (requestedLipSync === "auto" && hasOnCameraDialogue));
+  const passDialogueToH3 = segmentAudioMode === "native"
+    || segmentAudioMode === "script"
+    || (segmentAudioMode === "external" && (
+      useForcedAudio
+      || (requestedLipSync === "speak" && dialogueInfo.entries.length > 0)
+      || (isPerPanelRoute && hasOnCameraDialogue && requestedLipSync !== "closed")
+    ));
+  const effectiveLipSyncMode = segmentAudioMode === "native"
+    ? "native"
+    : (segmentAudioMode === "script"
+      ? "speak"
+      : (useForcedAudio ? "forced" : (passDialogueToH3 ? "speak" : "closed")));
+  const h3OrderedBeats = passDialogueToH3
+    ? effectiveH3Beats
+    : effectiveH3Beats.map((beat) => (beat && typeof beat === "object" ? { ...beat, dialogue: "", speaker: "" } : beat));
   const useH3StructuredPrompt = inputs.h3_structured_prompt !== false && !inherited.raw_prompt && !isReplacePromptMode;
   const h3Compiled = useH3StructuredPrompt
     ? buildH3StructuredPromptBlock({
@@ -715,12 +736,14 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         hasLastFrame: Boolean(inputs.last_frame_image || inputs.last_frame),
         durationSec: sceneInputs.time,
         brief: briefForPrompt,
-        orderedBeats: effectiveH3Beats,
-        dialogueLines: dialogueInfo.entries.length
-          ? dialogueInfo.entries.map((entry) => (entry.speaker ? `${entry.speaker}：${entry.line}` : entry.line))
-          : (hasExplicitDialogue ? [] : (Array.isArray(plannedSeg?.dialogue_lines) ? plannedSeg.dialogue_lines : [])),
-        dialogueEntries: dialogueInfo.entries,
-        speakerBindings: dialogueInfo.speakerBindings,
+        orderedBeats: h3OrderedBeats,
+        dialogueLines: passDialogueToH3
+          ? (dialogueInfo.entries.length
+            ? dialogueInfo.entries.map((entry) => (entry.speaker ? `${entry.speaker}：${entry.line}` : entry.line))
+            : (hasExplicitDialogue ? [] : (Array.isArray(plannedSeg?.dialogue_lines) ? plannedSeg.dialogue_lines : [])))
+          : [],
+        dialogueEntries: passDialogueToH3 ? dialogueInfo.entries : [],
+        speakerBindings: passDialogueToH3 ? dialogueInfo.speakerBindings : [],
         refEntries,
         voiceRefEntries: audioRefsForPrompt,
         style: effectiveSegmentStyle,
@@ -728,7 +751,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         allowInnerMonologue: formatPreset.allowInnerMonologue !== false,
         shotMode,
         allowHybridMode: isFirstFrameRefsRoute,
-        explicitDialogueOverride,
+        explicitDialogueOverride: passDialogueToH3 ? explicitDialogueOverride : false,
       })
     : null;
 
@@ -798,7 +821,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     if (beatsInfo.block) {
       parts.push(beatsInfo.block);
     }
-    if (dialogueInfo.block) {
+    if (passDialogueToH3 && dialogueInfo.block) {
       if (hasExplicitDialogue && dialogueInfo.entries.length > 0) {
         parts.push("【台词优先级声明】以下显式传入的 dialogue 数组为本段唯一权威台词，覆盖 brief 或分镜格中的任何冲突台词。");
       }
@@ -906,7 +929,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         parts.push(h3Compiled.block);
       }
       const h3PreserveNote = h3Compiled?.block
-        ? "；若目标引擎为 Tela/MiniMax-H3，请严格保留上方 MiniMax-H3 Official Structured Prompt 的标准英文字段头（subject_definitions/detailed_description/overall_soundscape/non_diegetic_music 或 integrated_multimodal_description）、[Shot N] At MM:SS.mmm 时间轴与 <d>[Chinese] ...</d> 对白标签；且 <d>[Chinese] ...</d> 标签内的中文台词必须逐字保留原中文汉字，严禁翻译成英文。"
+        ? (passDialogueToH3
+          ? "；若目标引擎为 Tela/MiniMax-H3，请严格保留上方 MiniMax-H3 Official Structured Prompt 的标准英文字段头（subject_definitions/detailed_description/overall_soundscape/non_diegetic_music 或 integrated_multimodal_description）、[Shot N] At MM:SS.mmm 时间轴与 <d>[Chinese] ...</d> 对白标签；且 <d>[Chinese] ...</d> 标签内的中文台词必须逐字保留原中文汉字，严禁翻译成英文。"
+          : "；若目标引擎为 Tela/MiniMax-H3，请严格保留上方 MiniMax-H3 Official Structured Prompt 的标准英文字段头（subject_definitions/detailed_description/overall_soundscape/non_diegetic_music 或 integrated_multimodal_description）与 [Shot N] At MM:SS.mmm 时间轴，但本段为外轨配音无声拍摄，严禁输出对白标签、台词文本或强迫角色正脸大张嘴念台词。")
         : "。";
       const shotConvergenceRule = lockedShotCount > 0
         ? `严格锁定恰好 ${lockedShotCount} 个 [Shot]（[Shot 1]..[Shot ${lockedShotCount}]）与分镜格一一对应、严禁在单个 Beat 内再拆新镜头或合并少于 ${lockedShotCount} 个`
@@ -919,7 +944,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
   }
 
   sceneInputs.audio = segmentAudioMode === "native" ? "native" : "none";
-  if (segmentAudioMode !== "native") sceneInputs.prompt = silentH3Prompt(sceneInputs.prompt);
+  if (segmentAudioMode !== "native") sceneInputs.prompt = silentH3Prompt(sceneInputs.prompt, { stripDialogue: !passDialogueToH3, forcedAudio: useForcedAudio });
   if (inputs.dry_run === true) {
     const segAssetCoverage = auditEpisodeAssetCoverage({
       segments: plannedSeg ? { [segment]: { ...plannedSeg, storyboard_image: segmentStoryboardImage || plannedSeg.storyboard_image || null } } : {},
@@ -960,9 +985,12 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       panelSplitMode,
       ...(panelPlans ? { panelPlans } : {}),
       audioMode: segmentAudioMode,
+      lipSyncMode: effectiveLipSyncMode,
       voiceReuse: voiceReuseInfo,
       sceneInputsPreview: {
-        audio: sceneInputs.audio,
+        audio: useForcedAudio ? "forced" : sceneInputs.audio,
+        lipSyncMode: effectiveLipSyncMode,
+        hasForcedAudioInput: useForcedAudio,
         time: sceneInputs.time,
         ratio: sceneInputs.ratio,
         mp: sceneInputs.mp,
@@ -1018,6 +1046,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         packageRunId: runId,
         sceneRunId: null,
         audioMode: segmentAudioMode,
+        lipSyncMode: effectiveLipSyncMode,
         audioReceipt: null,
         dialogueFingerprint: null,
         productionRoute,
@@ -1096,6 +1125,10 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       prepared = await prepareDialogue({ framework, inputs, entries: dialogueInfo.entries, voiceEntries: voiceRefEntries,
         duration: plannedDurations.reduce((sum, sec) => sum + frameDuration(sec), 0), title: `${label} ${segment}`, signal,
         reusedTracks: lockedVoice.matched ? lockedVoice.tracks : null, trackGapSec });
+      if (useForcedAudio && !isPerPanelRoute && prepared?.forcedAudioRef?.previewUrl) {
+        sceneInputs.audio = "forced";
+        sceneInputs.audio_input = [prepared.forcedAudioRef.previewUrl];
+      }
     }
     if (isPerPanelRoute) {
       const panelBeats = effectiveH3Beats.slice(0, 4);
@@ -1237,7 +1270,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
           first_frame: [kfRef],
           ...(baseRefEntries.length ? { references: baseRefEntries.map((e) => e.ref) } : {}),
           audio: "none",
-          prompt: silentH3Prompt(panelPromptParts.join("\n\n")),
+          prompt: silentH3Prompt(panelPromptParts.join("\n\n"), { stripDialogue: !passDialogueToH3 }),
         };
         const pRes = await runBoundScene(framework, {
           scene: "video",
@@ -1398,6 +1431,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         packageRunId: runId,
         sceneRunId: finishedRunId,
         audioMode: segmentAudioMode,
+        lipSyncMode: effectiveLipSyncMode,
         audioReceipt: segmentAudioReceipt,
         dialogueFingerprint: segmentAudioReceipt?.dialogueFingerprint ?? null,
         productionRoute,
@@ -1431,104 +1465,8 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     await syncSummary(framework, updated.value, log).catch(() => {});
   }
 
-  let autoVisualReview = null;
-  let autoAudioReview = null;
-  if (inputs.auto_review !== false && updated?.value) {
-    const updatedSegRec = updated.value.segments?.[segment] || null;
-    const completedTake = updatedSegRec?.takes?.find((item) => item.takeId === takeId) || {
-      takeId,
-      files,
-      openingSheet,
-      contactSheet,
-      previewFrames,
-      qc: qcReport,
-    };
-    const shouldRunVisual = Boolean(openingSheet || contactSheet || previewFrames.length);
-    const shouldRunAudio = segmentAudioMode !== "script"
-      && Boolean(Array.isArray(completedTake.files) && completedTake.files.length);
-    if (shouldRunVisual || shouldRunAudio) {
-      const [vr, ar] = await Promise.all([
-        shouldRunVisual
-          ? runAutoVisualReview({
-              framework,
-              series,
-              episodeNo,
-              segment,
-              take: completedTake,
-              segRec: updatedSegRec,
-              log,
-              signal,
-            })
-          : Promise.resolve(null),
-        shouldRunAudio
-          ? runAutoAudioReview({
-              framework,
-              series,
-              episodeNo,
-              segment,
-              take: completedTake,
-              segRec: updatedSegRec,
-              log,
-              signal,
-            })
-          : Promise.resolve(null),
-      ]);
-      autoVisualReview = vr;
-      autoAudioReview = ar;
-      if (vr?.ok || ar?.ok) {
-        const autoEntry = buildAutoReviewEntry({ takeId, visual: vr, audio: ar });
-        const vrSaved = await updateDoc(
-          framework,
-          episodeStoreKey(series, episodeNo),
-          () => createEmptyEpisode(series, episodeNo),
-          (ep) => {
-            const rec = ep.segments?.[segment];
-            if (!rec) return;
-            const tk = Array.isArray(rec.takes) ? rec.takes.find((item) => item.takeId === takeId) : null;
-            if (vr?.ok) {
-              if (tk) tk.visualReview = vr;
-              if (rec.activeTakeId === takeId) rec.visualReview = vr;
-            }
-            if (ar?.ok) {
-              if (tk) tk.audioReview = ar;
-              if (rec.activeTakeId === takeId) rec.audioReview = ar;
-            }
-            if (tk && autoEntry && candidateOnly) tk.director_review = autoEntry;
-            const isActiveTake = rec.activeTakeId === takeId;
-            if (autoEntry && !candidateOnly && isActiveTake) {
-              const existing = rec.director_review;
-              const hasManual = existing && !isAutoReviewSource(existing.source)
-                && (!existing.takeId || existing.takeId === takeId)
-                && (existing.verdict === "pass" || existing.verdict === "retake" || Boolean(String(existing.director_notes || "").trim()));
-              if (!hasManual) {
-                rec.director_review = autoEntry;
-              }
-            }
-          },
-          log,
-        ).catch((err) => {
-          log?.("warn", "自动视听审片结果落账失败（不影响视频交付）", {
-            segment,
-            error: String(err?.message ?? err).slice(0, 200),
-          });
-          return null;
-        });
-        if (vrSaved?.value) {
-          await syncSummary(framework, vrSaved.value, log).catch(() => {});
-        }
-        log?.("info", "出片后自动视听审片完成", {
-          episode: label,
-          segment,
-          takeId,
-          visualPassed: vr?.ok ? vr.passed : null,
-          audioPassed: ar?.ok ? ar.passed : null,
-        });
-      }
-    }
-  }
-
   if (signal?.aborted) {
-    const cancelled = new Error("RUN_CANCELLED: 本次分段在审片期间已取消");
+    const cancelled = new Error("RUN_CANCELLED: 本次分段已取消");
     cancelled.code = "RUN_CANCELLED";
     throw cancelled;
   }
@@ -1544,24 +1482,9 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
         status: "completed",
         finishedAt: new Date().toISOString(),
         error: null,
-        ...(autoVisualReview?.ok ? { visualReview: autoVisualReview } : {}),
-        ...(autoAudioReview?.ok ? { audioReview: autoAudioReview } : {}),
       });
-      const autoEntry = (autoVisualReview?.ok || autoAudioReview?.ok)
-        ? buildAutoReviewEntry({ takeId, visual: autoVisualReview, audio: autoAudioReview })
-        : null;
-      if (autoEntry && candidateOnly) tk.director_review = autoEntry;
       if (rec.activeTakeId === takeId || !candidateOnly) snapshotTake(rec, tk);
-      const isActiveTake = rec.activeTakeId === takeId;
-      if (autoEntry && !candidateOnly && isActiveTake) {
-        const existing = rec.director_review;
-        const hasManual = existing && !isAutoReviewSource(existing.source)
-          && (!existing.takeId || existing.takeId === takeId)
-          && (existing.verdict === "pass" || existing.verdict === "retake" || Boolean(String(existing.director_notes || "").trim()));
-        if (!hasManual) rec.director_review = autoEntry;
-      }
     },
-    log,
   ).catch((error) => {
     log("warn", "成片已完成但最终选片落账失败，保留 running take 供核查", { segment, error: String(error?.message ?? error) });
     return null;
@@ -1570,6 +1493,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     await syncSummary(framework, finalUpdated.value, log).catch(() => {});
   }
 
+  const seenTexts = new Set();
   const texts = extractTexts(outputs).filter((item) => {
     const keyName = String(item.key || "");
     const trimmed = String(item.text || "").trim();
@@ -1578,11 +1502,14 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
       return false;
     }
+    if (seenTexts.has(trimmed)) return false;
+    seenTexts.add(trimmed);
     return true;
   });
   const segmentsSoFar = sortSegmentIds(finalUpdated?.value?.segments || { [segment]: { segment } });
   const receipt = {
     audioMode: segmentAudioMode,
+    lipSyncMode: effectiveLipSyncMode,
     voiceReuse: voiceReuseInfo,
     audioRefCount: 0,
     audioReceipt: segmentAudioReceipt,
@@ -1617,15 +1544,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     previewFrameCount: previewFrames.length,
     hasContactSheet: Boolean(contactSheet),
     hasOpeningSheet: Boolean(openingSheet),
-    reviewStatus: (autoVisualReview?.ok && !autoVisualReview.passed) || (autoAudioReview?.ok && !autoAudioReview.passed) ? "retake" : "pending",
-    ...(autoVisualReview?.ok ? { visualReview: compactVisualReview(autoVisualReview) } : {}),
-    ...(autoVisualReview && !autoVisualReview.ok && autoVisualReview.skippedReason
-      ? { visualReviewSkippedReason: autoVisualReview.skippedReason }
-      : {}),
-    ...(autoAudioReview?.ok ? { audioReview: compactAudioReview(autoAudioReview) } : {}),
-    ...(autoAudioReview && !autoAudioReview.ok && autoAudioReview.skippedReason
-      ? { audioReviewSkippedReason: autoAudioReview.skippedReason }
-      : {}),
+    reviewStatus: "pending",
     ...(beatsInfo.beatTimeline.length ? { beatTimeline: beatsInfo.beatTimeline } : {}),
     ...(beatsInfo.warnings.length ? { temporalWarnings: beatsInfo.warnings } : {}),
     ...(hasExplicitDialogue && dialogueInfo.entries.length ? { dialogueLineCount: dialogueInfo.entries.length } : {}),
@@ -1644,8 +1563,7 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
     ...(styleLockInfo.applied ? { styleLock: { applied: true, profile: styleLockInfo.profile } } : {}),
     ...(subjectStateInfo.text ? { subjectState: subjectStateInfo.text } : {}),
     ...(h3Compiled ? { h3StructuredPrompt: true, h3PromptMode: h3Compiled.mode, h3ShotCount: h3Compiled.shotCount } : { h3StructuredPrompt: false }),
-    visualVerified: Boolean(autoVisualReview?.ok),
-    audioVerified: Boolean(autoAudioReview?.ok),
+    visualVerified: false,
     directorContext: {
       position: dirCtx.position,
       beatRole: dirCtx.beatRole || null,
@@ -1692,31 +1610,10 @@ ${plannedSeg?.director_review?.director_notes || ""}`;
       ...(contactSheet ? { contactSheet } : {}),
       ...(openingSheet ? { openingSheet } : {}),
       ...(qcReport ? { qc: qcReport } : {}),
-      ...(autoVisualReview?.ok ? { visualReview: autoVisualReview } : {}),
-      ...(autoAudioReview?.ok ? { audioReview: autoAudioReview } : {}),
       ...(autoExcludedProps.length ? { excludedProps: autoExcludedProps } : {}),
       ...(assetWarnings.length ? { assetWarnings } : {}),
       ...(texts.length ? { script: texts.map(t => t.text).join("\n\n") } : {}),
-      nextActionHint: (() => {
-        const vFail = Boolean(autoVisualReview?.ok && !autoVisualReview.passed);
-        const aFail = Boolean(autoAudioReview?.ok && !autoAudioReview.passed);
-        if (vFail || aFail) {
-          const parts = [];
-          if (vFail) parts.push(`画面 ${autoVisualReview.blockerCount} 处 blocker（${autoVisualReview.score}/100）`);
-          if (aFail) parts.push(`声音 ${autoAudioReview.blockerCount} 处 blocker（${autoAudioReview.score}/100）`);
-          return `自动视听审片检测到 ${parts.join("、")}，已自动标记待重拍并写入返工 director_notes；请直接调用 produce_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}") 带入修正指令重拍，或先调用 review_segment 查看详情。`;
-        }
-        if (autoVisualReview?.ok && autoAudioReview?.ok) {
-          return `自动视听审片通过（画面 ${autoVisualReview.score}/100，声音对白核对 ${autoAudioReview.score}/100）；音色一致性、情绪与是否混入 BGM 仍需人工实听确认后，调用 review_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}", review_verdict="pass") 正式放行。`;
-        }
-        if (autoVisualReview?.ok) {
-          return `自动视觉审片通过（评分 ${autoVisualReview.score}/100，零 blocker 穿帮）；仍请实听真实视频音轨核对对白、音色一致性、情绪与无 BGM 后，调用 review_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}", review_verdict="pass") 正式放行。`;
-        }
-        if (autoAudioReview?.ok) {
-          return `自动声音对白核对通过（评分 ${autoAudioReview.score}/100）；仍请查看 openingSheet/contactSheet 并实听确认音色一致性、情绪与是否混入 BGM 后，调用 review_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}", review_verdict="pass") 正式放行。`;
-        }
-        return `分段 ${segment} 已出片但尚未完成视频审查；请立即调用 review_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}") 查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet 并实听实际音轨核验无穿模无变声后，再给 review_verdict="pass" 或 "retake"。`;
-      })(),
+      nextActionHint: `分段 ${segment} 已出片但尚未完成视频审查；请调用 review_segment(series="${series}", episode_no="${episodeNo}", segment="${segment}") 查看 openingSheet（前 3 秒 4fps 密集帧）、contactSheet 与音频信号 QC，按需结合语音转写或视觉审片工具核验后，再给 review_verdict="pass" 或 "retake"。`,
       segmentsSoFar,
     },
   };

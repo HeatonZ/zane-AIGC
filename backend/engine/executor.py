@@ -39,6 +39,7 @@ from .executor_eval import (
     _condition_is_empty,
     _evaluate_condition,
     _match_step_fallback,
+    _resolve_for_each_concurrency,
     _resolve_input_entry,
     _resolve_ref,
     diff_run_wire,
@@ -481,9 +482,13 @@ class WorkflowExecutor(_WorkflowStepExecutionMixin):
                     prior_items = list(existing_state.get("items") or [])
                     prior_by_idx = {int(it["index"]): it for it in prior_items if isinstance(it, dict) and "index" in it}
                     item_results: list[dict[str, Any]] = []
-                    concurrency = max(1, int(exec_cfg.get("itemConcurrency") or 1))
-                    if carry_cfg is not None:
-                        concurrency = 1  # Sequential carry propagation preserves deterministic ordering
+                    concurrency = _resolve_for_each_concurrency(
+                        exec_cfg,
+                        inputs_map,
+                        step_outputs,
+                        item_count=len(items_list),
+                        has_carry=carry_cfg is not None,
+                    )
                     log(
                         "info",
                         "step.items_resolved",

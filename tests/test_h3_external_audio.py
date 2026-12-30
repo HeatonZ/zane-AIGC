@@ -333,6 +333,97 @@ class H3NoneTests(unittest.IsolatedAsyncioTestCase):
             fields = manager.calls[-1][2]["fields"]
             self.assertEqual(fields.get("audio"), expected)
 
+    async def test_forced_audio_ref2va_serializes_wav_records_sha_and_replays(self):
+        for is_h3 in (True, False):
+            with self.subTest(is_h3=is_h3):
+                self.run_id = uuid4()
+                files_dir = self.root / "runs" / str(self.run_id) / "inputs" / "files"
+                files_dir.mkdir(parents=True, exist_ok=True)
+                drive_wav = files_dir / "drive.wav"
+                drive_bytes = b"RIFF0000WAVEfmt forced-drive-pcm"
+                drive_wav.write_bytes(drive_bytes)
+                expected_sha = sha256(drive_bytes).hexdigest()
+                provider, manager = await (self.h3(self.video(audio=True)) if is_h3 else self.non_h3(self.video(audio=True)))
+                ctx = self._ctx("ref2va", inputs={
+                    "frames": 73,
+                    "audio": "forced",
+                    "audio_input": {"items": [{"type": "path", "value": str(drive_wav)}]},
+                })
+                result = await provider.execute(ctx)
+                self.assertEqual(result.status, "completed", result.error_message)
+                fields = manager.calls[-1][2]["fields"]
+                self.assertEqual(fields.get("audio"), "forced")
+                refs = fields.get("refs") or []
+                self.assertEqual(len(refs), 1)
+                self.assertTrue(str(refs[0]).startswith("data:audio/wav;base64,"))
+                self.assertEqual(result.outputs["meta"]["audio"], "forced")
+                self.assertEqual(result.outputs["meta"]["audioStreamCount"], 1)
+                self.assertEqual(result.outputs["meta"]["forcedAudioInputSha256"], expected_sha)
+                replay = await provider.execute(ctx)
+                self.assertEqual(replay.status, "completed", replay.error_message)
+                self.assertEqual(replay.outputs["meta"]["forcedAudioInputSha256"], expected_sha)
+                self.assertEqual(len(manager.calls), 2)
+
+    async def test_forced_audio_rejects_silent_output_and_tampered_drive_sha(self):
+        self.run_id = uuid4()
+        files_dir = self.root / "runs" / str(self.run_id) / "inputs" / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        drive_wav = files_dir / "drive.wav"
+        drive_wav.write_bytes(b"RIFF0000WAVEfmt forced-drive-pcm")
+        provider, manager = await self.h3(self.video(audio=False))
+        res_silent = await provider.execute(self._ctx("ref2va", inputs={
+            "frames": 73,
+            "audio": "forced",
+            "audio_input": {"items": [{"type": "path", "value": str(drive_wav)}]},
+        }))
+        self.assertEqual(res_silent.error_code, "H3_FORCED_AUDIO_MISSING")
+        self.assertFalse(self._media_path("mp4").exists())
+
+        self.run_id = uuid4()
+        files_dir = self.root / "runs" / str(self.run_id) / "inputs" / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        drive_wav = files_dir / "drive.wav"
+        drive_wav.write_bytes(b"RIFF0000WAVEfmt forced-drive-pcm")
+        provider2, manager2 = await self.h3(self.video(audio=True))
+        ctx = self._ctx("ref2va", inputs={
+            "frames": 73,
+            "audio": "forced",
+            "audio_input": {"items": [{"type": "path", "value": str(drive_wav)}]},
+        })
+        self.assertEqual((await provider2.execute(ctx)).status, "completed")
+        media = self._media_path("mp4")
+        meta_path = media.with_name(f"{media.name}.meta.json")
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta["forcedAudioInputSha256"] = "0" * 64
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        marker = self._marker()
+        marker["meta"] = meta
+        (self.root / "runs" / str(self.run_id) / "tela" / self.slot / "receipt.json").write_text(
+            json.dumps(marker), encoding="utf-8",
+        )
+        replay = await provider2.execute(ctx)
+        self.assertEqual(replay.status, "failed")
+        self.assertEqual(replay.error_code, "H3_NATIVE_AUDIO_FORBIDDEN")
+
+    async def test_forced_audio_rejects_audio_reference(self):
+        files_dir = self.root / "runs" / str(self.run_id) / "inputs" / "files"
+        files_dir.mkdir(parents=True, exist_ok=True)
+        drive_wav = files_dir / "drive.wav"
+        drive_wav.write_bytes(b"RIFF0000WAVEfmt drive")
+        ref_wav = files_dir / "voice_ref.wav"
+        ref_wav.write_bytes(b"RIFF0000WAVEfmt ref")
+        for is_h3 in (True, False):
+            with self.subTest(is_h3=is_h3):
+                provider, manager = await (self.h3(self.video(audio=True)) if is_h3 else self.non_h3(self.video(audio=True)))
+                res = await provider.execute(self._ctx("ref2va", inputs={
+                    "frames": 73,
+                    "audio": "forced",
+                    "audio_input": {"items": [{"type": "path", "value": str(drive_wav)}]},
+                    "audio_reference": {"items": [{"type": "path", "value": str(ref_wav)}]},
+                }))
+                self.assertEqual(res.error_code, "H3_NATIVE_AUDIO_FORBIDDEN")
+                self.assertEqual(manager.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

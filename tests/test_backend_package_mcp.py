@@ -686,6 +686,37 @@ class PackageMcpTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r405.status_code, 405)
             self.assertEqual(r405.headers.get("allow"), "POST")
 
+    def test_extract_self_output_media_collects_produce_segment_asset_video_links(self) -> None:
+        from backend.domains.packages.projections import _extract_self_output_media
+
+        snapshot = {
+            "result": {
+                "outputs": {
+                    "action": "run_segment",
+                    "result": ["/api/v1/assets/mixed123/versions/1/media"],
+                    "previewFrames": [
+                        {"previewUrl": "/api/v1/assets/thumb1/versions/1/media", "position": "start"},
+                    ],
+                    "contactSheet": {"previewUrl": "/api/v1/assets/sheet1/versions/1/media"},
+                    "receipt": {
+                        "audioReceipt": {
+                            "mixedRef": {"previewUrl": "/api/v1/assets/mixed123/versions/1/media"},
+                            "rawRef": {"previewUrl": "/api/v1/assets/raw456/versions/1/media"},
+                        }
+                    },
+                }
+            }
+        }
+        media = _extract_self_output_media(snapshot)
+        urls = [(item.url, item.kind) for item in media]
+        self.assertEqual(
+            urls,
+            [
+                ("/api/v1/assets/mixed123/versions/1/media", "video"),
+                ("/api/v1/assets/raw456/versions/1/media", "video"),
+            ],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
