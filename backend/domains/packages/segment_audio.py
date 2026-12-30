@@ -209,20 +209,39 @@ def _subtitle_char_weight(item: dict[str, Any]) -> int:
 def _partition_islands_for_items(
     islands: list[tuple[float, float]],
     weights: list[int],
+    *,
+    trim_edge_foley: bool = False,
 ) -> list[tuple[float, float]]:
     """Partition ordered acoustic islands across contiguous subtitle items proportionally by weight."""
     n = len(weights)
-    m = len(islands)
     if n <= 0:
         return []
+    work_islands = list(islands)
+    if trim_edge_foley:
+        while (
+            len(work_islands) > n
+            and (work_islands[0][1] - work_islands[0][0]) < 0.35
+            and (work_islands[1][0] - work_islands[0][1]) >= 0.50
+        ):
+            work_islands.pop(0)
+    m = len(work_islands)
     if m == 0:
         return []
     if n == 1:
-        return [(islands[0][0], islands[-1][1])]
+        end_idx = m
+        if trim_edge_foley:
+            min_keep = max(0.75, 0.13 * weights[-1])
+            while (
+                end_idx > 1
+                and (work_islands[end_idx - 1][0] - work_islands[end_idx - 2][1]) >= 0.90
+                and sum(b - a for a, b in work_islands[:end_idx - 1]) >= min_keep
+            ):
+                end_idx -= 1
+        return [(work_islands[0][0], work_islands[end_idx - 1][1])]
     total_w = float(sum(weights) or n)
     if m < n:
-        env_start = islands[0][0]
-        env_end = islands[-1][1]
+        env_start = work_islands[0][0]
+        env_end = work_islands[-1][1]
         env_dur = max(0.2 * n, env_end - env_start)
         cursor = env_start
         out: list[tuple[float, float]] = []
@@ -233,7 +252,7 @@ def _partition_islands_for_items(
             out.append((st, max(st + 0.1, en)))
             cursor = en
         return out
-    durs = [max(0.05, b - a) for a, b in islands]
+    durs = [max(0.05, b - a) for a, b in work_islands]
     prefix_dur = [0.0]
     for d in durs:
         prefix_dur.append(prefix_dur[-1] + d)
@@ -259,7 +278,17 @@ def _partition_islands_for_items(
         bounds.append((k, j))
         j = k
     bounds.reverse()
-    return [(islands[k][0], islands[j - 1][1]) for k, j in bounds]
+    if trim_edge_foley and bounds:
+        last_k, last_j = bounds[-1]
+        min_keep = max(0.75, 0.13 * weights[-1])
+        while (
+            (last_j - last_k) > 1
+            and (work_islands[last_j - 1][0] - work_islands[last_j - 2][1]) >= 0.90
+            and sum(b - a for a, b in work_islands[last_k:last_j - 1]) >= min_keep
+        ):
+            last_j -= 1
+        bounds[-1] = (last_k, last_j)
+    return [(work_islands[k][0], work_islands[j - 1][1]) for k, j in bounds]
 
 
 def align_subtitle_slots(
@@ -371,7 +400,7 @@ def align_subtitle_slots(
                     cur += seg_dur
             i = j
     elif clean_islands:
-        rel_slots = _partition_islands_for_items(clean_islands, weights)
+        rel_slots = _partition_islands_for_items(clean_islands, weights, trim_edge_foley=True)
         raw_slots = [(c_start + ra, c_start + rb) for ra, rb in rel_slots]
     else:
         raw_slots = _even_split()
