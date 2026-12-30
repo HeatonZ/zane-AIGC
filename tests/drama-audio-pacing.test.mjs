@@ -1,11 +1,37 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { toCompactAssetRef } from "../scene-packages/drama_studio/lib/state_assets.mjs";
-import { dialogueVoiceBindings } from "../scene-packages/drama_studio/lib/segment_audio.mjs";
+import { dialogueVoiceBindings, recommendedSecondsForAudio } from "../scene-packages/drama_studio/lib/segment_audio.mjs";
 import { deriveAutoOverlaysFromEpisode } from "../scene-packages/drama_studio/lib/format_standards.mjs";
 import { readFileSync } from "node:fs";
 
 describe("drama_studio audio & pacing upgrades", () => {
+  test("recommendedSecondsForAudio accounts for leadInSec pre-roll", () => {
+    const r = recommendedSecondsForAudio(2.5, { padSec: 0.35, leadInSec: 0.25 });
+    assert.equal(r.requiredSeconds, 3.1);
+    assert.ok(r.frameDurationSec >= 3.1);
+  });
+
+  test("deriveAutoOverlaysFromEpisode offsets subtitle start by leadInSec", () => {
+    const overlays = deriveAutoOverlaysFromEpisode(
+      {
+        segments: {
+          s01: {
+            dialogue_entries: [{ speaker: "阿棠", line: "把手放上去。", mode: "dialogue" }],
+            voice_lines: [{ durationSec: 1.9 }],
+            voice_lead_in_sec: 0.25,
+          },
+        },
+      },
+      ["s01"],
+      [{ durationSec: 2.5 }],
+      { subtitleStyle: { speakerPrefix: false } },
+    );
+    assert.equal(overlays[0].startSec, 0.25);
+    assert.equal(overlays[0].endSec, 2.15);
+    assert.equal(overlays[0].leadInSec, 0.25);
+  });
+
   test("toCompactAssetRef preserves and clears voiceSampleText", () => {
     const withSample = toCompactAssetRef(
       { assetId: "char1", assetName: "阿棠" },
@@ -69,5 +95,7 @@ describe("drama_studio audio & pacing upgrades", () => {
     const asmSrc = readFileSync("scene-packages/drama_studio/lib/actions/assemble.mjs", "utf8");
     assert.match(asmSrc, /autoTrimSpeechTail/);
     assert.match(asmSrc, /isPureInnerMonologueSegment\(seg\)\s*\?\s*0\.15\s*:\s*0/);
+    assert.match(asmSrc, /item\.tail_pad_sec \?\? item\.tailPadSec/);
+    assert.match(asmSrc, /isLastClip \? Math\.max\(voiceTailPadSec, 0\.65\) : voiceTailPadSec/);
   });
 });

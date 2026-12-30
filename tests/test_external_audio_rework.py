@@ -389,6 +389,42 @@ class HostTicketTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("alimiter=", mix_filter)
         self.assertNotIn("acompressor=", mix_filter)
 
+    async def test_lead_in_preroll_shifts_start_and_clamps_tight_target(self):
+        first, _ = self.source("leadin-a", "audio", 1)
+        prepared = await self.runtime.write_export(
+            {
+                "kind": "segment-audio",
+                "phase": "prepare",
+                "targetDurationSec": 3,
+                "leadInSec": 0.25,
+                "tracks": [{"audio": first, "runId": "leadin-a", "speaker": "A", "line": "完整台词"}],
+            },
+            self.execution,
+        )
+        rc = prepared["audioReceipt"]
+        self.assertAlmostEqual(rc["leadInSec"], 0.25, places=3)
+        self.assertAlmostEqual(rc["sources"][0]["startSec"], 0.25, places=3)
+        self.assertAlmostEqual(rc["beforeDurationSec"], 1.25, places=3)
+        self.assertGreaterEqual(rc["speechEndSec"], 0.25)
+
+        # Tight target (1.05s for a 1.0s clip) clamps leadInSec cleanly without rejecting
+        clamped = await self.runtime.write_export(
+            {
+                "kind": "segment-audio",
+                "phase": "prepare",
+                "targetDurationSec": 3.0,
+                "leadInSec": 1.2,
+                "trackGapSec": 1.0,
+                "tracks": [
+                    {"audio": first, "runId": "leadin-a", "speaker": "A", "line": "完整台词"},
+                    {"audio": first, "runId": "leadin-a", "speaker": "A", "line": "完整台词"},
+                ],
+            },
+            self.execution,
+        )
+        self.assertEqual(clamped["audioReceipt"]["leadInSec"], 0.0)
+        self.assertAlmostEqual(clamped["audioReceipt"]["beforeDurationSec"], 3.0, places=3)
+
     async def test_postprocessed_scene_uses_server_side_h3_sidecar_not_delivery_path(self):
         prepared, _ = await self.prepare()
         url, raw = self.source("video", "video", 3)

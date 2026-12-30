@@ -316,11 +316,20 @@ describe("Audio-First segment pre-dubbing & animatic", () => {
     });
     const trimmedPlan = mock.exportPlans.findLast((p) => p.kind === "episode-video");
     expect(trimmedPlan.segments[0].trimStart).toBe(0);
-    expect(trimmedPlan.segments[0].trimEnd).toBe(1.3);
-    expect(trimmedPlan.segments[0].durationSec).toBe(1.3);
+    // Single/last segment automatically gets the 0.65s cliffhanger tail hold (1.1 + 0.65 = 1.75)
+    expect(trimmedPlan.segments[0].trimEnd).toBe(1.75);
+    expect(trimmedPlan.segments[0].durationSec).toBe(1.75);
     expect(trimmedPlan.segments[0].autoTrimSpeechTail).toBe(true);
     expect(trimmedPlan.overlays[0].startSec).toBe(0);
     expect(trimmedPlan.overlays[0].endSec).toBe(1.1);
+
+    await pkg.run({
+      action: "assemble_episode",
+      inputs: { series, episode_no: "1", export_backend: "ffmpeg", auto_subtitles: true, voice_tail_pad_sec: 0.35 },
+    });
+    const explicitPadPlan = mock.exportPlans.findLast((p) => p.kind === "episode-video");
+    expect(explicitPadPlan.segments[0].trimEnd).toBe(1.45);
+    expect(explicitPadPlan.segments[0].durationSec).toBe(1.45);
 
     await pkg.run({
       action: "assemble_episode",

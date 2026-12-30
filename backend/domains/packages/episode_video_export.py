@@ -1195,17 +1195,19 @@ async def _compose_episode_ffmpeg(
                 seg_id = str(item.get("segment") or "").strip()
                 if seg_id and seg_id in resolved_clip_spans:
                     c_start, c_end = resolved_clip_spans[seg_id]
+                    lead_in = max(0.0, min(1.5, float(item.get("leadInSec") or 0.0)))
+                    eff_start = min(c_end - 0.1, c_start + lead_in) if lead_in > 0 else c_start
                     count = max(1, auto_sub_counts.get(seg_id, 1))
                     pos = auto_sub_seen.get(seg_id, 0)
                     auto_sub_seen[seg_id] = pos + 1
                     if count == 1:
-                        st = c_start
-                        en = max(c_start + 0.1, c_end - 0.05)
+                        st = eff_start
+                        en = max(eff_start + 0.1, c_end - 0.05)
                     else:
-                        span_dur = max(0.2, c_end - c_start)
+                        span_dur = max(0.2, c_end - eff_start)
                         slot = span_dur / count
-                        st = c_start + pos * slot
-                        en = max(st + 0.1, c_start + (pos + 1) * slot - 0.05)
+                        st = eff_start + pos * slot
+                        en = max(st + 0.1, eff_start + (pos + 1) * slot - 0.05)
             overlay_specs.append(
                 EpisodeOverlaySpec(
                     kind=str(item.get("type") or "text"),

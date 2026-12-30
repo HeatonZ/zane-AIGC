@@ -273,6 +273,7 @@ async function renderSegmentVoiceTracks({
 }) {
   const filter = parseSegmentFilter(inputs.segments);
   const padSec = clampNumber(inputs.pad_sec, 0.4, 0, 3);
+  const leadInSec = clampNumber(inputs.voice_lead_in_sec ?? inputs.lead_in_sec, 0.25, 0, 1.5);
   const trackGapSec = clampNumber(inputs.track_gap_sec, 0, 0, 2);
   const applyRecommended = inputs.apply_recommended_duration !== false;
   const force = inputs.force === true;
@@ -395,7 +396,7 @@ async function renderSegmentVoiceTracks({
     const totalSpeechEndSec = Number.isFinite(Number(probed.totalSpeechEndSec)) && Number(probed.totalSpeechEndSec) > 0
       ? Math.min(totalSec, Number(probed.totalSpeechEndSec))
       : totalSec;
-    const rec = recommendedSecondsForAudio(totalSpeechEndSec, { padSec });
+    const rec = recommendedSecondsForAudio(totalSpeechEndSec, { padSec, leadInSec });
     const nowIso = new Date().toISOString();
     const persistedLines = preparedLines.map((item, idx) => {
       const probedItem = probed.tracks[idx] || {};
@@ -421,6 +422,7 @@ async function renderSegmentVoiceTracks({
       voice_speech_end_sec: Math.round(totalSpeechEndSec * 1000000) / 1000000,
       recommended_seconds: rec.targetSeconds,
       voice_pad_sec: padSec,
+      voice_lead_in_sec: leadInSec,
       voice_track_gap_sec: trackGapSec,
       overflow: rec.overflow,
       at: nowIso,
@@ -431,6 +433,7 @@ async function renderSegmentVoiceTracks({
       lineCount: persistedLines.length,
       voiceDurationSec: Math.round(totalSec * 1000) / 1000,
       speechEndSec: Math.round(totalSpeechEndSec * 1000) / 1000,
+      leadInSec,
       recommendedSeconds: rec.targetSeconds,
       frameDurationSec: Math.round(rec.frameDurationSec * 1000) / 1000,
       overflow: rec.overflow,
@@ -470,6 +473,7 @@ async function renderSegmentVoiceTracks({
           rec.voice_speech_end_sec = data.voice_speech_end_sec;
           rec.recommended_seconds = data.recommended_seconds;
           rec.voice_pad_sec = data.voice_pad_sec;
+          rec.voice_lead_in_sec = data.voice_lead_in_sec;
           rec.voice_track_gap_sec = data.voice_track_gap_sec;
           if (applyRecommended && rec.status !== "completed") {
             rec.target_seconds = data.recommended_seconds;
