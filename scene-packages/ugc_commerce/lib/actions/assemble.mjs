@@ -66,7 +66,7 @@ async function prepareExport(framework, inputs) {
       missing.push(cid);
       continue;
     }
-    const dur = Number(active.durationSeconds || clip.durationSeconds || 5);
+    const dur = Number(active.qc?.probe?.durationSec || active.durationSeconds || clip.durationSeconds || 5);
     segments.push({
       segment: cid,
       runId: active.sceneRunId,
@@ -78,8 +78,8 @@ async function prepareExport(framework, inputs) {
       spokenLine: clip.spokenLine || "",
       audioModeUsed: active.audioModeUsed || "native",
     });
-    // 若 B-roll 静音镜配置了外轨画外音，自动挂到 dubTracks 轨
-    if (active.audioModeUsed === "silent" && clip.voiceTrack?.audio) {
+    // 若 B-roll 静音/画外音镜配置了外轨配音，自动挂到 dubTracks 轨
+    if ((active.audioModeUsed === "silent" || active.audioModeUsed === "voiceover") && clip.voiceTrack?.audio) {
       dubTracks.push({
         audio: clip.voiceTrack.audio,
         startSec: Math.round(cursor * 100) / 100,

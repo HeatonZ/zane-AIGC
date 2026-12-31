@@ -59,6 +59,7 @@ export async function synthesizeVoice({ framework, inputs, log }) {
       log,
     });
     const audio = res.media[0];
+    clip.spokenLine = text;
     clip.voiceTrack = {
       audio,
       text,

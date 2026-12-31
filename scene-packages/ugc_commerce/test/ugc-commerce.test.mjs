@@ -391,4 +391,84 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     expect(presented.title).toContain("mug_01");
     expect(presented.stage).toBe("首帧+参考 I2V");
   });
+
+  test("B-roll 带台词时自动合成达人画外音并在合片时挂载 dubTracks，且 CTA 首帧包含差异化约束", async () => {
+    const { framework, sceneCalls, exportCalls } = createMockFramework();
+    const pkg = createPackage(framework);
+
+    await pkg.run({
+      action: "upsert_creator",
+      inputs: {
+        creator_id: "lin",
+        name: "林小夏",
+        anchor_images: [{ assetId: "anc_lin", assetVersion: 1, previewUrl: "/anc/lin.png" }],
+        voice_audio: [{ assetId: "vox_lin", assetVersion: 1, previewUrl: "/vox/lin.wav" }],
+      },
+    });
+    await pkg.run({
+      action: "upsert_product",
+      inputs: {
+        product_id: "cup_01",
+        name: "雾光随行杯",
+        reference_images: [{ assetId: "p_cup", assetVersion: 1, previewUrl: "/p/cup.png" }],
+      },
+    });
+    await pkg.run({
+      action: "create_video",
+      inputs: {
+        product_id: "cup_01",
+        video_no: "v01",
+        creator_id: "lin",
+        clips: [
+          {
+            clip_id: "c01",
+            role: "product_demo",
+            creator_in_frame: false,
+            duration_seconds: 4,
+            visual_brief: "桌面近景旋转展示磨砂杯身",
+            spoken_line: "磨砂雾面手感细腻，冰块放满也不挂水珠！",
+          },
+          {
+            clip_id: "c02",
+            role: "cta",
+            duration_seconds: 5,
+            visual_brief: "窗边侧身持杯微笑推荐",
+            spoken_line: "夏天冰拿铁必备！",
+          },
+        ],
+      },
+    });
+
+    sceneCalls.length = 0;
+    const demoRes = await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "cup_01", video_no: "v01", clip_id: "c01" },
+    });
+    expect(demoRes.outputs.receipt.audioModeUsed).toBe("voiceover");
+    expect(demoRes.outputs.receipt.voiceSource).toBe("creator_voice_clone_vo");
+    const voiceCall = sceneCalls.find((c) => c.scene === "voice");
+    expect(voiceCall).toBeTruthy();
+    expect(voiceCall.inputValues.reference_audio).toHaveLength(1);
+    const demoVidCall = sceneCalls.find((c) => c.scene === "video");
+    expect(demoVidCall.inputValues.audio).toBe("none");
+    expect(demoVidCall.inputValues.audio_input).toBeUndefined();
+
+    sceneCalls.length = 0;
+    await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "cup_01", video_no: "v01", clip_id: "c02" },
+    });
+    const ctaImgCall = sceneCalls.find((c) => c.scene === "image");
+    expect(ctaImgCall.inputValues.prompt).toContain("严禁与开场镜雷同复刻");
+
+    exportCalls.length = 0;
+    await pkg.run({
+      action: "assemble_video",
+      inputs: { product_id: "cup_01", video_no: "v01" },
+    });
+    const epCall = exportCalls.find((c) => c.kind === "episode-video");
+    expect(epCall.dubTracks).toHaveLength(1);
+    expect(epCall.dubTracks[0].startSec).toBe(0);
+    expect(epCall.overlays).toHaveLength(2);
+  });
 });
