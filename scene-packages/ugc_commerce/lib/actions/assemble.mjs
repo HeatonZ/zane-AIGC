@@ -22,6 +22,7 @@ const SUBTITLE_SIZE_BASE_768 = {
   small: 38,
   medium: 48,
   large: 54,
+  xlarge: 64,
 };
 
 function formatSrtTime(sec) {
@@ -39,6 +40,12 @@ function buildSrtFromCues(cues) {
     .join("\n\n");
 }
 
+function clampNum(val, min, max, fallback) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
 function resolveSubtitleStyle(inputs, clipsMeta, savedConfig = {}) {
   const firstProbedWidth = clipsMeta.find((c) => Number(c.width) > 0)?.width || 768;
   const scale = Math.max(0.7, Math.min(2.2, Number(firstProbedWidth) / 768));
@@ -54,12 +61,36 @@ function resolveSubtitleStyle(inputs, clipsMeta, savedConfig = {}) {
     fontSize = Math.round(SUBTITLE_SIZE_BASE_768[sizePreset] * scale);
   }
   const rawPos = String(inputs.subtitle_position ?? savedConfig.position ?? "bottom").trim().toLowerCase();
-  const position = ["bottom", "lower_third", "center", "top"].includes(rawPos) ? rawPos : "bottom";
+  const position = ["bottom", "lower_third", "center", "top", "custom"].includes(rawPos) ? rawPos : "bottom";
+  const rawY = inputs.subtitle_y_percent ?? savedConfig.yPercent;
+  const yPercent = rawY !== undefined && rawY !== null && rawY !== "" ? Math.round(clampNum(rawY, 5, 95, 84)) : null;
+  const rawAlign = String(inputs.subtitle_align ?? savedConfig.align ?? "center").trim().toLowerCase();
+  const align = ["center", "left", "right"].includes(rawAlign) ? rawAlign : "center";
+  const lineHeight = Math.round(clampNum(inputs.subtitle_line_height ?? savedConfig.lineHeight ?? 1.06, 0.9, 2.0, 1.06) * 100) / 100;
+  const maxLines = Math.round(clampNum(inputs.subtitle_max_lines ?? savedConfig.maxLines ?? 2, 1, 3, 2));
+  const maxChars = Math.round(clampNum(inputs.subtitle_max_chars ?? savedConfig.maxChars ?? 16, 8, 36, 16));
   const rawStyle = String(inputs.subtitle_style ?? savedConfig.style ?? "bold_outline").trim().toLowerCase();
-  const style = ["bold_outline", "yellow_outline", "box"].includes(rawStyle) ? rawStyle : "bold_outline";
-  const color = style === "yellow_outline" ? "#FFE44D" : "#FFFFFF";
-  const box = style === "box";
-  return { sizePreset, fontSize, position, style, color, bold: true, borderW: 4, box };
+  const style = ["bold_outline", "yellow_outline", "box", "custom"].includes(rawStyle) ? rawStyle : "bold_outline";
+  const rawColor = String(inputs.subtitle_color ?? savedConfig.color ?? "").trim();
+  const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor : (style === "yellow_outline" ? "#FFE44D" : "#FFFFFF");
+  const borderW = Math.round(clampNum(inputs.subtitle_border_w ?? savedConfig.borderW ?? 4, 0, 10, 4));
+  const rawBox = inputs.subtitle_box ?? savedConfig.box;
+  const box = typeof rawBox === "boolean" ? rawBox : style === "box";
+  return {
+    sizePreset,
+    fontSize,
+    position,
+    yPercent,
+    align,
+    lineHeight,
+    maxLines,
+    maxChars,
+    style,
+    color,
+    bold: true,
+    borderW,
+    box,
+  };
 }
 
 function subtitleDisplayUnits(text) {
@@ -116,15 +147,14 @@ function splitSubtitleSegments(rawText, maxCueUnits = 16) {
   }
   return merged.length ? merged : [cleaned];
 }
-
-function buildSubtitleCues(clipsMeta) {
+function buildSubtitleCues(clipsMeta, maxCueUnits = 16) {
   const cues = [];
   let cursor = 0;
   for (const item of clipsMeta) {
     const dur = Number(item.durationSeconds || 5);
     const text = String(item.subtitleText ?? item.spokenLine ?? "").trim();
     if (text) {
-      const parts = splitSubtitleSegments(text);
+      const parts = splitSubtitleSegments(text, maxCueUnits);
       const weights = parts.map((p) => Math.max(1, subtitleDisplayUnits(p)));
       const totalW = weights.reduce((a, b) => a + b, 0);
       let subCursor = cursor;
@@ -147,14 +177,18 @@ function buildSubtitleCues(clipsMeta) {
 }
 
 function buildAutoOverlays(clipsMeta, subStyle) {
-  return buildSubtitleCues(clipsMeta).map((cue) => ({
+  return buildSubtitleCues(clipsMeta, subStyle.maxChars || 16).map((cue) => ({
     type: "ugc_caption",
     text: cue.text,
     segment: cue.clipId,
     autoSegmentSubtitle: true,
     startSec: cue.startSec,
     endSec: cue.endSec,
-    position: subStyle.position,
+    position: subStyle.position === "custom" ? "bottom" : subStyle.position,
+    ...(subStyle.yPercent !== null && subStyle.yPercent !== undefined ? { yPercent: subStyle.yPercent } : {}),
+    xAlign: subStyle.align || "center",
+    lineHeightRatio: subStyle.lineHeight || 1.06,
+    maxLines: subStyle.maxLines || 2,
     fontSize: subStyle.fontSize,
     color: subStyle.color,
     bold: subStyle.bold,
@@ -227,7 +261,7 @@ async function prepareExport(framework, inputs) {
       ? inputs.auto_subtitles
       : (savedSubCfg.enabled !== false);
   const subtitleStyle = resolveSubtitleStyle(inputs, clipsMeta, savedSubCfg);
-  const subtitleCues = buildSubtitleCues(clipsMeta);
+  const subtitleCues = buildSubtitleCues(clipsMeta, subtitleStyle.maxChars || 16);
   const srt = buildSrtFromCues(subtitleCues);
   const overlays = explicitOverlays.length
     ? explicitOverlays
@@ -382,9 +416,17 @@ export async function manageSubtitles({ framework, inputs }) {
 
   const nextCfg = {
     enabled: typeof inputs.auto_subtitles === "boolean" ? inputs.auto_subtitles : prevCfg.enabled !== false,
-    size: inputs.subtitle_size ? String(inputs.subtitle_size).trim().toLowerCase() : (prevCfg.size || "large"),
+    size: inputs.subtitle_size !== undefined && inputs.subtitle_size !== "" ? String(inputs.subtitle_size).trim().toLowerCase() : (prevCfg.size || "large"),
     position: inputs.subtitle_position ? String(inputs.subtitle_position).trim().toLowerCase() : (prevCfg.position || "bottom"),
+    yPercent: inputs.subtitle_y_percent !== undefined && inputs.subtitle_y_percent !== "" ? Math.round(clampNum(inputs.subtitle_y_percent, 5, 95, 84)) : (prevCfg.yPercent ?? null),
+    align: inputs.subtitle_align ? String(inputs.subtitle_align).trim().toLowerCase() : (prevCfg.align || "center"),
+    lineHeight: inputs.subtitle_line_height !== undefined && inputs.subtitle_line_height !== "" ? Math.round(clampNum(inputs.subtitle_line_height, 0.9, 2.0, 1.06) * 100) / 100 : (prevCfg.lineHeight ?? 1.06),
+    maxLines: inputs.subtitle_max_lines !== undefined && inputs.subtitle_max_lines !== "" ? Math.round(clampNum(inputs.subtitle_max_lines, 1, 3, 2)) : (prevCfg.maxLines ?? 2),
+    maxChars: inputs.subtitle_max_chars !== undefined && inputs.subtitle_max_chars !== "" ? Math.round(clampNum(inputs.subtitle_max_chars, 8, 36, 16)) : (prevCfg.maxChars ?? 16),
     style: inputs.subtitle_style ? String(inputs.subtitle_style).trim().toLowerCase() : (prevCfg.style || "bold_outline"),
+    color: inputs.subtitle_color !== undefined ? String(inputs.subtitle_color || "").trim() : (prevCfg.color || ""),
+    borderW: inputs.subtitle_border_w !== undefined && inputs.subtitle_border_w !== "" ? Math.round(clampNum(inputs.subtitle_border_w, 0, 10, 4)) : (prevCfg.borderW ?? 4),
+    box: typeof inputs.subtitle_box === "boolean" ? inputs.subtitle_box : (prevCfg.box ?? undefined),
   };
   video.subtitleConfig = nextCfg;
 
@@ -435,7 +477,7 @@ export async function manageSubtitles({ framework, inputs }) {
       };
     })
     .filter(Boolean);
-  const cues = buildSubtitleCues(clipsMeta);
+  const cues = buildSubtitleCues(clipsMeta, nextCfg.maxChars || 16);
   const srt = buildSrtFromCues(cues);
   const clipSubtitles = Object.fromEntries(clipsMeta.map((c) => [c.clipId, c.subtitleText]));
 

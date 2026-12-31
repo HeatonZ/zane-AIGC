@@ -133,7 +133,15 @@ interface VideoDoc {
     enabled?: boolean;
     size?: string;
     position?: string;
+    yPercent?: number | null;
+    align?: string;
+    lineHeight?: number;
+    maxLines?: number;
+    maxChars?: number;
     style?: string;
+    color?: string;
+    borderW?: number;
+    box?: boolean;
   };
   mergedFile?: MediaLike | string | null;
   mergedClips?: string[];
@@ -279,14 +287,21 @@ export function UgcCommerceWorkspace({
   const [bgmPrompt, setBgmPrompt] = useState("");
   const [bgmUploadUrl, setBgmUploadUrl] = useState("");
   const [bgmUploadedAudio, setBgmUploadedAudio] = useState<unknown[]>([]);
-
   // Subtitles form
   const [subEnabled, setSubEnabled] = useState(true);
   const [subSize, setSubSize] = useState("large");
+  const [subCustomPx, setSubCustomPx] = useState(54);
   const [subPosition, setSubPosition] = useState("bottom");
+  const [subYPercent, setSubYPercent] = useState(84);
+  const [subAlign, setSubAlign] = useState<"center" | "left" | "right">("center");
+  const [subLineHeight, setSubLineHeight] = useState(1.06);
+  const [subMaxLines, setSubMaxLines] = useState(2);
+  const [subMaxChars, setSubMaxChars] = useState(16);
   const [subStyle, setSubStyle] = useState("bold_outline");
+  const [subColor, setSubColor] = useState("#FFFFFF");
+  const [subBorderW, setSubBorderW] = useState(4);
+  const [subBox, setSubBox] = useState(false);
   const [clipSubs, setClipSubs] = useState<Record<string, string>>({});
-
   // History filter & expanded run
   const [historyFilter, setHistoryFilter] = useState<"all" | "running" | "completed" | "failed">("all");
   const [expandedRunId, setExpandedRunId] = useState("");
@@ -421,12 +436,33 @@ export function UgcCommerceWorkspace({
         setVRatio(doc.ratio || "9:16");
         setVTargetSec(Number(doc.targetSeconds || 24));
         setBgmEnabled(doc.bgmEnabled !== false);
-        setBgmVolume(Number(doc.bgmVolume ?? 0.2));
         const sc = doc.subtitleConfig || {};
         setSubEnabled(sc.enabled !== false);
-        setSubSize(sc.size || "large");
-        setSubPosition(sc.position || "bottom");
-        setSubStyle(sc.style || "bold_outline");
+        const savedSize = String(sc.size || "large");
+        const parsedPx = Number(savedSize);
+        if (Number.isFinite(parsedPx) && parsedPx >= 20 && parsedPx <= 140) {
+          setSubSize("custom");
+          setSubCustomPx(Math.round(parsedPx));
+        } else {
+          setSubSize(savedSize);
+          setSubCustomPx(savedSize === "small" ? 38 : savedSize === "medium" ? 48 : savedSize === "xlarge" ? 64 : 54);
+        }
+        const savedPos = sc.position || "bottom";
+        setSubPosition(savedPos);
+        setSubYPercent(
+          sc.yPercent !== null && sc.yPercent !== undefined
+            ? Number(sc.yPercent)
+            : (savedPos === "top" ? 10 : savedPos === "center" ? 50 : savedPos === "lower_third" ? 74 : 84),
+        );
+        setSubAlign((sc.align === "left" || sc.align === "right" ? sc.align : "center"));
+        setSubLineHeight(Number(sc.lineHeight ?? 1.06));
+        setSubMaxLines(Number(sc.maxLines ?? 2));
+        setSubMaxChars(Number(sc.maxChars ?? 16));
+        const savedStyle = sc.style || "bold_outline";
+        setSubStyle(savedStyle);
+        setSubColor(sc.color && /^#[0-9a-fA-F]{6}$/.test(sc.color) ? sc.color : (savedStyle === "yellow_outline" ? "#FFE44D" : "#FFFFFF"));
+        setSubBorderW(Number(sc.borderW ?? 4));
+        setSubBox(typeof sc.box === "boolean" ? sc.box : savedStyle === "box");
         const order = doc.clipOrder || Object.keys(doc.clips || {});
         const nextSubs: Record<string, string> = {};
         for (const cid of order) {
@@ -1552,37 +1588,219 @@ export function UgcCommerceWorkspace({
                         <div className="ugc-empty">请先在「提交与出片」中创建或选择一条商品视频。</div>
                       ) : (
                         <>
+                          {/* 实时字幕效果预览条 */}
+                          <div
+                            style={{
+                              position: "relative",
+                              height: 150,
+                              borderRadius: 12,
+                              background: "linear-gradient(180deg, #1b2232 0%, #10141e 100%)",
+                              border: "1px solid rgba(255,255,255,0.12)",
+                              overflow: "hidden",
+                            }}
+                          >
+                            <span style={{ position: "absolute", top: 8, left: 10, fontSize: 11, color: "#94a3b8" }}>
+                              实时位置与排版预览（距顶部 {subYPercent}% · {subMaxLines}行上限 · 行距 {subLineHeight.toFixed(2)}×）
+                            </span>
+                            {subEnabled && (
+                              <div
+                                style={{
+                                  position: "absolute",
+                                  left: subAlign === "left" ? "6%" : subAlign === "right" ? "auto" : "50%",
+                                  right: subAlign === "right" ? "6%" : "auto",
+                                  top: `${Math.max(18, Math.min(88, subYPercent))}%`,
+                                  transform: subAlign === "center" ? "translate(-50%, -50%)" : "translateY(-50%)",
+                                  textAlign: subAlign,
+                                  fontWeight: 800,
+                                  fontSize: Math.max(13, Math.min(28, Math.round(subCustomPx * 0.36))),
+                                  lineHeight: subLineHeight,
+                                  color: subColor,
+                                  padding: subBox ? "4px 10px" : 0,
+                                  borderRadius: subBox ? 6 : 0,
+                                  background: subBox ? "rgba(0,0,0,0.65)" : "transparent",
+                                  textShadow: subBorderW > 0 ? `0 0 ${subBorderW}px #000, 0 2px 4px rgba(0,0,0,0.9)` : "none",
+                                  whiteSpace: "pre-line",
+                                  maxWidth: "88%",
+                                }}
+                              >
+                                {subMaxLines === 1 ? "早八提亮不暗沉，3秒吸收不搓泥！" : "早八提亮不暗沉\n3秒吸收完全不搓泥！"}
+                              </div>
+                            )}
+                          </div>
+
                           <div className="ugc-form-grid">
                             <div className="ugc-field is-full">
                               <label className="ugc-checkbox">
                                 <input type="checkbox" checked={subEnabled} onChange={e => setSubEnabled(e.target.checked)} />
-                                合片时自动压制大号粗体带货字幕
+                                合片时自动压制字幕
                               </label>
                             </div>
+
                             <div className="ugc-field">
-                              <label>字号</label>
-                              <select className="ugc-select" value={subSize} onChange={e => setSubSize(e.target.value)}>
+                              <label>字号预设</label>
+                              <select
+                                className="ugc-select"
+                                value={subSize}
+                                onChange={e => {
+                                  const v = e.target.value;
+                                  setSubSize(v);
+                                  if (v === "small") setSubCustomPx(38);
+                                  else if (v === "medium") setSubCustomPx(48);
+                                  else if (v === "large") setSubCustomPx(54);
+                                  else if (v === "xlarge") setSubCustomPx(64);
+                                }}
+                              >
                                 <option value="large">大号 · 54px（带货推荐）</option>
-                                <option value="xlarge">超大 · 64px</option>
-                                <option value="medium">中号 · 42px</option>
-                                <option value="small">小号 · 32px</option>
+                                <option value="xlarge">特大 · 64px</option>
+                                <option value="medium">中号 · 48px</option>
+                                <option value="small">小号 · 38px</option>
+                                <option value="custom">自定义像素（{subCustomPx}px）</option>
                               </select>
                             </div>
+
                             <div className="ugc-field">
-                              <label>字幕位置</label>
-                              <select className="ugc-select" value={subPosition} onChange={e => setSubPosition(e.target.value)}>
-                                <option value="bottom">底部居中（推荐）</option>
-                                <option value="lower_middle">中下黄金位</option>
-                                <option value="top">顶部</option>
+                              <label>精确字号：{subCustomPx}px</label>
+                              <input
+                                type="range"
+                                min={24}
+                                max={96}
+                                step={2}
+                                value={subCustomPx}
+                                onChange={e => { setSubCustomPx(Number(e.target.value)); setSubSize("custom"); }}
+                              />
+                            </div>
+
+                            <div className="ugc-field">
+                              <label>位置预设</label>
+                              <select
+                                className="ugc-select"
+                                value={subPosition}
+                                onChange={e => {
+                                  const v = e.target.value;
+                                  setSubPosition(v);
+                                  if (v === "bottom") setSubYPercent(84);
+                                  else if (v === "lower_third") setSubYPercent(74);
+                                  else if (v === "center") setSubYPercent(50);
+                                  else if (v === "top") setSubYPercent(12);
+                                }}
+                              >
+                                <option value="bottom">底部居中（距顶 84%，推荐）</option>
+                                <option value="lower_third">中下黄金位（距顶 74%）</option>
+                                <option value="center">画面正中（距顶 50%）</option>
+                                <option value="top">画面顶部（距顶 12%）</option>
+                                <option value="custom">自定义垂直位置（{subYPercent}%）</option>
                               </select>
                             </div>
-                            <div className="ugc-field is-full">
-                              <label>字幕样式</label>
-                              <select className="ugc-select" value={subStyle} onChange={e => setSubStyle(e.target.value)}>
+
+                            <div className="ugc-field">
+                              <label>精确垂直位置：距顶部 {subYPercent}%</label>
+                              <input
+                                type="range"
+                                min={8}
+                                max={92}
+                                step={1}
+                                value={subYPercent}
+                                onChange={e => { setSubYPercent(Number(e.target.value)); setSubPosition("custom"); }}
+                              />
+                            </div>
+
+                            <div className="ugc-field">
+                              <label>水平对齐</label>
+                              <select className="ugc-select" value={subAlign} onChange={e => setSubAlign(e.target.value as "center" | "left" | "right")}>
+                                <option value="center">居中对齐（推荐）</option>
+                                <option value="left">左对齐</option>
+                                <option value="right">右对齐</option>
+                              </select>
+                            </div>
+
+                            <div className="ugc-field">
+                              <label>最大行数</label>
+                              <select className="ugc-select" value={String(subMaxLines)} onChange={e => setSubMaxLines(Number(e.target.value))}>
+                                <option value="1">严格单行（1 行）</option>
+                                <option value="2">最多 2 行（推荐）</option>
+                                <option value="3">最多 3 行</option>
+                              </select>
+                            </div>
+
+                            <div className="ugc-field">
+                              <label>行距倍数：{subLineHeight.toFixed(2)}×（1.06 为紧凑 1.0 视觉）</label>
+                              <input
+                                type="range"
+                                min={0.95}
+                                max={1.6}
+                                step={0.02}
+                                value={subLineHeight}
+                                onChange={e => setSubLineHeight(Number(e.target.value))}
+                              />
+                            </div>
+
+                            <div className="ugc-field">
+                              <label>单条自动拆句字数上限：{subMaxChars} 字</label>
+                              <input
+                                type="range"
+                                min={8}
+                                max={30}
+                                step={1}
+                                value={subMaxChars}
+                                onChange={e => setSubMaxChars(Number(e.target.value))}
+                              />
+                            </div>
+
+                            <div className="ugc-field">
+                              <label>样式预设</label>
+                              <select
+                                className="ugc-select"
+                                value={subStyle}
+                                onChange={e => {
+                                  const v = e.target.value;
+                                  setSubStyle(v);
+                                  if (v === "bold_outline") { setSubColor("#FFFFFF"); setSubBox(false); }
+                                  else if (v === "yellow_outline") { setSubColor("#FFE44D"); setSubBox(false); }
+                                  else if (v === "box") { setSubColor("#FFFFFF"); setSubBox(true); }
+                                }}
+                              >
                                 <option value="bold_outline">粗体白字黑描边（UGC 推荐）</option>
                                 <option value="yellow_outline">粗体黄字黑描边（高对比吸睛）</option>
                                 <option value="box">粗体白字半透明黑底条</option>
+                                <option value="custom">自定义配色</option>
                               </select>
+                            </div>
+
+                            <div className="ugc-field">
+                              <label>文字颜色 & 描边（{subBorderW}px）</label>
+                              <div className="ugc-actions">
+                                <input
+                                  type="color"
+                                  value={subColor}
+                                  onChange={e => { setSubColor(e.target.value); setSubStyle("custom"); }}
+                                  style={{ width: 38, height: 32, border: 0, background: "transparent", cursor: "pointer" }}
+                                />
+                                {["#FFFFFF", "#FFE44D", "#FF6B6B", "#7CFFB2"].map(c => (
+                                  <button
+                                    key={c}
+                                    type="button"
+                                    className="ugc-btn ugc-btn-sm"
+                                    style={{ background: c, color: "#111", borderColor: subColor === c ? "#8b5cf6" : "transparent", padding: "3px 8px" }}
+                                    onClick={() => { setSubColor(c); setSubStyle("custom"); }}
+                                  >
+                                    {c === "#FFFFFF" ? "白" : c === "#FFE44D" ? "黄" : c === "#FF6B6B" ? "红" : "绿"}
+                                  </button>
+                                ))}
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={8}
+                                  step={1}
+                                  value={subBorderW}
+                                  title="描边粗细"
+                                  style={{ width: 80 }}
+                                  onChange={e => setSubBorderW(Number(e.target.value))}
+                                />
+                                <label className="ugc-checkbox" style={{ fontSize: 12 }}>
+                                  <input type="checkbox" checked={subBox} onChange={e => setSubBox(e.target.checked)} />
+                                  黑底条
+                                </label>
+                              </div>
                             </div>
                           </div>
 
@@ -1616,9 +1834,17 @@ export function UgcCommerceWorkspace({
                                 product_id: videoDoc.productId,
                                 video_no: videoDoc.videoNo,
                                 auto_subtitles: subEnabled,
-                                subtitle_size: subSize,
+                                subtitle_size: subSize === "custom" ? String(subCustomPx) : subSize,
                                 subtitle_position: subPosition,
+                                subtitle_y_percent: subYPercent,
+                                subtitle_align: subAlign,
+                                subtitle_line_height: subLineHeight,
+                                subtitle_max_lines: subMaxLines,
+                                subtitle_max_chars: subMaxChars,
                                 subtitle_style: subStyle,
+                                subtitle_color: subColor,
+                                subtitle_border_w: subBorderW,
+                                subtitle_box: subBox,
                                 clip_subtitles: clipSubs,
                               }, "保存字幕配置")}
                             >
