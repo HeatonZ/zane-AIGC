@@ -375,8 +375,37 @@ def build_drawtext_filter(
     else:
         font_color = overlay.color or "#FFFFFF"
         extra = "borderw=3:bordercolor=#000000@0.92:shadowcolor=#000000@0.68:shadowx=0:shadowy=2:line_spacing=8"
-
     effective_font = resolve_cjk_bold_font_path() if (overlay.bold or kind == "ugc_caption") else font_path
+    enable_expr = f"enable='between(t,{max(0.0, overlay.start_sec):.3f},{max(overlay.start_sec + 0.05, overlay.end_sec):.3f})'"
+
+    # For multi-line ugc_caption, emit one centered drawtext per line with explicit 1.0x line step.
+    # This bypasses msyhbd.ttc's oversized built-in vertical advance (~1.35x) and centers every line.
+    if kind == "ugc_caption" and "\n" in wrapped_text:
+        lines = [ln.strip() for ln in wrapped_text.split("\n") if ln.strip()][:2]
+        if len(lines) > 1:
+            line_step = max(font_size, int(round(font_size * 1.06)))
+            pos_norm = (overlay.position or "bottom").strip().lower()
+            filters_out: list[str] = []
+            for idx, line_text in enumerate(lines):
+                if pos_norm.startswith("top"):
+                    line_y = f"({y_expr})+{idx * line_step}" if idx > 0 else y_expr
+                else:
+                    offset = int(round((idx - (len(lines) - 1) / 2.0) * line_step))
+                    line_y = f"({y_expr}){offset:+d}" if offset != 0 else y_expr
+                line_parts = [
+                    f"text='{_escape_drawtext_value(line_text)}'",
+                    f"fontsize={font_size}",
+                    f"fontcolor={font_color}",
+                    f"x={x_expr}",
+                    f"y={line_y}",
+                    extra,
+                    enable_expr,
+                ]
+                if effective_font:
+                    line_parts.insert(0, f"fontfile='{_escape_fontfile(effective_font)}'")
+                filters_out.append("drawtext=" + ":".join(line_parts))
+            return ",".join(filters_out)
+
     parts = [
         f"text='{_escape_drawtext_value(wrapped_text)}'",
         f"fontsize={font_size}",
@@ -384,7 +413,7 @@ def build_drawtext_filter(
         f"x={x_expr}",
         f"y={y_expr}",
         extra,
-        f"enable='between(t,{max(0.0, overlay.start_sec):.3f},{max(overlay.start_sec + 0.05, overlay.end_sec):.3f})'",
+        enable_expr,
     ]
     if effective_font:
         parts.insert(0, f"fontfile='{_escape_fontfile(effective_font)}'")
