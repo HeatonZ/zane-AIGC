@@ -1,7 +1,7 @@
 {
   "name": "zane-aigc-studio",
   "private": true,
-  "version": "0.17.4",
+  "version": "0.17.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,11 +13,13 @@
     "preview": "vite preview",
     "typecheck": "bun node_modules/typescript/bin/tsc -b --force --pretty false",
     "lint": "bun scripts/lint.mjs",
-    "ci:local": "bun run check:fast && bun run test",
+    "ci:local": "bun run check:fast:full && bun run test",
     "check": "bun scripts/check.mjs",
     "check:fast": "bun scripts/check.mjs --fast",
     "check:fast:fix": "bun scripts/check.mjs --fast --fix",
+    "check:fast:full": "bun scripts/check.mjs --fast --full-python",
     "test:python": "bun scripts/run-python-tests.mjs",
+    "test:python:skip-slow": "bun scripts/run-python-tests.mjs --skip-slow",
     "docs:ai": "bun scripts/export-ai-contract.mjs",
     "docs:ai:check": "bun scripts/export-ai-contract.mjs --check",
     "docs:structure:check": "bun scripts/check-docs-structure.mjs",

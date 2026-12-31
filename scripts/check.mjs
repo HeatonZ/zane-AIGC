@@ -2,12 +2,19 @@
 // run's type gate instead of checking twice. --fast uses the no-emit typecheck.
 // Source tests run after the static gates so a broken build fails fast.
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const cliArgs = process.argv.slice(2);
 const fast = cliArgs.includes("--fast");
+// Fast mode uses the daily Python lane (everything except tests/slow_tests.txt).
+// --full-python keeps the full suite in fast mode; non-fast runs are always full.
+// Only use the skip-slow lane when package.json defines it, so a minimal project
+// (or the isolated fixtures in tests/typecheck-gate.test.mjs) still runs test:python.
+const fullPython = cliArgs.includes("--full-python");
+const hasSkipSlow = Boolean(JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")).scripts?.["test:python:skip-slow"]);
 const fix = cliArgs.includes("--fix") || cliArgs.includes("--sync-contracts");
 const bun = process.env.ZANE_BUN ?? "bun";
 
@@ -83,7 +90,8 @@ if (fix) {
   console.log("");
 }
 const typeGate = fast ? "typecheck" : "build";
-console.log(`Running [${typeGate} | lint | worktree:check | docs:ai:check | docs:structure:check | test:python]` +
+const pythonGate = fast && !fullPython && hasSkipSlow ? "test:python:skip-slow" : "test:python";
+console.log(`Running [${typeGate} | lint | worktree:check | docs:ai:check | docs:structure:check | ${pythonGate}]` +
   (fast ? " (pre-flight only).\n" : " -> test\n"));
 
 const staticGates = await runParallel([
@@ -92,7 +100,7 @@ const staticGates = await runParallel([
   { label: "worktree:check", script: "worktree:check" },
   { label: "docs:ai:check", script: "docs:ai:check" },
   { label: "docs:structure:check", script: "docs:structure:check" },
-  { label: "test:python", script: "test:python" },
+  { label: pythonGate, script: pythonGate },
 ]);
 const failedStatic = staticGates.filter((gate) => gate.code !== 0);
 if (failedStatic.length) {

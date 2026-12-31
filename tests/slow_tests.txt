@@ -1,0 +1,25 @@
+# Python tests too slow for the daily check:fast lane.
+#
+# Each line is one repo-relative unittest file. `bun run test:python:skip-slow`
+# subtracts these from the discovered suite; the merge gate (`bun run ci:local`
+# -> check:fast:full) still runs the full suite. A commented, blank or renamed
+# path fails the run instead of silently skipping nothing.
+#
+# Why these: they spawn real ffmpeg/ffprobe, real process trees, real timeouts,
+# or GPU/ComfyUI/Blender/LLM integrations. Measured 2026-12-31 on HEAD 0acf3de6:
+# 13 files, 399 tests, ~245s of the ~280s full run (>5s per file).
+#
+# Keep the list honest: re-measure with a per-file timing run before editing.
+tests/test_backend_concat_backend.py
+tests/test_external_audio_rework.py
+tests/test_backend_package_cancel_timeout.py
+tests/test_scene_package_import_gate.py
+tests/test_backend_js_worker_job_limits.py
+tests/test_segment_external_mix.py
+tests/test_admin_owner_episodes.py
+tests/test_backend_editing_plan_runtime.py
+tests/test_backend_gpu_vram_yield.py
+tests/test_backend_comfyui_provider.py
+tests/test_backend_hotupdate_auto_updater.py
+tests/test_backend_blender_provider.py
+tests/test_backend_direct_llm.py
