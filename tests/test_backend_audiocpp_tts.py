@@ -1354,6 +1354,76 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         self.assertLess(abs(int(samples[pad])), 50)
         self.assertGreater(abs(int(samples[pad + 2400])), 9000)
 
+    async def test_voxcpm2_anti_alias_lpf_removes_hf_hiss_and_preserves_speech(self):
+        import numpy as np
+        rate = 48000
+        t = np.arange(int(2.0 * rate)) / float(rate)
+        # Voice (220 Hz + 3000 Hz) + neural-vocoder-triggering 9000 Hz hiss
+        signal = (
+            0.2 * np.sin(2.0 * np.pi * 220.0 * t)
+            + 0.08 * np.sin(2.0 * np.pi * 3000.0 * t)
+            + 0.08 * np.sin(2.0 * np.pi * 9000.0 * t)
+        )
+        ref = self.run_dir / "inputs" / "files" / "hissy_ref.wav"
+        ref.write_bytes(self._synth_wav_bytes(signal, rate=rate))
+        captured: dict = {}
+
+        async def spawn(argv, **_kw):
+            ref_used = Path(argv[argv.index("--voice-ref") + 1])
+            with wave.open(str(ref_used), "rb") as wf:
+                captured["data"] = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2").astype(np.float64) / 32768.0
+            Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(100))
+            return 0, b"", b""
+
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        inputs = {
+            "text": "你好。", "mode": "voice_clone",
+            "reference_audio": {"kind": "media", "mediaKind": "audio", "items": [{"kind": "audio", "locator": {"type": "path", "value": str(ref)}}]},
+        }
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(self.ctx(inputs=inputs, config={"family": "voxcpm2"}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        out = captured["data"]
+        spec = np.abs(np.fft.rfft(out))
+        freqs = np.fft.rfftfreq(out.size, 1.0 / rate)
+        amp_220 = float(np.max(spec[(freqs >= 215) & (freqs <= 225)]))
+        amp_3k = float(np.max(spec[(freqs >= 2990) & (freqs <= 3010)]))
+        amp_9k = float(np.max(spec[(freqs >= 8990) & (freqs <= 9010)]))
+        self.assertGreater(amp_3k / amp_220, 0.25)
+        self.assertLess(amp_9k / amp_220, 0.01)
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        receipt = json.loads((self.run_dir / "outputs" / "media" / filename).with_suffix(".wav.audio-source.json").read_text())
+        self.assertEqual(receipt["referenceConditioning"]["lpfCutoffHz"], 6200.0)
+
+    async def test_voxcpm2_output_headroom_scales_hot_output_and_keeps_quiet_unchanged(self):
+        import numpy as np
+        rate = 48000
+        t = np.arange(int(0.5 * rate)) / float(rate)
+        hot_wav = self._synth_wav_bytes(0.995 * np.sin(2.0 * np.pi * 220.0 * t), rate=rate)
+        quiet_wav = self._synth_wav_bytes(0.1 * np.sin(2.0 * np.pi * 220.0 * t), rate=rate)
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+
+        for label, payload, expect_scaled in (("hot", hot_wav, True), ("quiet", quiet_wav, False)):
+            async def spawn(argv, _payload=payload, **_kw):
+                Path(argv[argv.index("--out") + 1]).write_bytes(_payload)
+                return 0, b"", b""
+
+            with self.subTest(label=label), patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+                res = await self.provider(repo).execute(
+                    self.ctx(inputs={"text": "你好。", "mode": "voice_design", "voice_description": "温和"}, config={"family": "voxcpm2"})
+                )
+            self.assertEqual(res.status, "completed", res.error_message)
+            filename = res.outputs["voice_track"]["items"][0]["filename"]
+            media = self.run_dir / "outputs" / "media" / filename
+            if expect_scaled:
+                with wave.open(str(media), "rb") as wf:
+                    out = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2").astype(np.float64) / 32768.0
+                peak_db = 20.0 * np.log10(float(np.max(np.abs(out))))
+                self.assertLessEqual(peak_db, -1.4)
+                self.assertGreaterEqual(peak_db, -1.6)
+            else:
+                self.assertEqual(media.read_bytes(), quiet_wav)
+
 
 if __name__ == "__main__":
     unittest.main()

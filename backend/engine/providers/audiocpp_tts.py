@@ -74,6 +74,11 @@ class AudioCppTtsProvider:
     _REF_TRIM_GUARD_SEC = 0.05
     _REF_FADE_SEC = 0.012
     _REF_PAUSE_SEARCH_MIN_RATIO = 0.55
+    # VoxCPM2 encodes references at 16 kHz (Nyquist 8 kHz) and reconstructs 48 kHz
+    # audio; mild >5 kHz breath/hiss gets amplified 10-25x unless band-limited.
+    _VOXCPM2_REF_LPF_HZ = 6200.0
+    _VOXCPM2_REF_LPF_HALF_BAND_HZ = 1000.0
+    _VOXCPM2_OUTPUT_HEADROOM_DBFS = -1.5
     _VOXCPM2_SEGMENT_BOUNDARY_CHARS = frozenset("。！？!?；;…\n")
     _VOXCPM2_SOFT_BREAK_CHARS = frozenset("，,、：:")
     _VOXCPM2_SENTENCE_END_CHARS = frozenset("。！？!?…")
@@ -293,6 +298,43 @@ class AudioCppTtsProvider:
         return dst, True
 
     @classmethod
+    def _apply_voxcpm2_output_headroom(cls, path: Path) -> bool:
+        """Linearly scale down PCM16 WAV outputs whose peak exceeds ``-1.5 dBFS``.
+
+        Silent and already-safe files are left byte-for-byte untouched.
+        """
+        import wave
+        import numpy as np
+
+        if not cls._is_pcm16_wav(path):
+            return False
+        with wave.open(str(path), "rb") as audio:
+            channels = audio.getnchannels()
+            rate = audio.getframerate()
+            frames = audio.getnframes()
+            raw = audio.readframes(frames)
+        arr = np.frombuffer(raw, dtype="<i2")
+        if arr.size == 0:
+            return False
+        peak = int(np.max(np.abs(arr.astype(np.int32))))
+        ceiling = int(round(32767.0 * (10.0 ** (cls._VOXCPM2_OUTPUT_HEADROOM_DBFS / 20.0))))
+        if peak <= ceiling or peak <= 0:
+            return False
+        gain = ceiling / float(peak)
+        scaled = np.clip(np.rint(arr.astype(np.float64) * gain), -32768, 32767).astype("<i2")
+        tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+        try:
+            with wave.open(str(tmp), "wb") as out:
+                out.setnchannels(channels)
+                out.setsampwidth(2)
+                out.setframerate(rate)
+                out.writeframes(scaled.tobytes())
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return True
+
+    @classmethod
     def _condition_reference_audio(
         cls,
         src: Path,
@@ -300,6 +342,7 @@ class AudioCppTtsProvider:
         *,
         max_seconds: float | None,
         converted_from_non_wav: bool = False,
+        lpf_cutoff_hz: float | None = None,
     ) -> tuple[Path, dict[str, Any]]:
         """Condition a PCM16 WAV reference cleanly without destructive denoising.
 
@@ -356,7 +399,8 @@ class AudioCppTtsProvider:
 
         x = mono.astype(np.float32, copy=True)
 
-        # Remove DC offset and apply gentle zero-phase high-pass (65..85 Hz half-cosine transition).
+        # Remove DC offset and apply gentle zero-phase high-pass (65..85 Hz half-cosine transition),
+        # plus optional anti-alias low-pass (e.g. 5200..7200 Hz cosine for VoxCPM2 16 kHz AudioVAE).
         if not is_silent_or_subthreshold and x.size >= 256 and rate >= 1000:
             x = x - float(np.mean(x))
             spectrum = np.fft.rfft(x)
@@ -368,6 +412,13 @@ class AudioCppTtsProvider:
             mid = (freqs > lo) & (freqs < hi)
             if np.any(mid):
                 gain_curve[mid] = (0.5 - 0.5 * np.cos(np.pi * (freqs[mid] - lo) / (hi - lo))).astype(np.float32)
+            if lpf_cutoff_hz is not None and lpf_cutoff_hz > 0.0:
+                lpf_lo = max(hi + 100.0, float(lpf_cutoff_hz) - cls._VOXCPM2_REF_LPF_HALF_BAND_HZ)
+                lpf_hi = float(lpf_cutoff_hz) + cls._VOXCPM2_REF_LPF_HALF_BAND_HZ
+                gain_curve[freqs >= lpf_hi] = 0.0
+                lpf_mid = (freqs > lpf_lo) & (freqs < lpf_hi)
+                if np.any(lpf_mid):
+                    gain_curve[lpf_mid] *= (0.5 + 0.5 * np.cos(np.pi * (freqs[lpf_mid] - lpf_lo) / (lpf_hi - lpf_lo))).astype(np.float32)
             x = np.fft.irfft(spectrum * gain_curve, n=x.size).astype(np.float32)
 
         peak_after_hpf = float(np.max(np.abs(x))) if x.size else 0.0
@@ -473,6 +524,7 @@ class AudioCppTtsProvider:
             "gainDb": gain_db,
             "peakDbBefore": peak_db_before,
             "peakDbAfter": peak_db_after,
+            **({"lpfCutoffHz": float(lpf_cutoff_hz)} if lpf_cutoff_hz is not None and lpf_cutoff_hz > 0.0 else {}),
         }
         return dst, meta
 
@@ -907,6 +959,7 @@ class AudioCppTtsProvider:
             anchor_path,
             (scratch_dir / "design_anchor_ref.wav").resolve(),
             max_seconds=self._VOXCPM2_DESIGN_ANCHOR_REF_SECONDS,
+            lpf_cutoff_hz=self._VOXCPM2_REF_LPF_HZ,
         )
         requests: list[dict[str, Any]] = []
         for segment in segments[1:]:
@@ -1055,6 +1108,7 @@ class AudioCppTtsProvider:
                             cond_dst,
                             max_seconds=self._VOXCPM2_CLONE_REF_MAX_SECONDS,
                             converted_from_non_wav=converted_from_non_wav,
+                            lpf_cutoff_hz=self._VOXCPM2_REF_LPF_HZ,
                         )
                         ref_path = conditioned_ref
                         if cond_meta.get("applied"):
@@ -1182,6 +1236,8 @@ class AudioCppTtsProvider:
                     await self._run_cli(argv, exe_path=exe_path, settings=settings, ctx=ctx)
                     if not temp_output.is_file() or not self._validate_wav(temp_output):
                         raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "audio.cpp TTS 未生成有效完整的 PCM16 WAV 音频")
+                if family == "voxcpm2":
+                    self._apply_voxcpm2_output_headroom(temp_output)
                 temp_output.replace(media_dir / filename)
             import wave
             final_audio = media_dir / filename
