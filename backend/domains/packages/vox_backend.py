@@ -25,7 +25,7 @@ from backend.engine.providers.video_postproc import run_process
 from .vox_assets import extract_alpha_cutout, make_depth_pair, make_grain_tile, prepare_full_frame
 from .vox_audio import generate_vox_sfx_pack, mix_vox_master_audio, prepare_vox_narration
 
-VOX_TEMPLATE_VERSION = "4.12.0"
+VOX_TEMPLATE_VERSION = "4.12.1"
 _VOX_RENDER_TIMEOUT_SECONDS = 900
 _TEMPLATE_DIR = Path(__file__).resolve().parent / "vox_templates"
 _TEMPLATE_FILES = ("VoxKit.tsx", "VoxStoryEngine.tsx", "VoxRoot.tsx", "vox_entry.ts", "vox_chrome.ts")

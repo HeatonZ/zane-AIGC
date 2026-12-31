@@ -1049,7 +1049,8 @@ export const KineticStoryCaption: React.FC<{
         opacity: op,
         transform: `scale(${pop})`,
         transformOrigin: 'center bottom',
-        zIndex: 30,
+        // Must stay above all shot transition overlays (42–46) so transitions never slice subtitles.
+        zIndex: 60,
         pointerEvents: 'none',
       }}
     >
