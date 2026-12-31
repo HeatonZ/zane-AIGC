@@ -60,7 +60,7 @@ export function resolveClipAudioPlan({ clip, creator, audioModeOverride }) {
     if (creatorVoiceRef) {
       return {
         effectiveMode: "native",
-        h3Audio: "generate",
+        h3Audio: "native",
         audioReference: creatorVoiceRef,
         usesAudioTag: true,
         needsExternalTts: false,
@@ -69,7 +69,7 @@ export function resolveClipAudioPlan({ clip, creator, audioModeOverride }) {
     }
     return {
       effectiveMode: "native",
-      h3Audio: "generate",
+      h3Audio: "native",
       audioReference: null,
       usesAudioTag: false,
       needsExternalTts: false,

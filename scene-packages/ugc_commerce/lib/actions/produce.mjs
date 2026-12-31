@@ -169,12 +169,12 @@ export async function produceClip({ framework, inputs, log }) {
   const videoInputs = {
     prompt,
     ratio: dims.ratio,
-    seconds,
+    time: seconds,
     mp: String(inputs.video_mp || "1"),
     audio: audioPlan.h3Audio,
     ...(firstFrame ? { first_frame: [firstFrame] } : {}),
     ...(refs.length ? { references: refs } : {}),
-    ...(audioPlan.usesAudioTag && audioPlan.audioReference ? { audio_reference: [audioPlan.audioReference] } : {}),
+    ...(audioPlan.usesAudioTag && audioPlan.audioReference ? { audio_references: [audioPlan.audioReference] } : {}),
     ...(audioPlan.effectiveMode === "forced" && forcedAudioRef ? { audio_input: [forcedAudioRef] } : {}),
   };
 

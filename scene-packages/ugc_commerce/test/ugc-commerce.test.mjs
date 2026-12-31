@@ -238,11 +238,11 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     const vidCallsV1 = sceneCalls.filter((c) => c.scene === "video");
     expect(vidCallsV1).toHaveLength(2);
 
-    // c01: 首帧硬锁 + 人物/商品参考图 + 跟随人物音色
     expect(vidCallsV1[0].inputValues.first_frame).toHaveLength(1);
     expect(vidCallsV1[0].inputValues.references).toHaveLength(3);
-    expect(vidCallsV1[0].inputValues.audio).toBe("generate");
-    expect(vidCallsV1[0].inputValues.audio_reference).toEqual([
+    expect(vidCallsV1[0].inputValues.time).toBe(5);
+    expect(vidCallsV1[0].inputValues.audio).toBe("native");
+    expect(vidCallsV1[0].inputValues.audio_references).toEqual([
       { assetId: "voice_xiaomei", assetVersion: 1, previewUrl: "/vox/xiaomei.wav" },
     ]);
     expect(vidCallsV1[0].inputValues.prompt).toContain("<Audio 1>");
@@ -250,10 +250,11 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     // c02: B-roll 商品实测，静音出片，只带商品参考图（creator_in_frame 默认 false）
     expect(vidCallsV1[1].inputValues.first_frame).toHaveLength(1);
     expect(vidCallsV1[1].inputValues.references).toHaveLength(2);
+    expect(vidCallsV1[1].inputValues.time).toBe(6);
     expect(vidCallsV1[1].inputValues.audio).toBe("none");
-    expect(vidCallsV1[1].inputValues.audio_reference).toBeUndefined();
+    expect(vidCallsV1[1].inputValues.audio_references).toBeUndefined();
 
-    // 6. v02（阿杰无音色）：自动先补首帧再出片，口播走 H3 原生默认声音（无 audio_reference、无 <Audio 1>）
+    // 6. v02（阿杰无音色）：自动先补首帧再出片，口播走 H3 原生默认声音（无 audio_references、无 <Audio 1>）
     sceneCalls.length = 0;
     const prodV2 = await pkg.run({
       action: "produce_clip",
@@ -263,7 +264,9 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     expect(prodV2.outputs.receipt.voiceSource).toBe("h3_default");
     const vidCallV2 = sceneCalls.find((c) => c.scene === "video");
     expect(vidCallV2.inputValues.first_frame).toHaveLength(1);
-    expect(vidCallV2.inputValues.audio).toBe("generate");
+    expect(vidCallV2.inputValues.time).toBe(6);
+    expect(vidCallV2.inputValues.audio).toBe("native");
+    expect(vidCallV2.inputValues.audio_references).toBeUndefined();
     expect(vidCallV2.inputValues.audio_reference).toBeUndefined();
     expect(vidCallV2.inputValues.prompt).not.toContain("<Audio 1>");
 
