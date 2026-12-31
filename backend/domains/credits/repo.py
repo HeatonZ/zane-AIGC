@@ -112,13 +112,10 @@ class CreditRepository(Protocol):
     async def get_code_by_hash(self, code_hash: str) -> StoredCode | None: ...
     async def active_package_for_code_id(self, code_id: str, now_s: str) -> str | None: ...
     async def get_code_by_id(self, code_id: str) -> StoredCode | None: ...
+    async def ensure_card_wallet(self, code: StoredCode) -> None: ...
     async def redeem_code(self, code_hash: str, user_id: str, now: datetime) -> tuple[str, StoredCode | None]: ...
     async def void_code(self, code_id: str, *, reclaim: bool, actor_user_id: str | None, now: datetime) -> tuple[StoredCode, int, int]: ...
     async def has_active_redeemed_code(self, user_id: str) -> bool: ...
-    async def get_code_by_id(self, code_id: str) -> StoredCode | None: ...
-    async def ensure_card_wallet(self, code: StoredCode) -> None: ...
-    async def redeem_code(self, code_hash: str, user_id: str, now: datetime) -> tuple[str, StoredCode | None]: ...
-
 
 class MemoryCreditRepo:
     """Thread-safe in-memory repository preserving PostgreSQL ledger & CAS invariants."""
@@ -268,7 +265,6 @@ class MemoryCreditRepo:
                     refund_entry_id=None,
                     reclaimed_units=0,
                 )
-                self._codes_by_id[code_id] = item
                 self._codes_by_id[code_id] = item
                 self._codes_by_hash[code_hash] = code_id
                 created_codes.append(item)
@@ -667,6 +663,7 @@ class PostgresCreditRepo:
             )
             inserted = await cur.fetchone()
             if inserted is not None:
+                for code_id, code_hash, code_plain in codes:
                     await cur.execute(
                         """
                         INSERT INTO redeem_codes (code_id, batch_id, code_hash, code_plain, status)
@@ -830,6 +827,8 @@ class PostgresCreditRepo:
                 (code_id,),
             )
             r = await cur.fetchone()
+            if r is None:
+                return None
             return StoredCode(
                 r[0], r[1], r[2], r[3], int(r[4]), _iso(r[5]) if r[5] else None, r[6],
                 r[7], r[8], _iso(r[9]) if r[9] else None, r[10], _iso(r[11]) if r[11] else None, r[12], int(r[13]),
