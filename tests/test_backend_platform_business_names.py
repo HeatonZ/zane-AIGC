@@ -50,6 +50,35 @@ LEGACY_ACTION_LABELS = {
     "rebuild_episode": "整集拼片",
     "assemble_episode": "整集拼片",
 }
+# ugc_commerce (PR #453) adds AI live-action commerce labels and deliberately
+# reuses three shared action keys. The registry aggregates last-wins, and
+# ugc_commerce.py sorts last on disk, so these values win in reg.action_labels().
+UGC_ACTION_LABELS = {
+    "upsert_creator": "保存达人档案",
+    "generate_creator_anchor": "生成达人锚点",
+    "select_creator_anchor": "切换达人锚点",
+    "delete_creator": "删除达人",
+    "list_creators": "达人库列表",
+    "upsert_product": "保存商品档案",
+    "delete_product": "删除商品",
+    "list_products": "商品库列表",
+    "inspect_product": "查看商品矩阵",
+    "create_video": "新建带货视频",
+    "update_video": "更新带货视频",
+    "delete_video": "删除带货视频",
+    "inspect_video": "查看视频进度",
+    "generate_keyframe": "生成首帧",
+    "generate_keyframes": "批量生成首帧",
+    "select_keyframe_take": "首帧选版",
+    "produce_clip": "单镜出片",
+    "render_video": "整条出片",
+    "select_take": "视频选版",
+    "upscale_clip": "超分增强",
+    "synthesize_voice": "生成音色/配音",
+    "generate_bgm": "生成配乐",
+    "assemble_video": "合成成片",
+    "export_editing_plan": "导出剪辑工程",
+}
 DRAMA_ACTIONS = (
     "create_series", "update_series", "delete_series", "ideate_topics", "create_story",
     "adapt_source", "adapt_long_text", "create_episode", "design_plan", "design_short_video",
@@ -130,6 +159,7 @@ class ActionLabelOwnershipTests(unittest.TestCase):
         self.assertEqual(dict(reg.for_package("drama_studio").action_labels), expected_drama_studio)
         self.assertEqual(dict(reg.for_package("drama_episode").action_labels), expected_drama)
         self.assertEqual(dict(reg.for_package("story_video").action_labels), expected_story)
+        self.assertEqual(dict(reg.for_package("ugc_commerce").action_labels), UGC_ACTION_LABELS)
         self.assertEqual(
             reg.action_labels(),
             {
@@ -138,6 +168,7 @@ class ActionLabelOwnershipTests(unittest.TestCase):
                 "produce_frame": "分镜出图",
                 "select_frame_take": "分镜选片",
                 "create_story_video": "一键直出",
+                **UGC_ACTION_LABELS,
             },
         )
 
@@ -1001,6 +1032,11 @@ class ActionLabelServiceCompatibilityTests(unittest.IsolatedAsyncioTestCase):
             **LEGACY_ACTION_LABELS,
             "produce_frame": "分镜出图",
             "select_frame_take": "分镜选片",
+            # ugc_commerce sorts last in extension discovery, so its shared-key
+            # labels win the default registry's last-wins aggregation.
+            "synthesize_voice": "生成音色/配音",
+            "generate_bgm": "生成配乐",
+            "select_take": "视频选版",
         }
         custom = ExtensionRegistry((
             ExtensionContract(package_ids=("third_party",), action_labels=LEGACY_ACTION_LABELS),
