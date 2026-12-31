@@ -983,6 +983,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               summary={activePackage.summary}
               cost={estimatedCost}
               busy={busy}
+              submitLabel={activeWorkspaceActionItem()?.cta}
               onSubmit={primaryPackageAction}
               accountBar={accountBar}
               form={serviceFields()}
@@ -1160,9 +1161,78 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     </button>;
   }
 
+  function activeWorkspaceActionItem() {
+    const stages = activePackage?.presentation?.workspace?.actionStages;
+    if (!stages?.length) return undefined;
+    const current = String(packageValues.action ?? activePackage?.inputDefaults?.action ?? "");
+    for (const stage of stages) {
+      const hit = stage.actions.find(item => item.action === current);
+      if (hit) return hit;
+    }
+    return stages[0]?.actions[0];
+  }
+
   /** 表单字段：两种布局共用同一份渲染，避免工作台与营销页各写一套。 */
   function serviceFields() {
     if (!activePackage) return null;
+    const stages = activePackage.presentation?.workspace?.actionStages;
+    if (stages?.length) {
+      const currentAction = String(packageValues.action ?? activePackage.inputDefaults?.action ?? stages[0]?.actions[0]?.action ?? "");
+      const activeStage = stages.find(stage => stage.actions.some(item => item.action === currentAction)) ?? stages[0];
+      const activeItem = activeStage.actions.find(item => item.action === currentAction) ?? activeStage.actions[0];
+      const fieldMap = new Map(activePackage.fields.filter(f => !f.hidden).map(f => [f.key, f]));
+      const primaryFields = activeItem.fields.map(key => fieldMap.get(key)).filter((f): f is ActivePackage["fields"][number] => Boolean(f));
+      const advancedFields = (activeItem.advancedFields ?? []).map(key => fieldMap.get(key)).filter((f): f is ActivePackage["fields"][number] => Boolean(f));
+      return <>
+        <div className="sws-action-nav" aria-label="创作流程步骤">
+          <div className="sws-stage-tabs" role="tablist">
+            {stages.map(stage => {
+              const selected = stage.id === activeStage.id;
+              return <button
+                key={stage.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                className={"sws-stage-tab" + (selected ? " is-active" : "")}
+                onClick={() => {
+                  const nextAction = stage.actions[0]?.action;
+                  if (nextAction) updatePackageValue("action", nextAction);
+                }}
+              >{stage.label}</button>;
+            })}
+          </div>
+          <div className="sws-action-pills" role="group" aria-label="当前步骤操作">
+            {activeStage.actions.map(item => {
+              const selected = item.action === activeItem.action;
+              return <button
+                key={item.action}
+                type="button"
+                aria-pressed={selected}
+                className={"sws-action-pill" + (selected ? " is-active" : "")}
+                onClick={() => updatePackageValue("action", item.action)}
+              >{item.label}</button>;
+            })}
+          </div>
+          {(activeItem.hint || activeItem.costHint) && (
+            <div className="sws-action-guide">
+              {activeItem.hint && <p>{activeItem.hint}</p>}
+              {activeItem.costHint && <span className="sws-action-cost">{activeItem.costHint}</span>}
+            </div>
+          )}
+        </div>
+        {primaryFields.length > 0
+          ? primaryFields.map(field => renderMultiTurnField(field))
+          : <p className="sws-action-empty">此操作无需填写额外参数，直接点击下方按钮执行即可。</p>}
+        {advancedFields.length > 0 && (
+          <details className="sws-advanced">
+            <summary>高级选项（{advancedFields.length} 项）</summary>
+            <div className="sws-advanced-body">
+              {advancedFields.map(field => renderMultiTurnField(field))}
+            </div>
+          </details>
+        )}
+      </>;
+    }
     return <>
       {activePackage.presentation?.workspace?.showQuickStarts !== false && <ServiceQuickStarts
         presentation={activePackage.presentation}

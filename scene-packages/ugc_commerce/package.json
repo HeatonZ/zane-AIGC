@@ -514,14 +514,218 @@
         "dark": true
       },
       "workspace": {
+        "badge": "UGC VIDEO STUDIO",
         "title": "AI 真人 UGC 带货",
-        "subtitle": "全局人物库（锚点图+音色锁）· 一商品多条 30 秒视频 · 9:16 1MP≈768×1344 / 2MP=1080×1920(1080p自动超分) · 参考单价：首帧0.05 / 视频0.35 / 配音0.02 / BGM 0.05 积分",
-        "resultTitle": "执行回执与产物",
-        "emptyHint": "先建全局人物和商品，再在商品下创建 30 秒带货视频并逐镜出首帧、出片与合片。",
+        "subtitle": "5 步出片：达人 → 商品 → 分镜 → 出片 → 配乐字幕成片 · 9:16 1MP≈768×1344 / 2MP=1080×1920(1080p自动超分)",
+        "resultTitle": "预览与下载",
+        "emptyHint": "按左侧 5 步顺序执行：先建达人与商品，再创建 30 秒分镜出片、加 BGM 与大字幕并导出 MP4。",
         "history": true,
         "historyPlacement": "rail",
         "historyTitle": "任务历史",
-        "showQuickStarts": false
+        "showQuickStarts": false,
+        "actionStages": [
+          {
+            "id": "creator",
+            "label": "① 达人",
+            "actions": [
+              {
+                "action": "upsert_creator",
+                "label": "新建/更新达人",
+                "hint": "创建包内全局通用达人档案，可跨商品反复复用。",
+                "costHint": "0 积分",
+                "cta": "保存达人档案",
+                "fields": ["creator_id", "creator_name", "appearance", "persona_note", "voice_design"],
+                "advancedFields": ["voice_audio", "voice_sample_text"]
+              },
+              {
+                "action": "generate_creator_anchor",
+                "label": "生成达人锚点图",
+                "hint": "生成手机实拍风格人物锚点图，保证全片人脸一致。",
+                "costHint": "≈ 0.05 积分",
+                "cta": "生成达人锚点图",
+                "fields": ["creator_id", "ratio", "image_mp"],
+                "advancedFields": ["setting", "outfit_override", "director_notes"]
+              },
+              {
+                "action": "synthesize_voice",
+                "label": "锁定达人音色",
+                "hint": "按音色描述生成专属参考音色，后续口播与画外音自动对齐。",
+                "costHint": "≈ 0.02 积分",
+                "cta": "生成参考音色",
+                "fields": ["creator_id", "voice_design", "voice_sample_text"],
+                "advancedFields": ["product_id", "video_no", "clip_id", "spoken_line"]
+              },
+              {
+                "action": "list_creators",
+                "label": "查看达人库",
+                "hint": "查看当前已保存的所有达人及锚点/音色状态。",
+                "costHint": "0 积分",
+                "cta": "查看达人库",
+                "fields": []
+              }
+            ]
+          },
+          {
+            "id": "product",
+            "label": "② 商品",
+            "actions": [
+              {
+                "action": "upsert_product",
+                "label": "新建/更新商品",
+                "hint": "录入商品实拍图与外观硬约束，防止出片时瓶身/杯体变形。",
+                "costHint": "0 积分",
+                "cta": "保存商品档案",
+                "fields": ["product_id", "product_name", "category", "reference_images", "appearance_lock", "selling_points"],
+                "advancedFields": ["brand"]
+              },
+              {
+                "action": "inspect_product",
+                "label": "查看商品详情",
+                "hint": "查看商品参考图及名下已创建的全部带货视频。",
+                "costHint": "0 积分",
+                "cta": "查看商品详情",
+                "fields": ["product_id"]
+              },
+              {
+                "action": "list_products",
+                "label": "查看商品库",
+                "hint": "列出所有已建档商品。",
+                "costHint": "0 积分",
+                "cta": "查看商品库",
+                "fields": []
+              }
+            ]
+          },
+          {
+            "id": "script",
+            "label": "③ 分镜",
+            "actions": [
+              {
+                "action": "create_video",
+                "label": "新建 30 秒视频",
+                "hint": "为商品新建一条视频（如 v01/v02），选定达人并编排 3–5 段镜头。",
+                "costHint": "0 积分",
+                "cta": "创建带货视频",
+                "fields": ["product_id", "video_no", "creator_id", "title", "ratio", "target_seconds", "clips"],
+                "advancedFields": ["hook_angle", "setting", "outfit_override"]
+              },
+              {
+                "action": "update_video",
+                "label": "修改视频/镜头表",
+                "hint": "更新镜头台词、画面描述、达人或场景设定。",
+                "costHint": "0 积分",
+                "cta": "保存视频修改",
+                "fields": ["product_id", "video_no", "clips", "title"],
+                "advancedFields": ["creator_id", "hook_angle", "setting", "outfit_override", "ratio", "target_seconds"]
+              },
+              {
+                "action": "inspect_video",
+                "label": "查看视频进度",
+                "hint": "查看每镜首帧、视频版本、BGM 与成片状态。",
+                "costHint": "0 积分",
+                "cta": "查看视频进度",
+                "fields": ["product_id", "video_no"]
+              }
+            ]
+          },
+          {
+            "id": "produce",
+            "label": "④ 出片",
+            "actions": [
+              {
+                "action": "produce_clip",
+                "label": "单镜出片",
+                "hint": "先出首帧再生成该镜视频，B-roll 带台词会自动配达人画外音。",
+                "costHint": "≈ 0.40 积分/镜",
+                "cta": "生成该镜视频",
+                "fields": ["product_id", "video_no", "clip_id", "video_mp", "image_mp"],
+                "advancedFields": ["audio_mode", "director_notes", "dry_run"]
+              },
+              {
+                "action": "render_video",
+                "label": "整条批量出片",
+                "hint": "一键顺序生成当前视频下所有未完成的镜头。",
+                "costHint": "≈ 0.40 积分 × 镜数",
+                "cta": "批量生成整条视频",
+                "fields": ["product_id", "video_no", "video_mp", "image_mp", "only_missing"],
+                "advancedFields": ["audio_mode", "director_notes"]
+              },
+              {
+                "action": "generate_keyframes",
+                "label": "批量生成首帧",
+                "hint": "只出首帧图确认构图与商品外观，满意后再出视频更省积分。",
+                "costHint": "≈ 0.05 积分/镜",
+                "cta": "批量生成首帧",
+                "fields": ["product_id", "video_no", "image_mp", "only_missing"],
+                "advancedFields": ["director_notes"]
+              },
+              {
+                "action": "select_take",
+                "label": "切换单镜版本",
+                "hint": "某镜重抽过多版时，切换要采纳的版本。",
+                "costHint": "0 积分",
+                "cta": "采纳该版本",
+                "fields": ["product_id", "video_no", "clip_id", "take_id"]
+              },
+              {
+                "action": "upscale_clip",
+                "label": "单镜超分增强",
+                "hint": "对已满意的单镜视频进行 RelayVSR 超分增强。",
+                "costHint": "按超分计费",
+                "cta": "超分增强该镜",
+                "fields": ["product_id", "video_no", "clip_id"]
+              }
+            ]
+          },
+          {
+            "id": "package",
+            "label": "⑤ 包装与导出",
+            "actions": [
+              {
+                "action": "assemble_video",
+                "label": "合成 30 秒成片 MP4",
+                "hint": "把所有镜头、配音、BGM 与粗体大字幕合成为可交付的 MP4 成片。",
+                "costHint": "0 积分 · 约 2 秒",
+                "cta": "合成 30 秒成片 MP4",
+                "fields": ["product_id", "video_no", "auto_subtitles", "subtitle_size", "subtitle_position", "subtitle_style", "use_bgm", "bgm_volume"],
+                "advancedFields": ["overlays", "export_backend", "emit_editing_plan", "emit_otio"]
+              },
+              {
+                "action": "generate_bgm",
+                "label": "生成配乐 BGM",
+                "hint": "为整条视频生成专属无版权纯音乐 BGM（自动保留历史多版可回切）。",
+                "costHint": "≈ 0.05 积分",
+                "cta": "生成背景音乐 BGM",
+                "fields": ["product_id", "video_no", "bgm_style", "bgm_prompt", "target_seconds"]
+              },
+              {
+                "action": "manage_bgm",
+                "label": "管理 BGM",
+                "hint": "切换历史 BGM 版本、绑定客户自有音频 URL、调音量或静音出纯人声版。",
+                "costHint": "0 积分",
+                "cta": "保存 BGM 设置",
+                "fields": ["product_id", "video_no", "bgm_mode", "bgm_volume", "bgm_audio", "take_id"],
+                "advancedFields": ["bgm_prompt"]
+              },
+              {
+                "action": "manage_subtitles",
+                "label": "编辑字幕与 .srt",
+                "hint": "单独修改每镜字幕文案与样式，不重跑视频，并输出 .srt 字幕。",
+                "costHint": "0 积分",
+                "cta": "保存字幕并生成 .srt",
+                "fields": ["product_id", "video_no", "auto_subtitles", "subtitle_size", "subtitle_position", "subtitle_style", "clip_subtitles"]
+              },
+              {
+                "action": "export_editing_plan",
+                "label": "导出剪辑工程 .otio",
+                "hint": "零渲染导出剪映/DaVinci 可导入的 OpenTimelineIO 剪辑工程。",
+                "costHint": "0 积分",
+                "cta": "导出 .otio 工程",
+                "fields": ["product_id", "video_no", "emit_otio"]
+              }
+            ]
+          }
+        ]
       },
       "resultLabels": {
         "sectionTitle": "执行结果",

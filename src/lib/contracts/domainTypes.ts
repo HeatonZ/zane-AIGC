@@ -312,6 +312,8 @@ export interface PackagePresentation {
     historyPlacement?: "bottom" | "rail";
     historyTitle?: string;
     showQuickStarts?: boolean;
+    /** 分步动作工作流：按阶段分组展示中文动作按钮，并仅显示当前动作所需字段 + 折叠高级选项。 */
+    actionStages?: WorkspaceActionStage[];
     stateSummary?: { title?: string; format?: "list" | "text"; stateKey?: string };
     multiTurn?: {
       stateKey: string;
@@ -333,6 +335,22 @@ export interface PackagePresentation {
   navLabel?: string;
   footer?: { text?: string; links?: Array<{ label: string; href: string }> };
 }
+export interface WorkspaceActionItem {
+  action: string;
+  label: string;
+  hint?: string;
+  costHint?: string;
+  cta?: string;
+  fields: string[];
+  advancedFields?: string[];
+}
+
+export interface WorkspaceActionStage {
+  id: string;
+  label: string;
+  actions: WorkspaceActionItem[];
+}
+
 export interface MultiTurnStageAction {
   action: string;
   label: string;

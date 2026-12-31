@@ -589,3 +589,113 @@ pre.json-pre {
   font-size: 11px;
   color: #cbd5e1;
 }
+
+/* 后期包装区（BGM 多版 + 字幕独立编辑 + .srt 导出） */
+.packaging-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  display: grid;
+  gap: 12px;
+}
+
+.packaging-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.packaging-head strong {
+  font-size: 13.5px;
+  color: var(--text);
+}
+
+.packaging-section {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: grid;
+  gap: 8px;
+}
+
+.packaging-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.packaging-label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  min-width: 72px;
+}
+
+.select-sm,
+.input-sm {
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 7px;
+  padding: 5px 9px;
+  font-size: 12px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.14s ease;
+}
+
+.select-sm:focus,
+.input-sm:focus {
+  border-color: var(--accent);
+}
+
+.input-sm-wide {
+  flex: 1;
+  min-width: 180px;
+}
+
+.checkbox-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.bgm-take-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.bgm-take-row.is-active {
+  border-color: rgba(249, 115, 22, 0.45);
+  background: var(--accent-soft);
+}
+
+.bgm-take-row audio {
+  height: 30px;
+  width: 220px;
+}
+
+.clip-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.clip-sub-row .pill {
+  min-width: 48px;
+  text-align: center;
+}
+

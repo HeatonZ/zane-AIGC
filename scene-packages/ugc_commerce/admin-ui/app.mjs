@@ -411,35 +411,33 @@ function renderVideoDetail(video) {
       const bgmRows = bgmTakes.length
         ? bgmTakes
             .map((t, idx) => {
-              const u = toMediaUrl(t.audio);
-              const isAct = bgmEnabled && t.takeId === activeBgmId;
-              return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid rgba(255,255,255,0.08)">
+              return `<div class="bgm-take-row ${isAct ? "is-active" : ""}">
                 <span class="pill ${isAct ? "pill-accent" : ""}">#${idx + 1} ${esc(t.stylePreset || "bgm")}${isAct ? " · 当前启用" : ""}</span>
-                ${u ? `<audio src="${esc(u)}" controls preload="metadata" style="height:30px;width:220px"></audio>` : ""}
+                ${u ? `<audio src="${esc(u)}" controls preload="metadata"></audio>` : ""}
                 ${!isAct ? `<button type="button" class="btn btn-sm" data-bgm-select="${esc(video.productId)}|${esc(video.videoNo)}|${esc(t.takeId)}">使用此版</button>` : ""}
                 ${u ? `<a class="btn btn-sm" href="${esc(u)}" download="${esc(video.productId)}_${esc(video.videoNo)}_${esc(t.takeId)}.wav">下载</a>` : ""}
               </div>`;
             })
             .join("")
-        : `<div class="item-sub" style="margin-top:6px">暂无 BGM，选风格点「生成新 BGM」或绑定自有音频。</div>`;
+        : `<div class="item-sub">暂无 BGM，选风格点「生成新 BGM」或绑定自有音频。</div>`;
       const clipSubRows = order
         .map((cid) => {
           const c = video.clips?.[cid] || {};
           const val = c.subtitleText !== undefined && c.subtitleText !== "" ? c.subtitleText : (c.spokenLine || "");
-          return `<div style="display:flex;align-items:center;gap:8px;margin-top:6px">
-            <span class="pill" style="min-width:46px;text-align:center">${esc(cid)}</span>
-            <input type="text" class="input-sm" data-clip-sub-input="${esc(cid)}" value="${esc(val)}" placeholder="留空则沿用口播台词" style="flex:1;padding:5px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(0,0,0,0.28);color:#fff" />
+          return `<div class="clip-sub-row">
+            <span class="pill">${esc(cid)}</span>
+            <input type="text" class="input-sm input-sm-wide" data-clip-sub-input="${esc(cid)}" value="${esc(val)}" placeholder="留空则沿用口播台词" />
           </div>`;
         })
         .join("");
-      return `<div class="merged-box" style="display:block;margin-bottom:12px">
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+      return `<section class="packaging-card">
+        <div class="packaging-head">
           <strong>后期包装：BGM 与字幕管理（改完重合成片仅需 2 秒 · 0 积分）</strong>
           <span class="item-sub">支持独立换歌、纯人声版、逐镜改字幕、无字幕干净版与 .srt 导出</span>
         </div>
-        <div style="padding:8px 0;border-top:1px solid rgba(255,255,255,0.1)">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <strong>配乐 BGM：</strong>
+        <div class="packaging-section">
+          <div class="packaging-row">
+            <span class="packaging-label">配乐 BGM</span>
             <select id="ugc-bgm-style" class="select-sm" title="BGM 风格预设">
               <option value="upbeat_acoustic">轻快吉他 UGC</option>
               <option value="energetic_pop">动感流行带货</option>
@@ -447,7 +445,7 @@ function renderVideoDetail(video) {
               <option value="minimal_piano">极简温柔钢琴</option>
               <option value="tech_modern">现代科技轻节奏</option>
             </select>
-            <input id="ugc-bgm-prompt" type="text" placeholder="可选：自定义风格描述" style="width:180px;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(0,0,0,0.28);color:#fff" />
+            <input id="ugc-bgm-prompt" class="input-sm" type="text" placeholder="可选：自定义风格描述" />
             <button type="button" class="btn btn-sm" data-bgm="${esc(video.productId)}|${esc(video.videoNo)}">生成新 BGM</button>
             <button type="button" class="btn btn-sm" data-bgm-upload="${esc(video.productId)}|${esc(video.videoNo)}">绑定音频 URL</button>
             <select id="ugc-bgm-vol" class="select-sm" title="BGM 音量">
@@ -460,10 +458,10 @@ function renderVideoDetail(video) {
           </div>
           ${bgmRows}
         </div>
-        <div style="padding:8px 0 0;border-top:1px solid rgba(255,255,255,0.1)">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <strong>压屏字幕：</strong>
-            <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px">
+        <div class="packaging-section">
+          <div class="packaging-row">
+            <span class="packaging-label">压屏字幕</span>
+            <label class="checkbox-label">
               <input type="checkbox" id="ugc-sub-enabled" ${subEnabled ? "checked" : ""} /> 启用字幕（取消即无字幕干净版）
             </label>
             <select id="ugc-sub-size" class="select-sm" title="字幕字号">
@@ -487,9 +485,8 @@ function renderVideoDetail(video) {
           </div>
           ${clipSubRows}
         </div>
-      </div>`;
+      </section>`;
     })()}
-    }
     ${
       mergedUrl
         ? `<div class="merged-box">
