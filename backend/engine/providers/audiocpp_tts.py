@@ -45,6 +45,10 @@ class AudioCppTtsProvider:
     _VOXCPM2_PAUSE_AFTER_SENTENCE_SEC = 0.32
     _VOXCPM2_PAUSE_AFTER_CLAUSE_SEC = 0.16
     _VOXCPM2_PAUSE_AFTER_OTHER_SEC = 0.22
+    # audio.cpp reserves voxcpm2.audiovae_encoder_sample_capacity = 240000
+    # samples for the reference (≈15 s at 16 kHz), so a full 160-char design
+    # anchor can overflow it; only a trimmed excerpt is used as voice_ref.
+    _VOXCPM2_DESIGN_ANCHOR_REF_SECONDS = 10.0
     _VOXCPM2_SEGMENT_BOUNDARY_CHARS = frozenset("。！？!?；;…\n")
     _VOXCPM2_SOFT_BREAK_CHARS = frozenset("，,、：:")
     _VOXCPM2_SENTENCE_END_CHARS = frozenset("。！？!?…")
@@ -343,6 +347,25 @@ class AudioCppTtsProvider:
                 raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "拼接后音频帧数与各段加停顿之和不一致")
         return details
 
+    @staticmethod
+    def _trim_wav_reference(src: Path, dst: Path, max_seconds: float) -> Path:
+        """Return ``src``, or a prefix copy no longer than ``max_seconds``, for use as a voice_ref."""
+        import wave
+        with wave.open(str(src), "rb") as audio:
+            rate = audio.getframerate()
+            limit = int(max_seconds * rate)
+            if rate <= 0 or audio.getnframes() <= limit:
+                return src
+            channels = audio.getnchannels()
+            width = audio.getsampwidth()
+            frames = audio.readframes(limit)
+        with wave.open(str(dst), "wb") as out:
+            out.setnchannels(channels)
+            out.setsampwidth(width)
+            out.setframerate(rate)
+            out.writeframes(frames)
+        return dst
+
     async def _run_cli(
         self,
         argv: list[str],
@@ -515,9 +538,12 @@ class AudioCppTtsProvider:
         await self._run_cli(anchor_argv, exe_path=exe_path, settings=settings, ctx=ctx)
         if not anchor_path.is_file() or not self._validate_wav(anchor_path):
             raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "audio.cpp TTS 未生成有效的音色锚音频")
+        anchor_ref = self._trim_wav_reference(
+            anchor_path, (scratch_dir / "design_anchor_ref.wav").resolve(), self._VOXCPM2_DESIGN_ANCHOR_REF_SECONDS
+        )
         requests: list[dict[str, Any]] = []
         for segment in segments[1:]:
-            request: dict[str, Any] = {"text": segment, "voice_ref": str(anchor_path)}
+            request: dict[str, Any] = {"text": segment, "voice_ref": str(anchor_ref)}
             if seed is not None:
                 request["seed"] = seed
             requests.append(request)

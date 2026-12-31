@@ -830,6 +830,48 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         self.assertAlmostEqual(receipt["segments"][0]["durationSec"], 500 / 48000)
         self.assertEqual(receipt["textSha256"], sha256(text.encode("utf-8")).hexdigest())
 
+    async def test_voxcpm2_voice_design_trims_long_anchor_before_using_it_as_reference(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        text = ("旁" * 100 + "。") * 2
+        self.assertEqual(len(self.provider()._split_text_into_segments(text)), 2)
+        captured: dict = {}
+
+        async def spawn(argv, **_kw):
+            if "--out" in argv:
+                Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(960000))  # 20 s anchor
+                return 0, b"", b""
+            requests = json.loads(Path(argv[argv.index("--request-sequence") + 1]).read_text(encoding="utf-8"))
+            reference = Path(requests[0]["voice_ref"])
+            captured["name"] = reference.name
+            captured["info"] = wav_info(reference)
+            out_dir = Path(argv[argv.index("--out-dir") + 1])
+            entries = []
+            for index in range(len(requests)):
+                (out_dir / f"request_{index}.wav").write_bytes(pcm_wav(100))
+                entries.append({"id": f"request_{index}", "sample_rate": 48000, "channels": 1, "samples": 100})
+            Path(argv[argv.index("--batch-manifest-out") + 1]).write_text(
+                json.dumps({"requests": entries}), encoding="utf-8"
+            )
+            return 0, b"", b""
+
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(
+                self.ctx(
+                    inputs={"text": text, "mode": "voice_design", "voice_description": "温暖、清晰"},
+                    config={"family": "voxcpm2"},
+                )
+            )
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(captured["name"], "design_anchor_ref.wav")
+        self.assertEqual(captured["info"], (1, 2, 48000, 480000))
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        media = self.run_dir / "outputs" / "media" / filename
+        expected = 960000 + 100 + round(0.32 * 48000)
+        self.assertEqual(wav_info(media), (1, 2, 48000, expected))
+        receipt = json.loads(media.with_suffix(".wav.audio-source.json").read_text())
+        self.assertEqual(len(receipt["segments"]), 2)
+        self.assertAlmostEqual(receipt["segments"][0]["durationSec"], 20.0)
+
     async def test_voxcpm2_large_text_is_batched_at_twelve_requests(self):
         repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
         text = ("旁" * 100 + "。") * 13
