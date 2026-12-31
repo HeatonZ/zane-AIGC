@@ -57,6 +57,8 @@ import {
   progress,
   resolveCameraMove,
 } from './VoxKit';
+import {VOX_AI_BADGE_TEXT, resolveVoxChrome} from './vox_chrome';
+import type {ResolvedVoxChrome, VoxChromeSpec} from './vox_chrome';
 
 /**
  * VoxStoryEngine v3.0 — True Vox Motion-Graphics + Multi-Beat Camera Choreography
@@ -496,6 +498,8 @@ export interface VoxStorySpec {
   bgmDrops?: VoxBgmDropSpec[];
   confetti?: VoxConfettiSpec;
   grain?: string;
+  /** v4.12 顶层 chrome 开关（页眉 / 页脚 / AI 角标）；缺省 = 旧版页眉 + inline 角标 */
+  chrome?: VoxChromeSpec;
   shots: VoxShotSpec[];
   captions: VoxCaptionSpec[];
   sfx: VoxSfxSpec[];
@@ -2010,7 +2014,13 @@ const RACK_FOCUS_UNSUPPORTED_KINDS = [
   'timeline_route',
 ];
 
-const ShotRenderer: React.FC<{shot: VoxShotSpec; index: number; total: number; spec: VoxStorySpec}> = ({shot, index, total, spec}) => {
+const ShotRenderer: React.FC<{
+  shot: VoxShotSpec;
+  index: number;
+  total: number;
+  spec: VoxStorySpec;
+  chrome: ResolvedVoxChrome;
+}> = ({shot, index, total, spec, chrome}) => {
   const frame = useCurrentFrame();
   const grain = spec.grain ? pfx(spec.grain) : undefined;
   const accent = shot.accentColor ?? VOX_COLORS.highlightYellow;
@@ -2073,14 +2083,17 @@ const ShotRenderer: React.FC<{shot: VoxShotSpec; index: number; total: number; s
       {shot.flip && (
         <VoxFlipCard {...shot.flip} frontSrc={pfx(shot.flip.frontSrc) as string} backSrc={pfx(shot.flip.backSrc) as string} />
       )}
-      <EditorialHeader
-        label={shot.headerLabel}
-        index={index + 1}
-        total={total}
-        theme={isWarmDesk ? 'warm' : 'dark'}
-        accentColor={accent}
-        shotProgress={frame / Math.max(1, shot.dur)}
-      />
+      {chrome.header && (
+        <EditorialHeader
+          label={shot.headerLabel}
+          index={index + 1}
+          total={total}
+          theme={isWarmDesk ? 'warm' : 'dark'}
+          accentColor={accent}
+          showBadge={chrome.badge === 'inline'}
+          shotProgress={frame / Math.max(1, shot.dur)}
+        />
+      )}
       {shot.calloutBox && (
         <HandDrawnSvg
           kind={shot.calloutBox.kind}
@@ -2476,6 +2489,7 @@ const ShotRenderer: React.FC<{shot: VoxShotSpec; index: number; total: number; s
 
 export const VoxStoryEngine: React.FC<{spec?: VoxStorySpec}> = ({spec}) => {
   const activeSpec = spec ?? SPEC;
+  const chrome = resolveVoxChrome(activeSpec.chrome);
   const [handle] = useState(() => delayRender());
   const [ready, setReady] = useState(false);
 
@@ -2497,9 +2511,29 @@ export const VoxStoryEngine: React.FC<{spec?: VoxStorySpec}> = ({spec}) => {
     <AbsoluteFill style={{backgroundColor: '#0E0F12'}}>
       {activeSpec.shots.map((shot, i) => (
         <Sequence key={shot.id} from={shot.from} durationInFrames={shot.dur}>
-          <ShotRenderer shot={shot} index={i} total={activeSpec.shots.length} spec={activeSpec} />
+          <ShotRenderer shot={shot} index={i} total={activeSpec.shots.length} spec={activeSpec} chrome={chrome} />
         </Sequence>
       ))}
+      {chrome.badge === 'corner' && (
+        <div
+          style={{
+            position: 'absolute',
+            right: 26,
+            bottom: 24,
+            zIndex: 30,
+            pointerEvents: 'none',
+            fontFamily: 'NotoSC, sans-serif',
+            fontWeight: 600,
+            fontSize: 19,
+            letterSpacing: 1.5,
+            color: '#F5EFE2',
+            opacity: 0.34,
+            textShadow: '0 2px 6px rgba(0,0,0,0.55)',
+          }}
+        >
+          {VOX_AI_BADGE_TEXT}
+        </div>
+      )}
       {activeSpec.confetti?.enabled && (
         <PaperConfettiLayer
           colors={activeSpec.confetti.colors}

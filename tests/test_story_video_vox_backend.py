@@ -31,6 +31,7 @@ from backend.domains.packages.vox_audio import (
 from backend.domains.packages.vox_backend import (
     VOX_TEMPLATE_VERSION,
     build_auto_vox_spec,
+    collect_vox_spec_warnings,
     render_vox_video,
     resolve_spec_assets,
 )
@@ -302,6 +303,182 @@ class StoryVideoVoxBackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["exportBackend"], "vox")
             self.assertEqual(result["templateVersion"], VOX_TEMPLATE_VERSION)
             self.assertEqual(result["integratedLufs"], -16.1)
+
+    def test_collect_vox_spec_warnings_flags_silently_ignored_fields(self) -> None:
+        clean = {
+            "shots": [
+                {"id": "s01", "kind": "hook_25d", "layerMotion": {}, "tilt3d": {}},
+                {"id": "s02", "kind": "depth_title", "layerMotion": {}, "tilt3d": {}},
+            ],
+        }
+        self.assertEqual(collect_vox_spec_warnings(clean), [])
+        self.assertEqual(collect_vox_spec_warnings(None), [])
+
+        spec = {
+            "chrome": "inline",
+            "shots": [
+                {"id": "s01", "kind": "full_callout", "layerMotion": {}, "tilt3d": {}},
+                {"id": "s02", "kind": "bar_compare", "layerMotion": {}},
+                {"id": "s03", "kind": "hook_25d", "tilt3d": {}},
+            ],
+        }
+        warnings = collect_vox_spec_warnings(spec)
+        self.assertEqual(
+            [(w["code"], w.get("shotId")) for w in warnings],
+            [
+                ("invalid_chrome", None),
+                ("ignored_layer_motion", "s01"),
+                ("ignored_tilt3d", "s01"),
+                ("ignored_layer_motion", "s02"),
+            ],
+        )
+        for w in warnings[1:]:
+            self.assertIn("kind", w)
+            self.assertTrue(w["message"])
+
+    def test_build_auto_vox_spec_stays_chrome_free(self) -> None:
+        spec = build_auto_vox_spec(
+            title="无 chrome",
+            fps=25,
+            total_frames=75,
+            width=1080,
+            height=1920,
+            frame_ids=["f01"],
+            frame_texts=["第一句"],
+            prop_names=[],
+            cue_texts=["第一句"],
+            has_bgm=False,
+            bgm_volume=0.3,
+            bgm_sidechain=False,
+            style_preset="Vox报刊拼贴",
+        )
+        self.assertNotIn("chrome", spec)
+
+    async def test_render_vox_video_honours_explicit_chrome_and_reports_warnings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_rem = root / "remotion"
+            (fake_rem / "node_modules" / ".bin").mkdir(parents=True)
+            (fake_rem / "node_modules" / ".bin" / "remotion.cmd").write_text("@echo off\n", encoding="utf-8")
+            img = root / "f01.png"
+            Image.new("RGB", (200, 300), (200, 180, 150)).save(img)
+            narr = root / "n.wav"
+            _write_test_wav(narr)
+            captured_cmds: list[list[str]] = []
+
+            async def fake_run_process(cmd, cwd=None, timeout_seconds=None):
+                captured_cmds.append(list(cmd))
+                if cmd and cmd[-1].endswith("narration.wav"):
+                    Path(cmd[-1]).write_bytes(narr.read_bytes())
+                for token in cmd:
+                    if token.endswith("vox_raw.mp4"):
+                        Path(token).write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+                return 0, b"", b""
+
+            async def fake_mix(*args, **kwargs):
+                Path(args[4]).write_bytes(b"\x00\x00\x00\x18ftypmp42final")
+                return {"integratedLufs": -16.0, "truePeakDbfs": -1.5, "blackFrameCount": 0}
+
+            chrome = {"header": False, "footer": False, "badge": "corner"}
+            vox_spec = {
+                "title": "chrome 显式测试",
+                "chrome": chrome,
+                "shots": [
+                    {
+                        "id": "s01",
+                        "kind": "full_callout",
+                        "from": 0,
+                        "dur": 25,
+                        "headerLabel": "开场",
+                        "src": "frame:f01",
+                        "layerMotion": {},
+                    }
+                ],
+            }
+
+            with patch("backend.domains.packages.vox_backend.resolve_vox_remotion_dir", return_value=fake_rem), \
+                 patch("backend.domains.packages.vox_backend.run_process", side_effect=fake_run_process), \
+                 patch("backend.domains.packages.vox_backend.mix_vox_master_audio", side_effect=fake_mix):
+                result = await render_vox_video(
+                    ffmpeg="ffmpeg",
+                    image_paths=[img],
+                    frame_ids=["f01"],
+                    frame_texts=["第一句文案"],
+                    narration_paths=[narr],
+                    bgm_path=None,
+                    prop_paths={},
+                    cue_texts=["第一句文案"],
+                    output_path=root / "final.mp4",
+                    work_dir=root / "work",
+                    width=180,
+                    height=320,
+                    fps=25,
+                    vox_narration_pacing=False,
+                    vox_spec=vox_spec,
+                )
+
+            rem_cmd = [c for c in captured_cmds if "vox_entry.ts" in " ".join(c)][0]
+            props_path = Path([t.split("=", 1)[1] for t in rem_cmd if t.startswith("--props=")][0])
+            props_spec = json.loads(props_path.read_text(encoding="utf-8"))["spec"]
+            self.assertEqual(props_spec["chrome"], chrome)
+            self.assertEqual(
+                [w["code"] for w in result["specWarnings"]],
+                ["ignored_layer_motion"],
+            )
+
+    async def test_render_vox_video_passes_chrome_into_auto_spec(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_rem = root / "remotion"
+            (fake_rem / "node_modules" / ".bin").mkdir(parents=True)
+            (fake_rem / "node_modules" / ".bin" / "remotion.cmd").write_text("@echo off\n", encoding="utf-8")
+            img = root / "f01.png"
+            Image.new("RGB", (200, 300), (200, 180, 150)).save(img)
+            narr = root / "n.wav"
+            _write_test_wav(narr)
+            captured_cmds: list[list[str]] = []
+
+            async def fake_run_process(cmd, cwd=None, timeout_seconds=None):
+                captured_cmds.append(list(cmd))
+                if cmd and cmd[-1].endswith("narration.wav"):
+                    Path(cmd[-1]).write_bytes(narr.read_bytes())
+                for token in cmd:
+                    if token.endswith("vox_raw.mp4"):
+                        Path(token).write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+                return 0, b"", b""
+
+            async def fake_mix(*args, **kwargs):
+                Path(args[4]).write_bytes(b"\x00\x00\x00\x18ftypmp42final")
+                return {"integratedLufs": -16.0, "truePeakDbfs": -1.5, "blackFrameCount": 0}
+
+            chrome = {"header": False, "badge": "corner"}
+            with patch("backend.domains.packages.vox_backend.resolve_vox_remotion_dir", return_value=fake_rem), \
+                 patch("backend.domains.packages.vox_backend.run_process", side_effect=fake_run_process), \
+                 patch("backend.domains.packages.vox_backend.mix_vox_master_audio", side_effect=fake_mix):
+                result = await render_vox_video(
+                    ffmpeg="ffmpeg",
+                    image_paths=[img],
+                    frame_ids=["f01"],
+                    frame_texts=["第一句文案"],
+                    narration_paths=[narr],
+                    bgm_path=None,
+                    prop_paths={},
+                    cue_texts=["第一句文案"],
+                    output_path=root / "final.mp4",
+                    work_dir=root / "work",
+                    width=180,
+                    height=320,
+                    fps=25,
+                    vox_narration_pacing=False,
+                    vox_spec={"chrome": chrome},
+                )
+
+            rem_cmd = [c for c in captured_cmds if "vox_entry.ts" in " ".join(c)][0]
+            props_path = Path([t.split("=", 1)[1] for t in rem_cmd if t.startswith("--props=")][0])
+            props_spec = json.loads(props_path.read_text(encoding="utf-8"))["spec"]
+            self.assertEqual(props_spec["chrome"], chrome)
+            self.assertEqual(props_spec["shots"][0]["kind"], "hook_25d")
+            self.assertEqual(result["specWarnings"], [])
 
     async def test_mix_vox_master_audio_declares_mp4_container_before_output(self) -> None:
         """The mux step writes into ``<target>.mp4.part``; ffmpeg cannot infer the container."""

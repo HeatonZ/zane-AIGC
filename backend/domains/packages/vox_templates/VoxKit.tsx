@@ -1397,9 +1397,10 @@ export const EditorialHeader: React.FC<{
   total: number;
   theme: 'warm' | 'dark';
   accentColor?: string;
-  badgeText?: string;
+  /** false = 页眉保留，仅隐藏右上 AI 文本（默认 true，渲染与动画数值不变） */
+  showBadge?: boolean;
   shotProgress?: number;
-}> = ({label, index, total, theme, accentColor = VOX_COLORS.vermilion, badgeText = 'AI 生成 · 故事虚构', shotProgress}) => {
+}> = ({label, index, total, theme, accentColor = VOX_COLORS.vermilion, showBadge = true, shotProgress}) => {
   const frame = useCurrentFrame();
   const enterP = easeOutCubic(progress(frame, 0, 8));
   const fg = theme === 'warm' ? VOX_COLORS.ink : VOX_COLORS.creamText;
@@ -1416,9 +1417,11 @@ export const EditorialHeader: React.FC<{
           </span>
         </div>
         <div style={{display: 'flex', alignItems: 'center', gap: 18}}>
-          <span style={{fontFamily: 'NotoSC, sans-serif', fontWeight: 600, fontSize: 21, letterSpacing: 1, color: fgSoft, opacity: 0.78, textShadow: theme === 'dark' ? '0 2px 6px rgba(0,0,0,0.75)' : undefined}}>
-            {badgeText}
-          </span>
+          {showBadge && (
+            <span style={{fontFamily: 'NotoSC, sans-serif', fontWeight: 600, fontSize: 21, letterSpacing: 1, color: fgSoft, opacity: 0.78, textShadow: theme === 'dark' ? '0 2px 6px rgba(0,0,0,0.75)' : undefined}}>
+              AI 生成 · 故事虚构
+            </span>
+          )}
           <span style={{fontFamily: 'Consolas, monospace', fontWeight: 700, fontSize: 24, color: fgSoft, paddingLeft: 14, borderLeft: `2px solid ${rule}`}}>
             {`${String(index).padStart(2, '0')} / ${String(total).padStart(2, '0')}`}
           </span>
