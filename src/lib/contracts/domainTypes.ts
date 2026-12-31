@@ -314,6 +314,8 @@ export interface PackagePresentation {
     showQuickStarts?: boolean;
     /** 分步动作工作流：按阶段分组展示中文动作按钮，并仅显示当前动作所需字段 + 折叠高级选项。 */
     actionStages?: WorkspaceActionStage[];
+    /** UGC 带货专用工作台：人物管理、商品管理（含提交出片、BGM 管理、字幕管理、运行历史）。 */
+    ugcStudio?: { stateKey?: string };
     stateSummary?: { title?: string; format?: "list" | "text"; stateKey?: string };
     multiTurn?: {
       stateKey: string;

@@ -514,6 +514,9 @@
         "dark": true
       },
       "workspace": {
+        "ugcStudio": {
+          "stateKey": "summary"
+        },
         "badge": "UGC VIDEO STUDIO",
         "title": "AI 真人 UGC 带货",
         "subtitle": "5 步出片：达人 → 商品 → 分镜 → 出片 → 配乐字幕成片 · 9:16 1MP≈768×1344 / 2MP=1080×1920(1080p自动超分)",
