@@ -214,7 +214,7 @@ class ScenePackageTests(unittest.IsolatedAsyncioTestCase):
     async def test_default_discovery_and_missing_host_fail_closed(self):
         service = CodePackageService(MemoryPackageRepo(), packages_root=PACKAGES)
         self.assertEqual([p.packageId for p in (await service.list_admin_packages()).packages],
-                         ["ai_image", "drama_studio", "story_video"])
+                         ["ai_image", "drama_studio", "story_video", "ugc_commerce"])
         result = await service.start_run("ai_image", StartPackageRunRequest(inputs={"prompt": "test"}),
                                          principal=None, enforce_package_acl=False)
         self.assertEqual(result.status, "failed")

@@ -19,6 +19,7 @@ UI_FILES = (
     "drama_studio/admin-ui/app.mjs",
     "drama_studio/admin-ui/owner-episodes.mjs",
     "story_video/admin-ui/app.mjs",
+    "ugc_commerce/admin-ui/app.mjs",
 )
 LEGACY = "legacy/story_video/index-v2.mjs"
 
@@ -278,10 +279,11 @@ const c = /import\\("node:fs"\\)|fetch\\(/;
     def test_only_three_explicit_ui_files_allow_bare_fetch_in_manifest_context(self):
         self.admin_manifest("drama_studio")
         self.admin_manifest("story_video")
+        self.admin_manifest("ugc_commerce")
         for file in UI_FILES:
             self.write(file, 'fetch("/inert");')
         report = self.check()
-        self.assertEqual(len(report["rawFindings"]), 3)
+        self.assertEqual(len(report["rawFindings"]), len(UI_FILES))
         self.assertEqual({f["file"] for f in report["exemptions"]}, set(UI_FILES))
 
     def test_ui_allowlist_does_not_allow_other_files_or_other_packages(self):
