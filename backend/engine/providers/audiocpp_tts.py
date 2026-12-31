@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import re
-import sys
 import tempfile
 import time
 from typing import Any
@@ -38,6 +37,22 @@ class AudioCppTtsProvider:
     _MING3_MAX_VOICE_CLONE_REF_SECONDS = 20.0
     _MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS = 120
     _MING3_DEFAULT_TEXT_CHUNK_SIZE = 80
+    # VoxCPM2 runs at 6.25 tokens/s with a hard 8192-token cap (about 21m51s),
+    # so long narration is segmented here instead of leaking that ceiling upward.
+    _VOXCPM2_MAX_TEXT_CHARS = 20000
+    _VOXCPM2_SEGMENT_MAX_CHARS = 160
+    _VOXCPM2_SEQUENCE_BATCH_LIMIT = 12
+    _VOXCPM2_PAUSE_AFTER_SENTENCE_SEC = 0.32
+    _VOXCPM2_PAUSE_AFTER_CLAUSE_SEC = 0.16
+    _VOXCPM2_PAUSE_AFTER_OTHER_SEC = 0.22
+    # audio.cpp reserves voxcpm2.audiovae_encoder_sample_capacity = 240000
+    # samples for the reference (≈15 s at 16 kHz), so a full 160-char design
+    # anchor can overflow it; only a trimmed excerpt is used as voice_ref.
+    _VOXCPM2_DESIGN_ANCHOR_REF_SECONDS = 10.0
+    _VOXCPM2_SEGMENT_BOUNDARY_CHARS = frozenset("。！？!?；;…\n")
+    _VOXCPM2_SOFT_BREAK_CHARS = frozenset("，,、：:")
+    _VOXCPM2_SENTENCE_END_CHARS = frozenset("。！？!?…")
+    _VOXCPM2_CLAUSE_END_CHARS = frozenset("，,、；;：:")
 
     capability_id = "core.audiocpp_tts"
     gpu_mode: GpuMode = "exclusive"
@@ -175,6 +190,375 @@ class AudioCppTtsProvider:
         except (OSError, EOFError, wave.Error):
             return False
 
+    @staticmethod
+    def _split_text_into_segments(text: str, max_chars: int = 160) -> list[str]:
+        """Greedily pack narration into chunks of at most ``max_chars``.
+
+        Cuts at sentence punctuation and newlines; an overlong sentence falls
+        back to clause punctuation and finally to a hard character cut so no
+        single model request can exceed its per-request text budget.
+        """
+        if max_chars <= 0:
+            raise ValueError("max_chars 必须为正整数")
+        atoms: list[str] = []
+        buffer = ""
+        for char in text:
+            buffer += char
+            if char in AudioCppTtsProvider._VOXCPM2_SEGMENT_BOUNDARY_CHARS:
+                atoms.append(buffer)
+                buffer = ""
+        if buffer:
+            atoms.append(buffer)
+        segments: list[str] = []
+        pending = ""
+        for atom in atoms:
+            if len(atom) > max_chars:
+                if pending.strip():
+                    segments.append(pending.strip())
+                pending = ""
+                segments.extend(AudioCppTtsProvider._split_overlong_atom(atom.strip(), max_chars))
+            elif len(pending) + len(atom) <= max_chars:
+                pending += atom
+            else:
+                if pending.strip():
+                    segments.append(pending.strip())
+                pending = atom
+        if pending.strip():
+            segments.append(pending.strip())
+        cleaned = [segment.strip() for segment in segments]
+        cleaned = [segment for segment in cleaned if segment]
+        if not cleaned:
+            # A non-blank input must never collapse to zero model requests.
+            tail = text.strip()
+            if tail:
+                cleaned = AudioCppTtsProvider._split_overlong_atom(tail, max_chars)
+        return cleaned
+
+    @staticmethod
+    def _split_overlong_atom(text: str, max_chars: int) -> list[str]:
+        """Split one overlong sentence: clause punctuation first, then a hard cut."""
+        pieces: list[str] = []
+        buffer = ""
+        for char in text:
+            buffer += char
+            if char in AudioCppTtsProvider._VOXCPM2_SOFT_BREAK_CHARS:
+                pieces.append(buffer)
+                buffer = ""
+        if buffer:
+            pieces.append(buffer)
+        segments: list[str] = []
+        pending = ""
+        for piece in pieces:
+            while len(piece) > max_chars:
+                if pending.strip():
+                    segments.append(pending.strip())
+                pending = ""
+                segments.append(piece[:max_chars])
+                piece = piece[max_chars:]
+            if not piece.strip():
+                continue
+            if len(pending) + len(piece) <= max_chars:
+                pending += piece
+            else:
+                if pending.strip():
+                    segments.append(pending.strip())
+                pending = piece
+        if pending.strip():
+            segments.append(pending.strip())
+        return [segment for segment in (item.strip() for item in segments) if segment]
+
+    @classmethod
+    def _segment_pause_seconds(cls, segment: str) -> float:
+        """Silence inserted after one segment, chosen from its trailing punctuation."""
+        tail = segment.rstrip()
+        if tail and tail[-1] in cls._VOXCPM2_SENTENCE_END_CHARS:
+            return cls._VOXCPM2_PAUSE_AFTER_SENTENCE_SEC
+        if tail and tail[-1] in cls._VOXCPM2_CLAUSE_END_CHARS:
+            return cls._VOXCPM2_PAUSE_AFTER_CLAUSE_SEC
+        return cls._VOXCPM2_PAUSE_AFTER_OTHER_SEC
+
+    @staticmethod
+    def _concat_segment_wavs(
+        paths: list[Path], pauses: list[float], out_path: Path
+    ) -> list[dict[str, Any]]:
+        """Concatenate PCM16 segments with silence between them and return per-segment metadata.
+
+        ``pauses`` holds one value per boundary, so it must be ``len(paths) - 1``
+        long. ``chars`` is left at 0 for the caller to fill from the source text.
+        """
+        import wave
+        if not paths:
+            raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "音频分段为空，无法拼接")
+        if len(pauses) != len(paths) - 1:
+            raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "段间停顿数量与分段数量不匹配，无法拼接")
+        details: list[dict[str, Any]] = []
+        expected_frames = 0
+        channels = rate = 0
+        with wave.open(str(out_path), "wb") as output:
+            for index, path in enumerate(paths):
+                try:
+                    with wave.open(str(path), "rb") as audio:
+                        seg_channels = audio.getnchannels()
+                        seg_width = audio.getsampwidth()
+                        seg_rate = audio.getframerate()
+                        frames = audio.getnframes()
+                        if audio.getcomptype() != "NONE" or seg_width != 2:
+                            raise ApiError(
+                                502,
+                                "AUDIOCPP_TTS_INVALID_OUTPUT",
+                                f"第 {index} 段音频不是未压缩 PCM16（channels={seg_channels}, sampleWidth={seg_width}），无法拼接",
+                            )
+                        if frames <= 0:
+                            raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", f"第 {index} 段音频为空，无法拼接")
+                        if index == 0:
+                            channels, rate = seg_channels, seg_rate
+                            output.setnchannels(channels)
+                            output.setsampwidth(2)
+                            output.setframerate(rate)
+                        elif (seg_channels, seg_rate) != (channels, rate):
+                            raise ApiError(
+                                502,
+                                "AUDIOCPP_TTS_INVALID_OUTPUT",
+                                f"第 {index} 段音频参数（{seg_channels} 声道/{seg_rate} Hz）与第 0 段"
+                                f"（{channels} 声道/{rate} Hz）不一致，无法拼接",
+                            )
+                        while chunk := audio.readframes(65536):
+                            output.writeframes(chunk)
+                except ApiError:
+                    raise
+                except (OSError, EOFError, wave.Error) as err:
+                    raise ApiError(
+                        502, "AUDIOCPP_TTS_INVALID_OUTPUT", f"第 {index} 段音频无法读取：{_safe_provider_message(err)}"
+                    ) from err
+                expected_frames += frames
+                details.append({
+                    "index": index,
+                    "chars": 0,
+                    "durationSec": frames / rate,
+                    "sha256": sha256(path.read_bytes()).hexdigest(),
+                })
+                if index < len(pauses):
+                    silence = int(round(pauses[index] * rate))
+                    if silence > 0:
+                        output.writeframes(b"\x00\x00" * (silence * channels))
+                    expected_frames += silence
+        with wave.open(str(out_path), "rb") as written:
+            if written.getnframes() != expected_frames:
+                raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "拼接后音频帧数与各段加停顿之和不一致")
+        return details
+
+    @staticmethod
+    def _trim_wav_reference(src: Path, dst: Path, max_seconds: float) -> Path:
+        """Return ``src``, or a prefix copy no longer than ``max_seconds``, for use as a voice_ref."""
+        import wave
+        with wave.open(str(src), "rb") as audio:
+            rate = audio.getframerate()
+            limit = int(max_seconds * rate)
+            if rate <= 0 or audio.getnframes() <= limit:
+                return src
+            channels = audio.getnchannels()
+            width = audio.getsampwidth()
+            frames = audio.readframes(limit)
+        with wave.open(str(dst), "wb") as out:
+            out.setnchannels(channels)
+            out.setsampwidth(width)
+            out.setframerate(rate)
+            out.writeframes(frames)
+        return dst
+
+    async def _run_cli(
+        self,
+        argv: list[str],
+        *,
+        exe_path: Path,
+        settings: dict[str, Any],
+        ctx: ProviderContext,
+    ) -> None:
+        """Run one audio.cpp process, raising ApiError with a mapped code on failure."""
+        try:
+            returncode, _stdout, stderr = await run_process(
+                argv,
+                cwd=exe_path.parent,
+                timeout_seconds=settings["timeoutSeconds"],
+                cancel_event=ctx.cancel_event,
+            )
+        except ApiError as err:
+            if err.code == "RUN_CANCELLED":
+                raise ApiError(409, "RUN_CANCELLED", "audio.cpp TTS 任务已取消") from err
+            if err.code == "VIDEO_POSTPROC_PROCESS_TIMEOUT":
+                raise ApiError(504, "AUDIOCPP_TTS_TIMEOUT", "audio.cpp TTS 执行超时") from err
+            raise
+        if ctx.cancel_event.is_set():
+            raise ApiError(409, "RUN_CANCELLED", "audio.cpp TTS 任务已取消")
+        if returncode != 0:
+            detail = format_process_stderr_detail(
+                stderr.decode("utf-8", "replace"), _safe_provider_message
+            )
+            raise ApiError(502, "AUDIOCPP_TTS_PROCESS_FAILED", f"audio.cpp TTS 失败（exit {returncode}）：{detail}")
+
+    async def _run_sequence_batches(
+        self,
+        *,
+        task: str,
+        requests: list[dict[str, Any]],
+        exe_path: Path,
+        model_path: Path,
+        backend: str,
+        family: str,
+        settings: dict[str, Any],
+        ctx: ProviderContext,
+        scratch_dir: Path,
+    ) -> list[Path]:
+        """Run `--request-sequence` batches (model loads once per batch) and return segment wavs."""
+        outputs: list[Path] = []
+        limit = self._VOXCPM2_SEQUENCE_BATCH_LIMIT
+        for start in range(0, len(requests), limit):
+            if ctx.cancel_event.is_set():
+                raise ApiError(409, "RUN_CANCELLED", "audio.cpp TTS 任务已取消")
+            batch = requests[start:start + limit]
+            batch_dir = scratch_dir / f"sequence_{start // limit}"
+            out_dir = batch_dir / "wav"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            request_file = batch_dir / "requests.json"
+            manifest_file = batch_dir / "manifest.json"
+            request_file.write_text(json.dumps(batch, ensure_ascii=False), encoding="utf-8")
+            argv = [
+                str(exe_path), "--task", task, "--family", family,
+                "--model", str(model_path), "--backend", backend,
+                "--device", str(settings["device"]),
+                "--request-sequence", str(request_file),
+                "--out-dir", str(out_dir),
+                "--batch-manifest-out", str(manifest_file),
+                "--out-format", "pcm16", "--metrics",
+            ]
+            await self._run_cli(argv, exe_path=exe_path, settings=settings, ctx=ctx)
+            outputs.extend(self._sequence_output_paths(manifest_file, out_dir, len(batch)))
+        return outputs
+
+    @staticmethod
+    def _sequence_output_paths(manifest_path: Path, out_dir: Path, expected: int) -> list[Path]:
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as err:
+            raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "audio.cpp 序列模式未生成有效的 batch manifest") from err
+        entries = manifest.get("requests") if isinstance(manifest, dict) else None
+        if not isinstance(entries, list) or len(entries) != expected:
+            raise ApiError(
+                502, "AUDIOCPP_TTS_INVALID_OUTPUT",
+                f"audio.cpp 序列模式 manifest 请求数量不符（期望 {expected} 段）",
+            )
+        paths: list[Path] = []
+        for index, entry in enumerate(entries):
+            request_id = entry.get("id") if isinstance(entry, dict) else None
+            if not isinstance(request_id, str) or not request_id:
+                raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", f"audio.cpp 序列模式 manifest 第 {index} 条无效")
+            path = out_dir / f"{Path(request_id).name}.wav"
+            if not path.is_file():
+                raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", f"audio.cpp 序列模式缺少第 {index} 段输出")
+            paths.append(path)
+        return paths
+
+    def _validate_segment_wavs(self, paths: list[Path], *, offset: int = 0) -> None:
+        for index, path in enumerate(paths):
+            if not path.is_file() or not self._validate_wav(path):
+                raise ApiError(
+                    502, "AUDIOCPP_TTS_INVALID_OUTPUT",
+                    f"audio.cpp TTS 第 {index + offset} 段未生成有效完整的 PCM16 WAV 音频",
+                )
+
+    async def _render_voxcpm2_clone_segments(
+        self,
+        *,
+        segments: list[str],
+        style: str,
+        reference_text: str | None,
+        ref_path: Path,
+        seed: int | None,
+        exe_path: Path,
+        model_path: Path,
+        family: str,
+        backend: str,
+        settings: dict[str, Any],
+        ctx: ProviderContext,
+        scratch_dir: Path,
+        temp_output: Path,
+    ) -> tuple[list[dict[str, Any]], list[float]]:
+        """Clone one voice across every segment: same reference audio and seed per request."""
+        requests: list[dict[str, Any]] = []
+        for segment in segments:
+            request: dict[str, Any] = {"text": self._format_voxcpm2_prompt_text(style, segment) if style else segment,
+                                       "voice_ref": str(ref_path)}
+            if not style and reference_text and reference_text.strip():
+                request["reference_text"] = reference_text.strip()
+                request["ultimate_clone"] = True
+            if seed is not None:
+                request["seed"] = seed
+            requests.append(request)
+        paths = await self._run_sequence_batches(
+            task="clon", requests=requests, exe_path=exe_path, model_path=model_path,
+            backend=backend, family=family, settings=settings, ctx=ctx, scratch_dir=scratch_dir,
+        )
+        self._validate_segment_wavs(paths)
+        pauses = [self._segment_pause_seconds(segment) for segment in segments[:-1]]
+        details = self._concat_segment_wavs(paths, pauses, temp_output)
+        for detail, segment in zip(details, segments):
+            detail["chars"] = len(segment)
+        return details, pauses
+
+    async def _render_voxcpm2_design_segments(
+        self,
+        *,
+        segments: list[str],
+        prompt: str,
+        seed: int | None,
+        exe_path: Path,
+        model_path: Path,
+        family: str,
+        backend: str,
+        settings: dict[str, Any],
+        ctx: ProviderContext,
+        scratch_dir: Path,
+        temp_output: Path,
+    ) -> tuple[list[dict[str, Any]], list[float]]:
+        """Design a voice once, then reuse its wav as the anchor so later segments stay in character.
+
+        Designing every segment from the same description alone changes speaker
+        between segments, so segment 0 becomes the anchor for the rest.
+        """
+        anchor_path = (scratch_dir / "design_anchor.wav").resolve()
+        anchor_argv = [
+            str(exe_path), "--task", "vdes", "--family", family,
+            "--model", str(model_path), "--backend", backend,
+            "--device", str(settings["device"]),
+            "--text", self._format_voxcpm2_prompt_text(prompt, segments[0]),
+        ]
+        if seed is not None:
+            anchor_argv.extend(["--seed", str(seed)])
+        anchor_argv.extend(["--out", str(anchor_path), "--out-format", "pcm16", "--metrics"])
+        await self._run_cli(anchor_argv, exe_path=exe_path, settings=settings, ctx=ctx)
+        if not anchor_path.is_file() or not self._validate_wav(anchor_path):
+            raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "audio.cpp TTS 未生成有效的音色锚音频")
+        anchor_ref = self._trim_wav_reference(
+            anchor_path, (scratch_dir / "design_anchor_ref.wav").resolve(), self._VOXCPM2_DESIGN_ANCHOR_REF_SECONDS
+        )
+        requests: list[dict[str, Any]] = []
+        for segment in segments[1:]:
+            request: dict[str, Any] = {"text": segment, "voice_ref": str(anchor_ref)}
+            if seed is not None:
+                request["seed"] = seed
+            requests.append(request)
+        rest_paths = await self._run_sequence_batches(
+            task="vdes", requests=requests, exe_path=exe_path, model_path=model_path,
+            backend=backend, family=family, settings=settings, ctx=ctx, scratch_dir=scratch_dir,
+        )
+        self._validate_segment_wavs(rest_paths, offset=1)
+        paths = [anchor_path, *rest_paths]
+        pauses = [self._segment_pause_seconds(segment) for segment in segments[:-1]]
+        details = self._concat_segment_wavs(paths, pauses, temp_output)
+        for detail, segment in zip(details, segments):
+            detail["chars"] = len(segment)
+        return details, pauses
+
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
         try:
             await self.validate_config(ctx.config)
@@ -223,6 +607,14 @@ class AudioCppTtsProvider:
                     raise ApiError(400, "AUDIOCPP_TTS_UNKNOWN_VOICE_ID", "voice_id 仅支持 Ming3 IP 内置音色 US_Emma/US_James/UK_George/UK_Charlotte")
             elif voice_id and voice_id.strip():
                 raise ApiError(400, "AUDIOCPP_TTS_UNKNOWN_VOICE_ID", "VoxCPM2 不支持内置音色 voice_id，请改用 voice_design 或 voice_clone，或将 family 切换为 ming3_tts")
+            if family == "voxcpm2" and len(text) > self._VOXCPM2_MAX_TEXT_CHARS:
+                # Resource guard, not a model limit: one call must not pin a
+                # multi-hour synthesis (and hundreds of MB of wav) in memory.
+                raise ApiError(
+                    400,
+                    "AUDIOCPP_TTS_INVALID_INPUT",
+                    f"text 超过 {self._VOXCPM2_MAX_TEXT_CHARS} 字符上限（当前 {len(text)} 字符），请拆分为多次调用",
+                )
             exe_raw = settings["executablePath"].strip()
             model_raw = settings["voxcpm2ModelPath"].strip() if family == "voxcpm2" else settings["ming3TtsModelPath"].strip()
             if not exe_raw or not model_raw:
@@ -262,78 +654,114 @@ class AudioCppTtsProvider:
                             )
                 temp_output = (scratch_dir / filename).resolve()
                 task = {"voice_clone": "clon", "voice_design": "vdes", "custom_voice": "tts"}[mode]
-                argv = [
-                    str(exe_path), "--task", task, "--family", family,
-                    "--model", str(model_path), "--backend", backend,
-                    "--device", str(settings["device"]),
-                ]
-                if family == "voxcpm2":
-                    if mode == "voice_clone" and ref_path is not None:
-                        argv.extend(["--voice-ref", str(ref_path)])
+                # Only voxcpm2 segments. ming3 keeps its single --text request
+                # byte-for-byte, and voxcpm2 custom_voice stays one request by
+                # design: with no voice anchor to hold on to, every segment would
+                # drift to a different speaker (the known trade-off of this path).
+                segments = (
+                    self._split_text_into_segments(text, self._VOXCPM2_SEGMENT_MAX_CHARS)
+                    if family == "voxcpm2"
+                    else [text]
+                )
+                segmented = family == "voxcpm2" and len(segments) > 1 and mode in {"voice_clone", "voice_design"}
+                segment_details: list[dict[str, Any]] = []
+                segment_pauses: list[float] = []
+                if segmented:
+                    if mode == "voice_clone":
+                        if ref_path is None:
+                            raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "voice_clone 必须提供恰好一条参考音频 reference_audio")
                         style = (
                             emotion.strip()[:80]
                             if emotion and emotion.strip()
                             else (instruct.strip()[:160] if instruct and instruct.strip() else "")
                         )
-                        if style:
-                            argv.extend(["--text", self._format_voxcpm2_prompt_text(style, text)])
-                        elif reference_text and reference_text.strip():
-                            argv.extend([
-                                "--reference-text", reference_text.strip(),
-                                "--request-option", "ultimate_clone=true",
-                                "--text", text,
-                            ])
+                        segment_details, segment_pauses = await self._render_voxcpm2_clone_segments(
+                            segments=segments,
+                            style=style,
+                            reference_text=reference_text,
+                            ref_path=ref_path,
+                            seed=seed,
+                            exe_path=exe_path,
+                            model_path=model_path,
+                            family=family,
+                            backend=backend,
+                            settings=settings,
+                            ctx=ctx,
+                            scratch_dir=scratch_dir,
+                            temp_output=temp_output,
+                        )
+                    else:
+                        prompt = voice_description.strip() if voice_description and voice_description.strip() else instruct.strip()
+                        segment_details, segment_pauses = await self._render_voxcpm2_design_segments(
+                            segments=segments,
+                            prompt=prompt,
+                            seed=seed,
+                            exe_path=exe_path,
+                            model_path=model_path,
+                            family=family,
+                            backend=backend,
+                            settings=settings,
+                            ctx=ctx,
+                            scratch_dir=scratch_dir,
+                            temp_output=temp_output,
+                        )
+                    if not temp_output.is_file() or not self._validate_wav(temp_output):
+                        raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "audio.cpp TTS 拼接结果不是有效完整的 PCM16 WAV 音频")
+                else:
+                    argv = [
+                        str(exe_path), "--task", task, "--family", family,
+                        "--model", str(model_path), "--backend", backend,
+                        "--device", str(settings["device"]),
+                    ]
+                    if family == "voxcpm2":
+                        if mode == "voice_clone" and ref_path is not None:
+                            argv.extend(["--voice-ref", str(ref_path)])
+                            style = (
+                                emotion.strip()[:80]
+                                if emotion and emotion.strip()
+                                else (instruct.strip()[:160] if instruct and instruct.strip() else "")
+                            )
+                            if style:
+                                argv.extend(["--text", self._format_voxcpm2_prompt_text(style, text)])
+                            elif reference_text and reference_text.strip():
+                                argv.extend([
+                                    "--reference-text", reference_text.strip(),
+                                    "--request-option", "ultimate_clone=true",
+                                    "--text", text,
+                                ])
+                            else:
+                                argv.extend(["--text", text])
+                        elif mode == "voice_design":
+                            prompt = voice_description.strip() if voice_description and voice_description.strip() else instruct.strip()
+                            argv.extend(["--text", self._format_voxcpm2_prompt_text(prompt, text)])
                         else:
                             argv.extend(["--text", text])
-                    elif mode == "voice_design":
-                        prompt = voice_description.strip() if voice_description and voice_description.strip() else instruct.strip()
-                        argv.extend(["--text", self._format_voxcpm2_prompt_text(prompt, text)])
                     else:
-                        argv.extend(["--text", text])
-                else:
-                    argv.extend(["--language", ctx.config.get("language", "zh").strip(), "--text", text])
-                    if mode == "voice_clone" and ref_path is not None:
-                        argv.extend(["--voice-ref", str(ref_path)])
-                        if reference_text:
-                            argv.extend(["--reference-text", reference_text])
-                        if emotion and emotion.strip():
-                            argv.extend(["--request-option", "template_name=emotion", "--request-option", f"emotion={emotion.strip()[:80]}"])
-                        elif instruct and instruct.strip():
-                            argv.extend(["--request-option", "template_name=freeform", "--request-option", f"instruct={instruct.strip()[:160]}"])
-                    elif mode == "voice_design":
-                        prompt = voice_description.strip() if voice_description and voice_description.strip() else instruct.strip()
-                        argv.extend(["--request-option", f"instruct={prompt}"])
-                    elif mode == "custom_voice" and voice_id:
-                        argv.extend(["--request-option", "template_name=ip", "--request-option", f"voice_id={voice_id.strip()}"])
-                    if len(text.strip()) > self._MING3_DEFAULT_TEXT_CHUNK_SIZE:
-                        argv.extend([
-                            "--text-chunk-size", str(self._MING3_DEFAULT_TEXT_CHUNK_SIZE),
-                            "--text-chunk-mode", "endline",
-                        ])
-                if seed is not None:
-                    argv.extend(["--seed", str(seed)])
-                argv.extend(["--out", str(temp_output), "--out-format", "pcm16", "--metrics"])
-                try:
-                    core_mod = sys.modules.get("backend.engine.providers.core")
-                    runner = run_process
-                    returncode, _stdout, stderr = await runner(
-                        argv, cwd=exe_path.parent, timeout_seconds=settings["timeoutSeconds"], cancel_event=ctx.cancel_event,
-                    )
-                except ApiError as err:
-                    if err.code == "RUN_CANCELLED":
-                        return _provider_failure("RUN_CANCELLED", "audio.cpp TTS 任务已取消")
-                    if err.code == "VIDEO_POSTPROC_PROCESS_TIMEOUT":
-                        return _provider_failure("AUDIOCPP_TTS_TIMEOUT", "audio.cpp TTS 执行超时")
-                    return _provider_failure(str(err.code), _safe_provider_message(err.message))
-                if ctx.cancel_event.is_set():
-                    return _provider_failure("RUN_CANCELLED", "audio.cpp TTS 任务已取消")
-                if returncode != 0:
-                    detail = format_process_stderr_detail(
-                        stderr.decode("utf-8", "replace"), _safe_provider_message
-                    )
-                    return _provider_failure("AUDIOCPP_TTS_PROCESS_FAILED", f"audio.cpp TTS 失败（exit {returncode}）：{detail}")
-                if not temp_output.is_file() or not self._validate_wav(temp_output):
-                    raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "audio.cpp TTS 未生成有效完整的 PCM16 WAV 音频")
+                        argv.extend(["--language", ctx.config.get("language", "zh").strip(), "--text", text])
+                        if mode == "voice_clone" and ref_path is not None:
+                            argv.extend(["--voice-ref", str(ref_path)])
+                            if reference_text:
+                                argv.extend(["--reference-text", reference_text])
+                            if emotion and emotion.strip():
+                                argv.extend(["--request-option", "template_name=emotion", "--request-option", f"emotion={emotion.strip()[:80]}"])
+                            elif instruct and instruct.strip():
+                                argv.extend(["--request-option", "template_name=freeform", "--request-option", f"instruct={instruct.strip()[:160]}"])
+                        elif mode == "voice_design":
+                            prompt = voice_description.strip() if voice_description and voice_description.strip() else instruct.strip()
+                            argv.extend(["--request-option", f"instruct={prompt}"])
+                        elif mode == "custom_voice" and voice_id:
+                            argv.extend(["--request-option", "template_name=ip", "--request-option", f"voice_id={voice_id.strip()}"])
+                        if len(text.strip()) > self._MING3_DEFAULT_TEXT_CHUNK_SIZE:
+                            argv.extend([
+                                "--text-chunk-size", str(self._MING3_DEFAULT_TEXT_CHUNK_SIZE),
+                                "--text-chunk-mode", "endline",
+                            ])
+                    if seed is not None:
+                        argv.extend(["--seed", str(seed)])
+                    argv.extend(["--out", str(temp_output), "--out-format", "pcm16", "--metrics"])
+                    await self._run_cli(argv, exe_path=exe_path, settings=settings, ctx=ctx)
+                    if not temp_output.is_file() or not self._validate_wav(temp_output):
+                        raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "audio.cpp TTS 未生成有效完整的 PCM16 WAV 音频")
                 temp_output.replace(media_dir / filename)
             import wave
             final_audio = media_dir / filename
@@ -344,6 +772,10 @@ class AudioCppTtsProvider:
                 "runId": str(ctx.run_id), "stepId": ctx.step_id, "mode": mode,
                 "sha256": sha256(final_audio.read_bytes()).hexdigest(), "durationSec": duration,
                 "textSha256": sha256(text.encode("utf-8")).hexdigest(),
+                "segmented": segmented,
+                # Seconds of silence between consecutive segments (len == segments - 1).
+                "segmentPauseSec": segment_pauses,
+                "segments": segment_details,
             }
             receipt_path = final_audio.with_suffix(final_audio.suffix + ".audio-source.json")
             receipt_temp = receipt_path.with_name(f".{receipt_path.name}.{uuid4().hex}.tmp")

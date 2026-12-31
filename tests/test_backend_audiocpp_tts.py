@@ -3,12 +3,14 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -41,6 +43,20 @@ from backend.engine.scheduler import ResourceScheduler
 def wav() -> bytes:
     pcm = b"\x00\x00" * 32
     return struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(pcm), b"WAVE", b"fmt ", 16, 1, 1, 24000, 48000, 2, 16, b"data", len(pcm)) + pcm
+
+
+def pcm_wav(frames: int, rate: int = 48000, channels: int = 1) -> bytes:
+    pcm = b"\x00\x00" * (frames * channels)
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", 36 + len(pcm), b"WAVE", b"fmt ", 16, 1, channels,
+        rate, rate * channels * 2, channels * 2, 16, b"data", len(pcm),
+    ) + pcm
+
+
+def wav_info(path: Path) -> tuple[int, int, int, int]:
+    with wave.open(str(path), "rb") as audio:
+        return audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getnframes()
 
 
 @dataclass
@@ -607,6 +623,354 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.status, "failed")
             self.assertEqual(res.error_code, "AUDIOCPP_TTS_NOT_CONFIGURED")
             spawn.assert_not_awaited()
+
+    # --- voxcpm2 long-text segmentation ---
+
+    def sequence_spawn(self, calls, batches, frame_for):
+        """Fake spawn for `--request-sequence` runs: writes segment wavs plus a manifest."""
+        async def spawn(argv, **_kw):
+            calls.append(list(argv))
+            request_file = Path(argv[argv.index("--request-sequence") + 1])
+            requests = json.loads(request_file.read_text(encoding="utf-8"))
+            self.assertIsInstance(requests, list)
+            batches.append(requests)
+            out_dir = Path(argv[argv.index("--out-dir") + 1])
+            entries = []
+            for index in range(len(requests)):
+                frames = frame_for(index)
+                (out_dir / f"request_{index}.wav").write_bytes(pcm_wav(frames))
+                entries.append({"id": f"request_{index}", "sample_rate": 48000, "channels": 1, "samples": frames})
+            Path(argv[argv.index("--batch-manifest-out") + 1]).write_text(
+                json.dumps({"requests": entries, "chapters": []}), encoding="utf-8"
+            )
+            return 0, b"", b""
+        return spawn
+
+    def test_split_text_into_segments_packs_sentences_within_limit(self):
+        split = audiocpp_tts.AudioCppTtsProvider._split_text_into_segments
+        self.assertEqual(split("第一句。第二句！第三句？", 10), ["第一句。第二句！", "第三句？"])
+        self.assertEqual(split("Hello world! Again?", 40), ["Hello world! Again?"])
+        self.assertEqual(split("Hello. World. End", 14), ["Hello. World.", "End"])
+        self.assertEqual(split("第一行\n第二行\n", 5), ["第一行", "第二行"])
+        self.assertEqual(split("一二三四五", 5), ["一二三四五"])
+        self.assertEqual(split("一二三四五六", 5), ["一二三四五", "六"])
+        self.assertEqual(split("甲" * 400, 160), ["甲" * 160, "甲" * 160, "甲" * 80])
+
+    def test_split_text_into_segments_falls_back_to_clauses_then_hard_cut(self):
+        split = audiocpp_tts.AudioCppTtsProvider._split_text_into_segments
+        self.assertEqual(split("一二三四，五六七八，九十十一", 6), ["一二三四，", "五六七八，", "九十十一"])
+        self.assertEqual(split("abcdefgh", 3), ["abc", "def", "gh"])
+        self.assertEqual(split("  第一句。\u3000第二句。  ", 160), ["第一句。\u3000第二句。"])
+        self.assertEqual(split(" \u3000 \n ", 160), [])
+        for text in ("台词。", " 台词 ", "没有标点的长句" * 5, "a"):
+            self.assertTrue(split(text, 160))
+
+    def test_segment_pause_follows_trailing_punctuation(self):
+        pause = audiocpp_tts.AudioCppTtsProvider._segment_pause_seconds
+        for sentence_end in ("你好。", "你好！", "hello?", "hello!", "你好…"):
+            self.assertEqual(pause(sentence_end), 0.32)
+        for clause_end in ("你好，", "hello,", "你好、", "你好；", "你好：", "hello:"):
+            self.assertEqual(pause(clause_end), 0.16)
+        for other in ("你好", "你好\n", "hello"):
+            self.assertEqual(pause(other), 0.22)
+
+    def test_concat_segment_wavs_preserves_frames_and_metadata(self):
+        provider = self.provider()
+        parts = [self.root / f"seg_{index}.wav" for index in range(3)]
+        for path, frames in zip(parts, (100, 200, 300)):
+            path.write_bytes(pcm_wav(frames))
+        out = self.root / "joined.wav"
+        pauses = [0.32, 0.16]
+        details = provider._concat_segment_wavs(parts, pauses, out)
+        expected = 600 + round(0.32 * 48000) + round(0.16 * 48000)
+        self.assertEqual(wav_info(out), (1, 2, 48000, expected))
+        self.assertEqual([entry["index"] for entry in details], [0, 1, 2])
+        self.assertEqual([entry["chars"] for entry in details], [0, 0, 0])
+        self.assertEqual(
+            [entry["sha256"] for entry in details], [sha256(path.read_bytes()).hexdigest() for path in parts]
+        )
+        self.assertAlmostEqual(details[1]["durationSec"], 200 / 48000)
+
+    def test_concat_segment_wavs_fails_closed_on_incompatible_segments(self):
+        provider = self.provider()
+        mono = self.root / "mono.wav"
+        mono.write_bytes(pcm_wav(100))
+        other_rate = self.root / "rate.wav"
+        other_rate.write_bytes(pcm_wav(100, rate=24000))
+        stereo = self.root / "stereo.wav"
+        stereo.write_bytes(pcm_wav(100, channels=2))
+        for paths, pauses, fragment in (
+            ([], [], "为空"),
+            ([mono], [0.2], "不匹配"),
+            ([mono, other_rate], [0.2], "不一致"),
+            ([mono, stereo], [0.2], "不一致"),
+        ):
+            with self.subTest(fragment=fragment), self.assertRaises(ApiError) as err:
+                provider._concat_segment_wavs(paths, pauses, self.root / "bad.wav")
+            self.assertEqual(err.exception.code, "AUDIOCPP_TTS_INVALID_OUTPUT")
+            self.assertIn(fragment, err.exception.message)
+
+    async def test_voxcpm2_long_text_voice_clone_segments_and_concatenates(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        unit = "这是一段较长的中文旁白内容，用于验证长文本分段合成时的音色稳定性和拼接结果是可靠的。"
+        text = unit * 10
+        segments = self.provider()._split_text_into_segments(text)
+        self.assertGreater(len(segments), 1)
+        self.assertLessEqual(len(segments), 12)
+        calls, batches = [], []
+        with patch.object(audiocpp_tts, "run_process", side_effect=self.sequence_spawn(calls, batches, lambda i: 240 + i)):
+            result = await self.provider(repo).execute(
+                self.ctx(
+                    inputs={**self.inputs, "mode": "voice_clone", "text": text, "seed": 7},
+                    config={"family": "voxcpm2"},
+                )
+            )
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(len(calls), 1)
+        argv = calls[0]
+        for flag in ("--request-sequence", "--out-dir", "--batch-manifest-out"):
+            self.assertIn(flag, argv)
+        for flag in ("--text", "--out", "--seed", "--voice-ref", "--request-option"):
+            self.assertNotIn(flag, argv)
+        sent = [request for batch in batches for request in batch]
+        self.assertEqual([request["text"] for request in sent], segments)
+        self.assertTrue(all(request["voice_ref"] == str(self.ref.resolve()) for request in sent))
+        self.assertTrue(all(request["seed"] == 7 for request in sent))
+        frames = sum(240 + index for index in range(len(sent)))
+        pauses = [self.provider()._segment_pause_seconds(segment) for segment in segments[:-1]]
+        expected = frames + sum(round(pause * 48000) for pause in pauses)
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        media = self.run_dir / "outputs" / "media" / filename
+        self.assertEqual(wav_info(media), (1, 2, 48000, expected))
+        receipt = json.loads(media.with_suffix(".wav.audio-source.json").read_text())
+        self.assertEqual(receipt["segmented"], True)
+        self.assertEqual(receipt["provider"], "core.audiocpp_tts")
+        self.assertEqual(receipt["family"], "voxcpm2")
+        self.assertEqual(receipt["model"], "voxcpm2.gguf")
+        self.assertEqual(receipt["stepId"], "voice")
+        self.assertEqual(receipt["mode"], "voice_clone")
+        self.assertEqual(len(receipt["segments"]), len(segments))
+        self.assertEqual([entry["chars"] for entry in receipt["segments"]], [len(segment) for segment in segments])
+        self.assertEqual([entry["index"] for entry in receipt["segments"]], list(range(len(segments))))
+        self.assertEqual(receipt["segmentPauseSec"], pauses)
+        self.assertEqual(receipt["textSha256"], sha256(text.encode("utf-8")).hexdigest())
+        self.assertAlmostEqual(receipt["durationSec"], expected / 48000)
+
+    async def test_voxcpm2_segments_apply_style_prefix_and_ultimate_clone_semantics(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        text = ("旁" * 100 + "。") * 2
+        for extra, key, expected_text in (
+            ({"emotion": "冷笑", "reference_text": "参考句子"}, "style", "(冷笑)"),
+            ({"reference_text": "参考句子"}, "ultimate", None),
+        ):
+            segments = self.provider()._split_text_into_segments(text)
+            calls, batches = [], []
+            with patch.object(
+                audiocpp_tts, "run_process", side_effect=self.sequence_spawn(calls, batches, lambda i: 100)
+            ):
+                result = await self.provider(repo).execute(
+                    self.ctx(inputs={**self.inputs, "mode": "voice_clone", "text": text, **extra}, config={"family": "voxcpm2"})
+                )
+            self.assertEqual(result.status, "completed", result.error_message)
+            sent = [request for batch in batches for request in batch]
+            if key == "style":
+                self.assertEqual([request["text"] for request in sent], [f"{expected_text}{segment}" for segment in segments])
+                self.assertTrue(all("reference_text" not in request for request in sent))
+                self.assertTrue(all("ultimate_clone" not in request for request in sent))
+            else:
+                self.assertEqual([request["text"] for request in sent], segments)
+                self.assertTrue(all(request["reference_text"] == "参考句子" for request in sent))
+                self.assertTrue(all(request["ultimate_clone"] is True for request in sent))
+
+    async def test_voxcpm2_voice_design_anchors_first_segment_then_sequences_rest(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        text = ("旁" * 100 + "。") * 3
+        segments = self.provider()._split_text_into_segments(text)
+        self.assertEqual(len(segments), 3)
+        calls, batches, anchors = [], [], []
+
+        async def spawn(argv, **_kw):
+            calls.append(list(argv))
+            if "--out" in argv:
+                anchors.append(argv[argv.index("--out") + 1])
+                Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(500))
+                return 0, b"", b""
+            return await self.sequence_spawn([], batches, lambda i: 300 + i)(argv)
+
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(
+                self.ctx(
+                    inputs={"text": text, "mode": "voice_design", "voice_description": "温暖、清晰"},
+                    config={"family": "voxcpm2"},
+                )
+            )
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(len(anchors), 1)
+        anchor_argv = calls[0]
+        self.assertEqual(anchor_argv[anchor_argv.index("--task") + 1], "vdes")
+        self.assertIn("--out", anchor_argv)
+        self.assertNotIn("--request-sequence", anchor_argv)
+        self.assertEqual(anchor_argv[anchor_argv.index("--text") + 1], "(温暖、清晰)" + segments[0])
+        anchor = str(Path(anchors[0]).resolve())
+        sent = [request for batch in batches for request in batch]
+        self.assertEqual([request["text"] for request in sent], segments[1:])
+        self.assertTrue(all(request["voice_ref"] == anchor for request in sent))
+        self.assertEqual(calls[1][calls[1].index("--task") + 1], "vdes")
+        frames = 500 + sum(300 + index for index in range(len(sent)))
+        pauses = [self.provider()._segment_pause_seconds(segment) for segment in segments[:-1]]
+        expected = frames + sum(round(pause * 48000) for pause in pauses)
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        media = self.run_dir / "outputs" / "media" / filename
+        self.assertEqual(wav_info(media), (1, 2, 48000, expected))
+        receipt = json.loads(media.with_suffix(".wav.audio-source.json").read_text())
+        self.assertEqual(receipt["segmented"], True)
+        self.assertEqual(len(receipt["segments"]), 3)
+        self.assertEqual(receipt["segments"][0]["chars"], len(segments[0]))
+        self.assertAlmostEqual(receipt["segments"][0]["durationSec"], 500 / 48000)
+        self.assertEqual(receipt["textSha256"], sha256(text.encode("utf-8")).hexdigest())
+
+    async def test_voxcpm2_voice_design_trims_long_anchor_before_using_it_as_reference(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        text = ("旁" * 100 + "。") * 2
+        self.assertEqual(len(self.provider()._split_text_into_segments(text)), 2)
+        captured: dict = {}
+
+        async def spawn(argv, **_kw):
+            if "--out" in argv:
+                Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(960000))  # 20 s anchor
+                return 0, b"", b""
+            requests = json.loads(Path(argv[argv.index("--request-sequence") + 1]).read_text(encoding="utf-8"))
+            reference = Path(requests[0]["voice_ref"])
+            captured["name"] = reference.name
+            captured["info"] = wav_info(reference)
+            out_dir = Path(argv[argv.index("--out-dir") + 1])
+            entries = []
+            for index in range(len(requests)):
+                (out_dir / f"request_{index}.wav").write_bytes(pcm_wav(100))
+                entries.append({"id": f"request_{index}", "sample_rate": 48000, "channels": 1, "samples": 100})
+            Path(argv[argv.index("--batch-manifest-out") + 1]).write_text(
+                json.dumps({"requests": entries}), encoding="utf-8"
+            )
+            return 0, b"", b""
+
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(
+                self.ctx(
+                    inputs={"text": text, "mode": "voice_design", "voice_description": "温暖、清晰"},
+                    config={"family": "voxcpm2"},
+                )
+            )
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(captured["name"], "design_anchor_ref.wav")
+        self.assertEqual(captured["info"], (1, 2, 48000, 480000))
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        media = self.run_dir / "outputs" / "media" / filename
+        expected = 960000 + 100 + round(0.32 * 48000)
+        self.assertEqual(wav_info(media), (1, 2, 48000, expected))
+        receipt = json.loads(media.with_suffix(".wav.audio-source.json").read_text())
+        self.assertEqual(len(receipt["segments"]), 2)
+        self.assertAlmostEqual(receipt["segments"][0]["durationSec"], 20.0)
+
+    async def test_voxcpm2_large_text_is_batched_at_twelve_requests(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        text = ("旁" * 100 + "。") * 13
+        self.assertEqual(len(self.provider()._split_text_into_segments(text)), 13)
+        calls, batches = [], []
+        with patch.object(audiocpp_tts, "run_process", side_effect=self.sequence_spawn(calls, batches, lambda i: 100)):
+            result = await self.provider(repo).execute(
+                self.ctx(inputs={**self.inputs, "mode": "voice_clone", "text": text}, config={"family": "voxcpm2"})
+            )
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([len(batch) for batch in batches], [12, 1])
+        self.assertEqual(sum(len(batch) for batch in batches), 13)
+
+    async def test_voxcpm2_short_text_keeps_single_request_argv(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        captured = []
+
+        async def spawn(argv, **_kw):
+            captured.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(100))
+            return 0, b"", b""
+
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(
+                self.ctx(inputs={**self.inputs, "mode": "voice_clone", "text": "你好。"}, config={"family": "voxcpm2"})
+            )
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(captured[captured.index("--text") + 1], "你好。")
+        self.assertIn("--out", captured)
+        self.assertNotIn("--request-sequence", captured)
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        receipt = json.loads((self.run_dir / "outputs" / "media" / filename).with_suffix(".wav.audio-source.json").read_text())
+        self.assertEqual(receipt["segmented"], False)
+        self.assertEqual(receipt["segments"], [])
+        self.assertEqual(receipt["segmentPauseSec"], [])
+
+    async def test_ming3_and_voxcpm2_custom_voice_never_segment(self):
+        long_text = "这是一段较长的中文旁白内容，用于验证长文本分段合成时的音色稳定性和拼接结果是可靠的。" * 10
+        for repo, inputs, config in (
+            (self.repo, {"text": long_text, "mode": "custom_voice"}, {"family": "ming3_tts"}),
+            (Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)}), {"text": long_text}, {"family": "voxcpm2"}),
+        ):
+            captured = []
+
+            async def spawn(argv, **_kw):
+                captured.extend(argv)
+                Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(100))
+                return 0, b"", b""
+
+            with self.subTest(config=config), patch.object(audiocpp_tts, "run_process", side_effect=spawn) as proc:
+                result = await self.provider(repo).execute(self.ctx(inputs=inputs, config=config))
+            self.assertEqual(result.status, "completed", result.error_message)
+            proc.assert_awaited_once()
+            self.assertEqual(captured[captured.index("--text") + 1], long_text)
+            self.assertNotIn("--request-sequence", captured)
+
+    async def test_voxcpm2_rejects_text_beyond_resource_guard(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        with patch.object(audiocpp_tts, "run_process", new=AsyncMock()) as spawn:
+            result = await self.provider(repo).execute(
+                self.ctx(
+                    inputs={**self.inputs, "mode": "voice_clone", "text": "字" * 20001},
+                    config={"family": "voxcpm2"},
+                )
+            )
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.error_code, "AUDIOCPP_TTS_INVALID_INPUT")
+        self.assertIn("20000", result.error_message)
+        spawn.assert_not_awaited()
+
+    async def test_voxcpm2_sequence_output_failures_never_write_receipt(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        text = ("旁" * 100 + "。") * 2
+        for variant in ("missing_manifest", "corrupt_segment"):
+            async def spawn(argv, **_kw):
+                requests = json.loads(Path(argv[argv.index("--request-sequence") + 1]).read_text(encoding="utf-8"))
+                out_dir = Path(argv[argv.index("--out-dir") + 1])
+                entries = []
+                for index in range(len(requests)):
+                    path = out_dir / f"request_{index}.wav"
+                    path.write_bytes(b"garbage" if variant == "corrupt_segment" and index == 1 else pcm_wav(100))
+                    entries.append({"id": f"request_{index}", "sample_rate": 48000, "channels": 1, "samples": 100})
+                if variant != "missing_manifest":
+                    Path(argv[argv.index("--batch-manifest-out") + 1]).write_text(
+                        json.dumps({"requests": entries}), encoding="utf-8"
+                    )
+                return 0, b"", b""
+
+            with self.subTest(variant=variant), patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+                result = await self.provider(repo).execute(
+                    self.ctx(inputs={**self.inputs, "mode": "voice_clone", "text": text}, config={"family": "voxcpm2"})
+                )
+            self.assertEqual(result.status, "failed")
+            self.assertEqual(result.error_code, "AUDIOCPP_TTS_INVALID_OUTPUT")
+            media = self.run_dir / "outputs" / "media"
+            self.assertEqual(list(media.glob("*.wav")), [])
+            self.assertEqual(list(media.glob("*.audio-source.json")), [])
+
 
 if __name__ == "__main__":
     unittest.main()
