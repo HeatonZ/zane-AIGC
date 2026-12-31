@@ -49,10 +49,12 @@ export function ServiceResultGallery({ packageRunId, emptyHint, live, videoContr
         const data = await accessApi<{ items?: Array<{ index: number; media: Array<{ url: string; kind: "image" | "video" | "audio" }> }> }>(
           "/api/v1/self/package-runs/" + encodeURIComponent(packageRunId) + "/outputs",
         );
-        const next = (data.items ?? []).flatMap(item => item.media.filter(media => media.kind !== "audio").map((media, index) => ({
-          key: item.index + ":" + index, url: media.url, kind: media.kind as "image" | "video", label: "产出",
+        const next = (data.items ?? []).flatMap(item => item.media.map((media, index) => ({
+          key: item.index + ":" + index,
+          url: media.url,
+          kind: media.kind,
+          label: media.kind === "video" ? "视频成片" : media.kind === "audio" ? "音频" : "产出",
         })));
-        if (cancelled) return;
         setShots(next);
         setError("");
         setLoading(false);
@@ -87,5 +89,5 @@ export function ServiceResultGallery({ packageRunId, emptyHint, live, videoContr
       </div>
     );
   }
-  return <div className="zclient-gallery">{shots.map(shot => <RecentShot key={shot.key} url={shot.url} kind={shot.kind} label={shot.label} className="zclient-shot" zoomable videoControls={videoControls} />)}</div>;
+  return <div className="zclient-gallery">{shots.map(shot => <RecentShot key={shot.key} url={shot.url} kind={shot.kind} label={shot.label} className="zclient-shot" zoomable downloadable videoControls={videoControls} />)}</div>;
 }

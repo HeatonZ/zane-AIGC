@@ -72,7 +72,7 @@ export type ActivePackage = ServicePackage & {
 
 /** 历史侧栏的本地筛选：只改展示，不重新请求接口。 */
 export type HistoryFilter = "all" | "active" | "completed" | "failed";
-export type Shot = { key: string; label: string; kind: "image" | "video"; url: string };
+export type Shot = { key: string; label: string; kind: "image" | "video" | "audio"; url: string };
 export type LedgerEntry = { entryId: string; delta: number; balanceAfter: number; kind: string; note?: string; createdAt: string };
 export type CreditsSummary = { balance: number; reserved: number; available: number; unlimited?: boolean };
 

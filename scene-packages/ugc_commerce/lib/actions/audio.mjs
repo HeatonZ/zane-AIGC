@@ -153,8 +153,8 @@ export async function generateBgm({ framework, inputs, log }) {
     scene: "music",
     inputValues: {
       caption,
-      duration: durationSeconds,
-      instrumental: true,
+      lyrics: "[Instrumental]",
+      duration_seconds: durationSeconds,
     },
     title: `UGC 配乐 · ${productId} ${videoNo}`,
     expectType: "audio_list",
