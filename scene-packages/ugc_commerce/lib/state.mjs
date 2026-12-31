@@ -3,9 +3,9 @@
  *
  * 三层存储结构（全部位于 ugc_commerce 场景包私有 KV store）：
  * - summary                          全包索引（人物库、商品库、商品下多条视频）
- * - creator:<token>                  包内全局人物档案（锚点图 + 固定音色锁）
- * - product:<token>                  商品档案（多角度参考图 + 外观硬约束 + 下属视频列表）
- * - video:<productToken>:<videoNo>   商品下的单条 30 秒带货视频（镜头表、首帧、多版出片、成片）
+ * - creator.<token>                  包内全局人物档案（锚点图 + 固定音色锁）
+ * - product.<token>                  商品档案（多角度参考图 + 外观硬约束 + 下属视频列表）
+ * - video.<productToken>.<videoNo>   商品下的单条 30 秒带货视频（镜头表、首帧、多版出片、成片）
  */
 import { mediaUrlOf } from "./sdk.mjs";
 
@@ -42,11 +42,11 @@ export function hashStoreToken(raw) {
 }
 
 export function creatorStoreKey(creatorId) {
-  return `creator:${hashStoreToken(normalizeId(creatorId, "creator_id"))}`;
+  return `creator.${hashStoreToken(normalizeId(creatorId, "creator_id"))}`;
 }
 
 export function productStoreKey(productId) {
-  return `product:${hashStoreToken(normalizeId(productId, "product_id"))}`;
+  return `product.${hashStoreToken(normalizeId(productId, "product_id"))}`;
 }
 
 export function normalizeVideoNo(raw) {
@@ -59,7 +59,7 @@ export function normalizeVideoNo(raw) {
 }
 
 export function videoStoreKey(productId, videoNo) {
-  return `video:${hashStoreToken(normalizeId(productId, "product_id"))}:${hashStoreToken(normalizeVideoNo(videoNo))}`;
+  return `video.${hashStoreToken(normalizeId(productId, "product_id"))}.${hashStoreToken(normalizeVideoNo(videoNo))}`;
 }
 
 export function createEmptySummary() {
