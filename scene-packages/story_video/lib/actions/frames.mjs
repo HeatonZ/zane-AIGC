@@ -47,15 +47,23 @@ function resolveFrameMeta(frame, inputs, isSingleTarget) {
   if (isSingleTarget && inputs.inherit_prev_frame !== undefined && inputs.inherit_prev_frame !== "") {
     inheritPrevFrame = normalizeBool(inputs.inherit_prev_frame, false);
   }
+  const explicitEmptyChars = isSingleTarget && Array.isArray(inputs.character_names) && inputs.character_names.length === 0;
+  const rawPropNames = pickNames(frame.propNames, inputs.prop_names);
+  const rawSceneName = pickStr(frame.sceneName, inputs.scene_name);
+  const characterNames = explicitEmptyChars ? [] : pickNames(frame.characterNames, inputs.character_names);
+  const frameExplicitEmptyChars = Array.isArray(frame.characterNames)
+    && frame.characterNames.length === 0
+    && (rawPropNames.length > 0 || Boolean(rawSceneName));
   return {
     shotType: pickStr(frame.shotType, inputs.shot_type),
     cameraAngle: pickStr(frame.cameraAngle, inputs.camera_angle),
     lighting: pickStr(frame.lighting, inputs.lighting),
     depthLayers: pickStr(frame.depthLayers, inputs.depth_layers),
     action: pickStr(frame.action, inputs.shot_action),
-    characterNames: pickNames(frame.characterNames, inputs.character_names),
-    sceneName: pickStr(frame.sceneName, inputs.scene_name),
-    propNames: pickNames(frame.propNames, inputs.prop_names),
+    characterNames,
+    emptyExplicitChars: explicitEmptyChars || (characterNames.length === 0 && frameExplicitEmptyChars),
+    sceneName: rawSceneName,
+    propNames: rawPropNames,
     inheritPrevFrame,
     motion,
     durationWeight,
@@ -78,6 +86,7 @@ function collectFrameReferences({ ctx, workingFrames, frame, frameIdx, extraRefs
   const charRefs = filterAssetsForShot(ctx.character_assets, {
     explicitNames: frame.characterNames,
     matchByContext: false,
+    emptyExplicitMeansNone: Boolean(frame.emptyExplicitChars),
     seriesName: series,
   }).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const sceneRefs = filterAssetsForShot(ctx.scene_assets, {

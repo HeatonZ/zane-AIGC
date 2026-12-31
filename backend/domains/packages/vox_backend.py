@@ -137,8 +137,14 @@ def _pick_header_label(title: str, style_preset: str, idx: int, total: int) -> s
 
 
 def _safe_slug(name: str, fallback: str) -> str:
-    slug = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(name or "").strip()).strip("_").lower()
-    return slug or fallback
+    raw = str(name or "").strip()
+    ascii_only = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw).strip("_").lower()
+    if raw and re.fullmatch(r"[a-zA-Z0-9_-]+", raw):
+        return ascii_only
+    if not raw:
+        return fallback
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:8]
+    return f"{ascii_only}_{digest}" if ascii_only else f"{fallback}_{digest}"
 
 
 def _extract_caption_entries(
@@ -444,8 +450,9 @@ def _resolve_logical_media_path(
         return val
 
     if val.startswith("prop:"):
-        pname = _safe_slug(val.split(":", 1)[1], "prop")
-        src = prop_map.get(val.split(":", 1)[1].strip()) or prop_map.get(pname)
+        raw_name = val.split(":", 1)[1].strip()
+        pname = _safe_slug(raw_name, "prop")
+        src = prop_map.get(raw_name) or prop_map.get(pname)
         if src is not None:
             out_rel = f"props/{pname}.png"
             out_p = active_dir / out_rel

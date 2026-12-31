@@ -356,6 +356,60 @@ describe("story_video v3.10.0 — structured storyboard, cinematography prompts,
     expect(fw.exportPlans[0].imageMotions).toEqual(["pan_right", "dramatic_push"]);
     expect(fw.exportPlans[0].imageWeights).toEqual([2, 1]);
   });
+
+  test("produce_frame with explicit empty character_names=[] attaches zero character refs", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+
+    await pkg.run({
+      action: "create_series",
+      inputs: {
+        series: "无人物道具测试",
+        reference_images: [
+          { assetId: "c-mom", assetVersion: 1, assetName: "母亲" },
+          { assetId: "c-dau", assetVersion: 1, assetName: "女儿" },
+        ],
+        scene_assets: [{ assetId: "s-desk", assetVersion: 1, assetName: "证据台" }],
+        prop_assets: [{ assetId: "p-silk", assetVersion: 1, assetName: "红绸里衬" }],
+      },
+    });
+    await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "无人物道具测试",
+        episode_no: "1",
+        story: "证据台上摆着一块红绸里衬。",
+        storyboard_frames: [
+          {
+            frame_id: "f01",
+            text: "证据台上摆着一块红绸里衬。",
+            prompt: "暖白纸面上的红绸里衬微距",
+            character_names: [],
+            scene_name: "证据台",
+            prop_names: ["红绸里衬"],
+          },
+        ],
+      },
+    });
+
+    // Storyboard frame explicitly has character_names: [] + prop/scene
+    const res1 = await pkg.run({
+      action: "produce_frame",
+      inputs: { series: "无人物道具测试", episode_no: "1", frame_id: "f01" },
+    });
+    expect(res1.outputs.receipt.refCount).toBe(2);
+    expect(res1.outputs.receipt.propRefCount).toBe(1);
+    expect(fw.sceneCalls[0].inputValues.images.map((r) => r.assetId)).toEqual(["s-desk", "p-silk"]);
+
+    // Explicit call-time character_names: [] also keeps 0 character refs
+    const res2 = await pkg.run({
+      action: "produce_frame",
+      inputs: { series: "无人物道具测试", episode_no: "1", frame_id: "f01", character_names: [] },
+    });
+    expect(res2.outputs.receipt.refCount).toBe(2);
+    expect(res2.outputs.receipt.propRefCount).toBe(1);
+    expect(fw.sceneCalls[1].inputValues.images.map((r) => r.assetId)).toEqual(["s-desk", "p-silk"]);
+  });
 });
 
 describe("story_video v3.11.0 — full storyboard studio rebrand & defaults", () => {
