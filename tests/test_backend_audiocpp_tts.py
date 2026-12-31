@@ -54,6 +54,39 @@ def pcm_wav(frames: int, rate: int = 48000, channels: int = 1) -> bytes:
     ) + pcm
 
 
+def pcm_wav_with_silence(lead: int, tone: int, tail: int, *, amplitude: int = 8000, rate: int = 48000) -> bytes:
+    """PCM16 wav shaped like a voxcpm2 segment: silent head/tail around a loud body."""
+    pcm = b"\x00\x00" * lead
+    pcm += b"".join(struct.pack("<h", amplitude if index % 2 == 0 else -amplitude) for index in range(tone))
+    pcm += b"\x00\x00" * tail
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", 36 + len(pcm), b"WAVE", b"fmt ", 16, 1, 1,
+        rate, rate * 2, 2, 16, b"data", len(pcm),
+    ) + pcm
+
+
+def signal_runs(path: Path, threshold: int, rate: int) -> list[tuple[float, float]]:
+    """Start/end seconds of every run of samples louder than ``threshold``."""
+    import array
+    with wave.open(str(path), "rb") as audio:
+        data = audio.readframes(audio.getnframes())
+    samples = array.array("h")
+    samples.frombytes(data)
+    runs: list[tuple[float, float]] = []
+    start = None
+    for index, value in enumerate(samples):
+        loud = abs(value) > threshold
+        if loud and start is None:
+            start = index
+        elif not loud and start is not None:
+            runs.append((start / rate, index / rate))
+            start = None
+    if start is not None:
+        runs.append((start / rate, len(samples) / rate))
+    return runs
+
+
 def wav_info(path: Path) -> tuple[int, int, int, int]:
     with wave.open(str(path), "rb") as audio:
         return audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getnframes()
@@ -560,6 +593,56 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("--reference-text", captured_std)
         self.assertNotIn("ultimate_clone=true", captured_std)
 
+    async def test_voxcpm2_clone_trims_reference_beyond_encoder_capacity(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        rate = 48000
+        ref = self.run_dir / "inputs" / "files" / "long_clone_ref.wav"
+        ref.write_bytes(pcm_wav(15 * rate))
+        captured: dict = {}
+
+        async def spawn(argv, **_kw):
+            captured["ref"] = argv[argv.index("--voice-ref") + 1]
+            captured["info"] = wav_info(Path(captured["ref"]))
+            Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(100))
+            return 0, b"", b""
+
+        inputs = {
+            "text": "你好。", "mode": "voice_clone",
+            "reference_audio": {"kind": "media", "mediaKind": "audio", "items": [{"kind": "audio", "locator": {"type": "path", "value": str(ref)}}]},
+        }
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(self.ctx(inputs=inputs, config={"family": "voxcpm2"}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(Path(captured["ref"]).name, "clone_ref_trimmed.wav")
+        self.assertEqual(captured["info"], (1, 2, rate, 12 * rate))
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        receipt = json.loads((self.run_dir / "outputs" / "media" / filename).with_suffix(".wav.audio-source.json").read_text())
+        self.assertEqual(receipt["referenceTrimmedFromSec"], 15.0)
+
+    async def test_voxcpm2_clone_keeps_reference_within_encoder_capacity(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        rate = 48000
+        ref = self.run_dir / "inputs" / "files" / "short_clone_ref.wav"
+        ref.write_bytes(pcm_wav(8 * rate))
+        captured: dict = {}
+
+        async def spawn(argv, **_kw):
+            captured["ref"] = argv[argv.index("--voice-ref") + 1]
+            Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(100))
+            return 0, b"", b""
+
+        inputs = {
+            "text": "你好。", "mode": "voice_clone",
+            "reference_audio": {"kind": "media", "mediaKind": "audio", "items": [{"kind": "audio", "locator": {"type": "path", "value": str(ref)}}]},
+        }
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(self.ctx(inputs=inputs, config={"family": "voxcpm2"}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(captured["ref"], str(ref.resolve()))
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        receipt = json.loads((self.run_dir / "outputs" / "media" / filename).with_suffix(".wav.audio-source.json").read_text())
+        self.assertNotIn("referenceTrimmedFromSec", receipt)
+
     async def test_voxcpm2_bypasses_ming3_length_guards_and_chunking(self):
         repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
         long_ref = self.run_dir / "inputs" / "files" / "long_ref_vox.wav"
@@ -682,14 +765,55 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         out = self.root / "joined.wav"
         pauses = [0.32, 0.16]
         details = provider._concat_segment_wavs(parts, pauses, out)
-        expected = 600 + round(0.32 * 48000) + round(0.16 * 48000)
+        expected = 600 + round(0.32 * 48000) + round(0.16 * 48000) + 2 * round(0.06 * 48000)
         self.assertEqual(wav_info(out), (1, 2, 48000, expected))
         self.assertEqual([entry["index"] for entry in details], [0, 1, 2])
         self.assertEqual([entry["chars"] for entry in details], [0, 0, 0])
+        # Pure-silence segments are kept whole instead of being trimmed to nothing.
+        self.assertEqual([(entry["trimLeadSec"], entry["trimTailSec"], entry["silent"]) for entry in details],
+                         [(0.0, 0.0, True)] * 3)
         self.assertEqual(
             [entry["sha256"] for entry in details], [sha256(path.read_bytes()).hexdigest() for path in parts]
         )
         self.assertAlmostEqual(details[1]["durationSec"], 200 / 48000)
+
+    def test_concat_segment_wavs_trims_model_silence_and_pads_edges(self):
+        provider = self.provider()
+        rate = 48000
+        lead, tone, tail = 12000, 24000, 13248  # 0.25 s / 0.5 s / 0.276 s
+        parts = []
+        for index in range(2):
+            path = self.root / f"trim_{index}.wav"
+            path.write_bytes(pcm_wav_with_silence(lead, tone, tail))
+            parts.append(path)
+        out = self.root / "trim_joined.wav"
+        details = provider._concat_segment_wavs(parts, [0.32], out)
+        margin = round(0.02 * rate)
+        kept = tone + margin * 2
+        expected = kept * 2 + round(0.32 * rate) + 2 * round(0.06 * rate)
+        self.assertEqual(wav_info(out), (1, 2, rate, expected))
+        for entry in details:
+            self.assertIs(entry["silent"], False)
+            self.assertEqual(entry["trimLeadSec"], round((lead - margin) / rate, 3))
+            self.assertEqual(entry["trimTailSec"], round((tail - margin) / rate, 3))
+        runs = signal_runs(out, 800, rate)
+        self.assertEqual(len(runs), 2)
+        # 20 ms guard on both sides + the configured pause.
+        self.assertAlmostEqual(runs[1][0] - runs[0][1], 0.32 + 0.04, delta=0.02)
+
+    def test_concat_segment_wavs_never_collapses_silent_or_quiet_segments(self):
+        provider = self.provider()
+        rate = 48000
+        silent = self.root / "silent.wav"
+        silent.write_bytes(pcm_wav(4800))
+        quiet = self.root / "quiet.wav"
+        quiet.write_bytes(pcm_wav_with_silence(0, 4800, 0, amplitude=100))
+        out = self.root / "silent_joined.wav"
+        details = provider._concat_segment_wavs([silent, quiet], [0.2], out)
+        self.assertEqual([entry["silent"] for entry in details], [True, True])
+        self.assertEqual([(entry["trimLeadSec"], entry["trimTailSec"]) for entry in details], [(0.0, 0.0)] * 2)
+        expected = 4800 + 4800 + round(0.2 * rate) + 2 * round(0.06 * rate)
+        self.assertEqual(wav_info(out), (1, 2, rate, expected))
 
     def test_concat_segment_wavs_fails_closed_on_incompatible_segments(self):
         provider = self.provider()
@@ -738,7 +862,7 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(request["seed"] == 7 for request in sent))
         frames = sum(240 + index for index in range(len(sent)))
         pauses = [self.provider()._segment_pause_seconds(segment) for segment in segments[:-1]]
-        expected = frames + sum(round(pause * 48000) for pause in pauses)
+        expected = frames + sum(round(pause * 48000) for pause in pauses) + 2 * round(0.06 * 48000)
         filename = result.outputs["voice_track"]["items"][0]["filename"]
         media = self.run_dir / "outputs" / "media" / filename
         self.assertEqual(wav_info(media), (1, 2, 48000, expected))
@@ -755,6 +879,49 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(receipt["segmentPauseSec"], pauses)
         self.assertEqual(receipt["textSha256"], sha256(text.encode("utf-8")).hexdigest())
         self.assertAlmostEqual(receipt["durationSec"], expected / 48000)
+
+    async def test_voxcpm2_segmented_receipt_reports_trimmed_silence(self):
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        rate = 48000
+        lead, tone, tail = 12000, 24000, 13248  # 0.25 s / 0.5 s / 0.276 s
+        text = ("旁" * 100 + "。") * 2
+        segments = self.provider()._split_text_into_segments(text)
+        self.assertEqual(len(segments), 2)
+        messages = []
+
+        async def spawn(argv, **_kw):
+            requests = json.loads(Path(argv[argv.index("--request-sequence") + 1]).read_text(encoding="utf-8"))
+            messages.append(requests)
+            out_dir = Path(argv[argv.index("--out-dir") + 1])
+            entries = []
+            for index in range(len(requests)):
+                (out_dir / f"request_{index}.wav").write_bytes(pcm_wav_with_silence(lead, tone, tail))
+                entries.append({"id": f"request_{index}", "sample_rate": rate, "channels": 1, "samples": lead + tone + tail})
+            Path(argv[argv.index("--batch-manifest-out") + 1]).write_text(
+                json.dumps({"requests": entries}), encoding="utf-8"
+            )
+            return 0, b"", b""
+
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(
+                self.ctx(inputs={**self.inputs, "mode": "voice_clone", "text": text}, config={"family": "voxcpm2"})
+            )
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(len(messages[0]), 2)
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        media = self.run_dir / "outputs" / "media" / filename
+        margin = round(0.02 * rate)
+        expected = (tone + margin * 2) * 2 + round(0.32 * rate) + 2 * round(0.06 * rate)
+        self.assertEqual(wav_info(media), (1, 2, rate, expected))
+        runs = signal_runs(media, 800, rate)
+        self.assertEqual(len(runs), 2)
+        self.assertAlmostEqual(runs[1][0] - runs[0][1], 0.36, delta=0.02)
+        receipt = json.loads(media.with_suffix(".wav.audio-source.json").read_text())
+        self.assertEqual(receipt["segmentPauseSec"], [0.32])
+        self.assertEqual(
+            [(entry["trimLeadSec"], entry["trimTailSec"]) for entry in receipt["segments"]],
+            [(round((lead - margin) / rate, 3), round((tail - margin) / rate, 3))] * 2,
+        )
 
     async def test_voxcpm2_segments_apply_style_prefix_and_ultimate_clone_semantics(self):
         repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
@@ -819,7 +986,7 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[1][calls[1].index("--task") + 1], "vdes")
         frames = 500 + sum(300 + index for index in range(len(sent)))
         pauses = [self.provider()._segment_pause_seconds(segment) for segment in segments[:-1]]
-        expected = frames + sum(round(pause * 48000) for pause in pauses)
+        expected = frames + sum(round(pause * 48000) for pause in pauses) + 2 * round(0.06 * 48000)
         filename = result.outputs["voice_track"]["items"][0]["filename"]
         media = self.run_dir / "outputs" / "media" / filename
         self.assertEqual(wav_info(media), (1, 2, 48000, expected))
@@ -866,7 +1033,7 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(captured["info"], (1, 2, 48000, 480000))
         filename = result.outputs["voice_track"]["items"][0]["filename"]
         media = self.run_dir / "outputs" / "media" / filename
-        expected = 960000 + 100 + round(0.32 * 48000)
+        expected = 960000 + 100 + round(0.32 * 48000) + 2 * round(0.06 * 48000)
         self.assertEqual(wav_info(media), (1, 2, 48000, expected))
         receipt = json.loads(media.with_suffix(".wav.audio-source.json").read_text())
         self.assertEqual(len(receipt["segments"]), 2)
