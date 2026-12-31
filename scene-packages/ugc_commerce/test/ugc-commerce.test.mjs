@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import createPackage from "../index.mjs";
 
+const KV_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/;
+
+function assertValidStoreKey(key) {
+  if (!KV_KEY_RE.test(String(key || ""))) {
+    throw new Error(`INVALID_STORE_KEY: ${key}`);
+  }
+}
+
 function createMockFramework() {
   const storeMap = new Map();
   const sceneCalls = [];
@@ -11,6 +19,7 @@ function createMockFramework() {
     log: () => {},
     store: {
       async get(key) {
+        assertValidStoreKey(key);
         const entry = storeMap.get(key);
         if (!entry) return null;
         return {
@@ -20,6 +29,7 @@ function createMockFramework() {
         };
       },
       async set(key, value, options = {}) {
+        assertValidStoreKey(key);
         const prev = storeMap.get(key);
         const prevRev = prev ? prev.revision : 0;
         if (options && options.expectedRevision !== undefined && options.expectedRevision !== prevRev) {
@@ -30,6 +40,7 @@ function createMockFramework() {
         return { key, revision: nextRev };
       },
       async delete(key) {
+        assertValidStoreKey(key);
         storeMap.delete(key);
       },
     },
