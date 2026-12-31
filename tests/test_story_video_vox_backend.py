@@ -1,12 +1,15 @@
 """Unit tests for native Vox backend (vox_audio, vox_assets, vox_backend, sidechain compose)."""
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 import wave
@@ -356,6 +359,176 @@ class StoryVideoVoxBackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(out.is_file() and out.stat().st_size > 0)
             self.assertIn(b"ftyp", out.read_bytes()[:64])
             self.assertIsInstance(stats["blackFrameCount"], int)
+
+    async def test_render_vox_video_offloads_auto_preprocessing_off_event_loop(self) -> None:
+        """Auto-mode asset/audio preprocessing must run in worker threads so run lease heartbeats keep ticking."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_rem = root / "remotion"
+            (fake_rem / "node_modules" / ".bin").mkdir(parents=True)
+            (fake_rem / "node_modules" / ".bin" / "remotion.cmd").write_text("@echo off\n", encoding="utf-8")
+            img = root / "f01.png"
+            Image.new("RGB", (64, 64), (180, 160, 140)).save(img)
+            prop = root / "prop.png"
+            Image.new("RGB", (64, 64), (100, 80, 60)).save(prop)
+            narr = root / "n.wav"
+            _write_test_wav(narr)
+            bgm = root / "bgm.wav"
+            _write_test_wav(bgm)
+
+            main_tid = threading.get_ident()
+            observed_tids: dict[str, int] = {}
+
+            def _slow_sync(name: str, ret):
+                def _fn(*args, **kwargs):
+                    observed_tids[name] = threading.get_ident()
+                    time.sleep(0.06)
+                    return ret
+                return _fn
+
+            async def fake_run_process(cmd, cwd=None, timeout_seconds=None):
+                for token in cmd:
+                    if token.endswith("vox_raw.mp4"):
+                        Path(token).write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+                return 0, b"", b""
+
+            async def fake_mix(*args, **kwargs):
+                Path(args[4]).write_bytes(b"\x00\x00\x00\x18ftypmp42final")
+                return {"integratedLufs": -16.0, "truePeakDbfs": -1.2, "blackFrameCount": 0}
+
+            ticks = 0
+            stop_heartbeat = asyncio.Event()
+
+            async def _heartbeat() -> None:
+                nonlocal ticks
+                while not stop_heartbeat.is_set():
+                    await asyncio.sleep(0.01)
+                    ticks += 1
+
+            hb_task = asyncio.create_task(_heartbeat())
+            try:
+                with patch("backend.domains.packages.vox_backend.resolve_vox_remotion_dir", return_value=fake_rem), \
+                     patch("backend.domains.packages.vox_backend.sync_vox_templates", side_effect=_slow_sync("sync_vox_templates", [])), \
+                     patch("backend.domains.packages.vox_backend.make_grain_tile", side_effect=_slow_sync("make_grain_tile", root / "g.png")), \
+                     patch("backend.domains.packages.vox_backend.generate_vox_sfx_pack", side_effect=_slow_sync("generate_vox_sfx_pack", {})), \
+                     patch("backend.domains.packages.vox_backend.prepare_vox_narration", side_effect=_slow_sync("prepare_vox_narration", {"totalFrames": 75, "segments": []})), \
+                     patch("backend.domains.packages.vox_backend.prepare_full_frame", side_effect=_slow_sync("prepare_full_frame", root / "full.png")), \
+                     patch("backend.domains.packages.vox_backend.make_depth_pair", side_effect=_slow_sync("make_depth_pair", (root / "fg.png", root / "bg.png"))), \
+                     patch("backend.domains.packages.vox_backend.extract_alpha_cutout", side_effect=_slow_sync("extract_alpha_cutout", root / "p.png")), \
+                     patch("backend.domains.packages.vox_backend.run_process", side_effect=fake_run_process), \
+                     patch("backend.domains.packages.vox_backend.mix_vox_master_audio", side_effect=fake_mix):
+                    await render_vox_video(
+                        ffmpeg="ffmpeg",
+                        image_paths=[img],
+                        frame_ids=["f01"],
+                        frame_texts=["第一句"],
+                        narration_paths=[narr],
+                        bgm_path=bgm,
+                        prop_paths={"prop1": prop},
+                        cue_texts=["第一句"],
+                        output_path=root / "final.mp4",
+                        work_dir=root / "work",
+                        width=180,
+                        height=320,
+                        fps=25,
+                        vox_narration_pacing=True,
+                        title="防阻塞测试",
+                    )
+            finally:
+                stop_heartbeat.set()
+                await hb_task
+
+            self.assertEqual(
+                set(observed_tids.keys()),
+                {
+                    "sync_vox_templates",
+                    "make_grain_tile",
+                    "generate_vox_sfx_pack",
+                    "prepare_vox_narration",
+                    "prepare_full_frame",
+                    "make_depth_pair",
+                    "extract_alpha_cutout",
+                },
+            )
+            for name, tid in observed_tids.items():
+                self.assertNotEqual(tid, main_tid, f"{name} ran on the main event loop thread")
+            self.assertGreaterEqual(ticks, 5, "event loop was blocked during Vox preprocessing")
+
+    async def test_render_vox_video_offloads_explicit_vox_spec_asset_resolution(self) -> None:
+        """Explicit vox_spec asset resolution (resolve_spec_assets) must not block the event loop."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_rem = root / "remotion"
+            (fake_rem / "node_modules" / ".bin").mkdir(parents=True)
+            (fake_rem / "node_modules" / ".bin" / "remotion.cmd").write_text("@echo off\n", encoding="utf-8")
+            img = root / "f01.png"
+            Image.new("RGB", (64, 64), (180, 160, 140)).save(img)
+            narr = root / "n.wav"
+            _write_test_wav(narr)
+
+            main_tid = threading.get_ident()
+            resolve_tid: int | None = None
+
+            def fake_resolve(spec, **kwargs):
+                nonlocal resolve_tid
+                resolve_tid = threading.get_ident()
+                time.sleep(0.12)
+                return dict(spec)
+
+            async def fake_run_process(cmd, cwd=None, timeout_seconds=None):
+                if cmd and cmd[-1].endswith("narration.wav"):
+                    Path(cmd[-1]).write_bytes(narr.read_bytes())
+                for token in cmd:
+                    if token.endswith("vox_raw.mp4"):
+                        Path(token).write_bytes(b"\x00\x00\x00\x18ftypmp42fake")
+                return 0, b"", b""
+
+            async def fake_mix(*args, **kwargs):
+                Path(args[4]).write_bytes(b"\x00\x00\x00\x18ftypmp42final")
+                return {"integratedLufs": -16.0, "truePeakDbfs": -1.2, "blackFrameCount": 0}
+
+            ticks = 0
+            stop_heartbeat = asyncio.Event()
+
+            async def _heartbeat() -> None:
+                nonlocal ticks
+                while not stop_heartbeat.is_set():
+                    await asyncio.sleep(0.01)
+                    ticks += 1
+
+            hb_task = asyncio.create_task(_heartbeat())
+            try:
+                with patch("backend.domains.packages.vox_backend.resolve_vox_remotion_dir", return_value=fake_rem), \
+                     patch("backend.domains.packages.vox_backend.sync_vox_templates", return_value=[]), \
+                     patch("backend.domains.packages.vox_backend.make_grain_tile", return_value=root / "g.png"), \
+                     patch("backend.domains.packages.vox_backend.generate_vox_sfx_pack", return_value={}), \
+                     patch("backend.domains.packages.vox_backend.resolve_spec_assets", side_effect=fake_resolve), \
+                     patch("backend.domains.packages.vox_backend.run_process", side_effect=fake_run_process), \
+                     patch("backend.domains.packages.vox_backend.mix_vox_master_audio", side_effect=fake_mix):
+                    await render_vox_video(
+                        ffmpeg="ffmpeg",
+                        image_paths=[img],
+                        frame_ids=["f01"],
+                        frame_texts=["第一句"],
+                        narration_paths=[narr],
+                        bgm_path=None,
+                        prop_paths={},
+                        cue_texts=["第一句"],
+                        output_path=root / "final.mp4",
+                        work_dir=root / "work",
+                        width=180,
+                        height=320,
+                        fps=25,
+                        vox_narration_pacing=False,
+                        vox_spec={"shots": [{"id": "s1", "from": 0, "dur": 50, "src": "frame:f01"}]},
+                    )
+            finally:
+                stop_heartbeat.set()
+                await hb_task
+
+            self.assertIsNotNone(resolve_tid)
+            self.assertNotEqual(resolve_tid, main_tid)
+            self.assertGreaterEqual(ticks, 5, "event loop was blocked during resolve_spec_assets")
 
 
 if __name__ == "__main__":
