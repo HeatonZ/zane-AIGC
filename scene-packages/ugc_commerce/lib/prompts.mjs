@@ -142,7 +142,7 @@ export function buildKeyframePrompt({
     if (product.appearanceLock) {
       parts.push(`商品外观硬约束：${product.appearanceLock}`);
     }
-    parts.push("手部持握商品自然真实（五指结构正常），商品主体清晰完整、无多余文字乱码。");
+    parts.push("手部持握商品自然真实（五指结构正常），商品主体清晰完整、保持闭合形态不强行拆解，无多余文字乱码，切勿遮挡人物嘴部与面部。");
   }
   parts.push(UGC_REALISM_DIRECTIVE);
   parts.push("单张完整竖屏实拍画面，严禁拼格、严禁字幕条、严禁贴纸或水印。");
@@ -176,18 +176,21 @@ export function buildI2vRefPrompt({
   parts.push(
     "【首帧硬锁 + 参考图 I2V（真人 UGC 实拍）】本镜 0.00s 起帧已硬锁为 first_frame，请 100% 顺应首帧构图、光线、人物姿态与商品位置自然起势动作，严禁开场跳切或变形。",
   );
-  if (refHints.length) {
-    parts.push(`【身份与商品一致性】${refHints.join("；")}。`);
-  }
-
   const dur = Number(clip.durationSeconds || 5);
   parts.push(`【本镜动作与表演（约 ${dur} 秒）】${clip.visualBrief || "达人自然面向镜头展示并讲解商品。"}`);
-  if (clip.cameraStyle) {
-    parts.push(`【镜头运动】${clip.cameraStyle}`);
-  } else {
-    parts.push("【镜头运动】手机手持轻微自然呼吸晃动，单镜连续实拍，不切机位。");
-  }
+  const cameraBase = clip.cameraStyle
+    ? `${clip.cameraStyle}；`
+    : "手机手持轻微自然呼吸晃动；";
+  parts.push(
+    `【镜头运动与防跳切硬锁】${cameraBase}全程一镜到底连续实拍，严禁中途切镜头、严禁切换场景背景或机位、严禁转场跳切。`,
+  );
 
+  if (product && clip.productInFrame !== false) {
+    const lockDetail = product.appearanceLock ? `${product.appearanceLock}；` : "";
+    parts.push(
+      `【商品结构保护与防遮挡】${lockDetail}全程严格保持商品外形、配色、比例与闭合结构（杯盖/瓶盖/包装）完全一致，严禁凭空变形、替换商品或强行拆解闭合配件；持握或举起展示时切勿遮挡人物嘴部与面部。`,
+    );
+  }
   if (product && clip.productInFrame !== false && product.appearanceLock) {
     parts.push(`【商品细节保护】${product.appearanceLock}`);
   }
