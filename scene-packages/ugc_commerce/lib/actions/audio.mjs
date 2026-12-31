@@ -6,18 +6,56 @@
  *   2) 传 product_id + video_no + clip_id：为单镜生成外轨口播/画外音（跟随所选人物音色）。
  * - generate_bgm：为 30 秒内带货视频生成轻快生活化 UGC 背景音乐。
  */
-import { mediaUrlOf, runBoundScene } from "../sdk.mjs";
+import { makeTakeId, mediaUrlOf, runBoundScene } from "../sdk.mjs";
 import {
   creatorStoreKey,
+  listBgmTakes,
   loadDoc,
   normalizeId,
   normalizeVideoNo,
+  productStoreKey,
+  resolveActiveBgmTake,
   saveDocCas,
   summarizeCreator,
+  summarizeVideo,
   updateSummary,
   videoStoreKey,
 } from "../state.mjs";
 
+const BGM_STYLE_PRESETS = {
+  upbeat_acoustic:
+    "light upbeat acoustic guitar and soft lo-fi percussion, warm casual lifestyle UGC product review background music, instrumental only, no vocals, gentle non-intrusive rhythm",
+  energetic_pop:
+    "bright modern upbeat pop synth and crisp clap beat, energetic short-form TikTok UGC commercial background music, instrumental only, no vocals, catchy clean groove",
+  warm_lofi:
+    "cozy warm lo-fi chillhop beats with soft Rhodes electric piano and gentle vinyl warmth, relaxed aesthetic daily vlog UGC background music, instrumental only, no vocals",
+  minimal_piano:
+    "clean minimal soft piano and subtle warm strings, calm trustworthy skincare and lifestyle UGC background music, instrumental only, no vocals",
+  tech_modern:
+    "sleek modern minimal electronic plucks and subtle rhythmic pulse, clean gadget and EDC product showcase background music, instrumental only, no vocals",
+};
+
+function ensureBgmTakesArray(video) {
+  if (!Array.isArray(video.bgmTakes)) {
+    video.bgmTakes = listBgmTakes(video).map((t) => ({ ...t }));
+  }
+  return video.bgmTakes;
+}
+
+async function syncVideoSummary(framework, video) {
+  const pLoaded = await loadDoc(framework, productStoreKey(video.productId));
+  const cLoaded = video.creatorId
+    ? await loadDoc(framework, creatorStoreKey(video.creatorId))
+    : { exists: false, value: null };
+  const videoSummary = summarizeVideo(video, {
+    productName: pLoaded.value?.name || video.productId,
+    creatorName: cLoaded.value?.name || video.creatorId,
+  });
+  await updateSummary(framework, (summary) => {
+    summary.videos[videoStoreKey(video.productId, video.videoNo)] = videoSummary;
+  });
+  return videoSummary;
+}
 export async function synthesizeVoice({ framework, inputs, log }) {
   const hasClipTarget = Boolean((inputs.product_id || inputs.product) && inputs.clip_id);
 
@@ -145,9 +183,10 @@ export async function generateBgm({ framework, inputs, log }) {
   }
   const video = vLoaded.value;
   const durationSeconds = Math.min(35, Math.max(10, Number(inputs.target_seconds || video.targetSeconds || 24)));
-  const caption =
-    String(inputs.bgm_prompt || "").trim() ||
-    "light upbeat acoustic guitar and soft lo-fi percussion, warm casual lifestyle UGC product review background music, instrumental only, no vocals, gentle non-intrusive rhythm";
+  const rawStyle = String(inputs.bgm_style || "upbeat_acoustic").trim().toLowerCase();
+  const stylePreset = BGM_STYLE_PRESETS[rawStyle] ? rawStyle : "upbeat_acoustic";
+  const customPrompt = String(inputs.bgm_prompt || "").trim();
+  const caption = customPrompt || BGM_STYLE_PRESETS[stylePreset];
 
   const res = await runBoundScene(framework, {
     scene: "music",
@@ -161,23 +200,126 @@ export async function generateBgm({ framework, inputs, log }) {
     log,
   });
   const audio = res.media[0];
-  video.bgm = {
+  const takes = ensureBgmTakesArray(video);
+  const takeId = makeTakeId("bgm");
+  const take = {
+    takeId,
     audio,
     prompt: caption,
+    stylePreset: customPrompt ? "custom" : stylePreset,
     durationSeconds,
+    source: "generated",
     sceneRunId: res.runId,
     createdAt: new Date().toISOString(),
   };
+  takes.push(take);
+  video.activeBgmId = takeId;
+  video.bgmEnabled = true;
+  video.bgm = take;
   await saveDocCas(framework, vKey, video, vLoaded.revision);
+  const videoSummary = await syncVideoSummary(framework, video);
 
   return {
     outputs: {
       action: "generate_bgm",
       productId,
       videoNo,
+      takeId,
       audio,
       audios: [audio],
       previewUrl: mediaUrlOf(audio),
+      bgmTakes: takes,
+      bgmEnabled: true,
+      videoSummary,
+    },
+  };
+}
+
+export async function manageBgm({ framework, inputs }) {
+  const productId = normalizeId(inputs.product_id || inputs.product, "product_id");
+  const videoNo = normalizeVideoNo(inputs.video_no || "v01");
+  const vKey = videoStoreKey(productId, videoNo);
+  const vLoaded = await loadDoc(framework, vKey);
+  if (!vLoaded.exists || !vLoaded.value) {
+    throw new Error(`未找到带货视频：${productId} / ${videoNo}`);
+  }
+  const video = vLoaded.value;
+  const takes = ensureBgmTakesArray(video);
+  const mode = String(inputs.bgm_mode || "toggle").trim().toLowerCase();
+
+  if (mode === "select") {
+    const takeId = String(inputs.take_id || "").trim();
+    const hit = takes.find((t) => t.takeId === takeId);
+    if (!hit) {
+      throw new Error(`未找到 BGM 版本：${takeId || "(空)"}`);
+    }
+    video.activeBgmId = hit.takeId;
+    video.bgmEnabled = true;
+    video.bgm = hit;
+  } else if (mode === "upload") {
+    const rawAudio = Array.isArray(inputs.bgm_audio) ? inputs.bgm_audio[0] : inputs.bgm_audio;
+    const audio = typeof rawAudio === "string" ? rawAudio.trim() : rawAudio;
+    if (!audio) {
+      throw new Error("绑定自有 BGM 需要提供 bgm_audio（音频文件或直链 URL）");
+    }
+    const takeId = makeTakeId("bgm_up");
+    const take = {
+      takeId,
+      audio,
+      prompt: String(inputs.bgm_prompt || "自有/客户指定 BGM").trim(),
+      stylePreset: "uploaded",
+      durationSeconds: Number(inputs.target_seconds || video.targetSeconds || 24),
+      source: "uploaded",
+      sceneRunId: null,
+      createdAt: new Date().toISOString(),
+    };
+    takes.push(take);
+    video.activeBgmId = takeId;
+    video.bgmEnabled = true;
+    video.bgm = take;
+  } else if (mode === "clear") {
+    video.bgmEnabled = false;
+    video.activeBgmId = null;
+    video.bgm = null;
+  } else if (mode === "toggle") {
+    if (typeof inputs.bgm_enabled === "boolean") {
+      video.bgmEnabled = inputs.bgm_enabled;
+    } else if (typeof inputs.use_bgm === "boolean") {
+      video.bgmEnabled = inputs.use_bgm;
+    } else {
+      video.bgmEnabled = video.bgmEnabled === false;
+    }
+    if (video.bgmEnabled && !video.activeBgmId && takes.length) {
+      const latest = takes[takes.length - 1];
+      video.activeBgmId = latest.takeId;
+      video.bgm = latest;
+    }
+  } else {
+    throw new Error(`不支持的 bgm_mode：${mode}（支持 select / upload / toggle / clear）`);
+  }
+
+  if (inputs.bgm_volume !== undefined && inputs.bgm_volume !== null && inputs.bgm_volume !== "") {
+    const vol = Number(inputs.bgm_volume);
+    if (Number.isFinite(vol) && vol >= 0.05 && vol <= 0.6) {
+      video.bgmVolume = Math.round(vol * 100) / 100;
+    }
+  }
+
+  await saveDocCas(framework, vKey, video, vLoaded.revision);
+  const videoSummary = await syncVideoSummary(framework, video);
+  const activeBgm = resolveActiveBgmTake(video);
+
+  return {
+    outputs: {
+      action: "manage_bgm",
+      productId,
+      videoNo,
+      bgmMode: mode,
+      bgmEnabled: video.bgmEnabled !== false,
+      bgmVolume: Number(video.bgmVolume ?? 0.2),
+      activeBgm,
+      bgmTakes: takes,
+      videoSummary,
     },
   };
 }

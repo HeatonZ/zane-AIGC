@@ -293,6 +293,7 @@ function renderMatrixView() {
     </div>`;
 }
 
+function renderVideoDetail(video) {
   const order = Array.isArray(video.clipOrder) ? video.clipOrder : Object.keys(video.clips || {});
   const mergedUrl = toMediaUrl(video.mergedFile);
   const bgmUrl = toMediaUrl(video.bgm?.audio);
@@ -392,38 +393,102 @@ function renderMatrixView() {
           ${voiceBadge}
         </div>
         <div class="item-sub" style="margin-top:6px">${esc(costText)}</div>
+      </div>
       <div class="clip-actions">
-        <select id="ugc-sub-size" class="select-sm" title="字幕字号">
-          <option value="large" selected>字幕：大 (54px)</option>
-          <option value="medium">字幕：中 (48px)</option>
-          <option value="small">字幕：小 (38px)</option>
-        </select>
-        <select id="ugc-sub-pos" class="select-sm" title="字幕位置">
-          <option value="bottom" selected>位置：底部居中</option>
-          <option value="lower_third">位置：中下部防遮挡</option>
-          <option value="center">位置：画面居中</option>
-          <option value="top">位置：顶部居中</option>
-        </select>
-        <select id="ugc-sub-style" class="select-sm" title="字幕样式">
-          <option value="bold_outline" selected>样式：粗体白字黑描边</option>
-          <option value="yellow_outline">样式：粗体黄字黑描边</option>
-          <option value="box">样式：粗体白字黑底条</option>
-        </select>
-        <button type="button" class="btn btn-sm" data-bgm="${esc(video.productId)}|${esc(video.videoNo)}">生成配乐 BGM</button>
-        <button type="button" class="btn btn-sm" data-assemble="${esc(video.productId)}|${esc(video.videoNo)}">合成 30 秒成片</button>
+        <button type="button" class="btn btn-sm btn-primary" data-assemble="${esc(video.productId)}|${esc(video.videoNo)}">合成 30 秒成片</button>
         <button type="button" class="btn btn-sm" data-export-otio="${esc(video.productId)}|${esc(video.videoNo)}">导出 .otio 工程</button>
       </div>
     </div>
-    ${
-      bgmUrl
-        ? `<div class="merged-box" style="margin-bottom:10px">
-             <audio src="${esc(bgmUrl)}" controls preload="metadata" style="width:260px"></audio>
-             <div>
-               <div><strong>已配置背景音乐 BGM</strong></div>
-               <div class="item-sub">${esc(video.bgm?.durationSeconds || 24)}s · <a href="${esc(bgmUrl)}" download="${esc(video.productId)}_${esc(video.videoNo)}_bgm.wav">下载 BGM</a></div>
-             </div>
-           </div>`
-        : ""
+    ${(() => {
+      const bgmTakes = Array.isArray(video.bgmTakes) && video.bgmTakes.length
+        ? video.bgmTakes
+        : (video.bgm?.audio ? [{ takeId: video.bgm.takeId || "bgm_legacy", ...video.bgm }] : []);
+      const bgmEnabled = video.bgmEnabled !== false;
+      const activeBgmId = video.activeBgmId || (bgmTakes.length ? bgmTakes[bgmTakes.length - 1].takeId : null);
+      const bgmVol = Number(video.bgmVolume ?? 0.2);
+      const subCfg = video.subtitleConfig || { enabled: true, size: "large", position: "bottom", style: "bold_outline" };
+      const subEnabled = subCfg.enabled !== false;
+      const bgmRows = bgmTakes.length
+        ? bgmTakes
+            .map((t, idx) => {
+              const u = toMediaUrl(t.audio);
+              const isAct = bgmEnabled && t.takeId === activeBgmId;
+              return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-top:1px solid rgba(255,255,255,0.08)">
+                <span class="pill ${isAct ? "pill-accent" : ""}">#${idx + 1} ${esc(t.stylePreset || "bgm")}${isAct ? " · 当前启用" : ""}</span>
+                ${u ? `<audio src="${esc(u)}" controls preload="metadata" style="height:30px;width:220px"></audio>` : ""}
+                ${!isAct ? `<button type="button" class="btn btn-sm" data-bgm-select="${esc(video.productId)}|${esc(video.videoNo)}|${esc(t.takeId)}">使用此版</button>` : ""}
+                ${u ? `<a class="btn btn-sm" href="${esc(u)}" download="${esc(video.productId)}_${esc(video.videoNo)}_${esc(t.takeId)}.wav">下载</a>` : ""}
+              </div>`;
+            })
+            .join("")
+        : `<div class="item-sub" style="margin-top:6px">暂无 BGM，选风格点「生成新 BGM」或绑定自有音频。</div>`;
+      const clipSubRows = order
+        .map((cid) => {
+          const c = video.clips?.[cid] || {};
+          const val = c.subtitleText !== undefined && c.subtitleText !== "" ? c.subtitleText : (c.spokenLine || "");
+          return `<div style="display:flex;align-items:center;gap:8px;margin-top:6px">
+            <span class="pill" style="min-width:46px;text-align:center">${esc(cid)}</span>
+            <input type="text" class="input-sm" data-clip-sub-input="${esc(cid)}" value="${esc(val)}" placeholder="留空则沿用口播台词" style="flex:1;padding:5px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(0,0,0,0.28);color:#fff" />
+          </div>`;
+        })
+        .join("");
+      return `<div class="merged-box" style="display:block;margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+          <strong>后期包装：BGM 与字幕管理（改完重合成片仅需 2 秒 · 0 积分）</strong>
+          <span class="item-sub">支持独立换歌、纯人声版、逐镜改字幕、无字幕干净版与 .srt 导出</span>
+        </div>
+        <div style="padding:8px 0;border-top:1px solid rgba(255,255,255,0.1)">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong>配乐 BGM：</strong>
+            <select id="ugc-bgm-style" class="select-sm" title="BGM 风格预设">
+              <option value="upbeat_acoustic">轻快吉他 UGC</option>
+              <option value="energetic_pop">动感流行带货</option>
+              <option value="warm_lofi">温暖 Lo-Fi 氛围</option>
+              <option value="minimal_piano">极简温柔钢琴</option>
+              <option value="tech_modern">现代科技轻节奏</option>
+            </select>
+            <input id="ugc-bgm-prompt" type="text" placeholder="可选：自定义风格描述" style="width:180px;padding:4px 8px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(0,0,0,0.28);color:#fff" />
+            <button type="button" class="btn btn-sm" data-bgm="${esc(video.productId)}|${esc(video.videoNo)}">生成新 BGM</button>
+            <button type="button" class="btn btn-sm" data-bgm-upload="${esc(video.productId)}|${esc(video.videoNo)}">绑定音频 URL</button>
+            <select id="ugc-bgm-vol" class="select-sm" title="BGM 音量">
+              <option value="0.12" ${Math.abs(bgmVol - 0.12) < 0.03 ? "selected" : ""}>音量 12%</option>
+              <option value="0.2" ${Math.abs(bgmVol - 0.2) < 0.04 ? "selected" : ""}>音量 20% (默认)</option>
+              <option value="0.3" ${Math.abs(bgmVol - 0.3) < 0.05 ? "selected" : ""}>音量 30%</option>
+              <option value="0.45" ${bgmVol >= 0.4 ? "selected" : ""}>音量 45%</option>
+            </select>
+            <button type="button" class="btn btn-sm" data-bgm-toggle="${esc(video.productId)}|${esc(video.videoNo)}|${bgmEnabled ? "off" : "on"}">${bgmEnabled ? "静音（出纯人声版）" : "重新开启 BGM"}</button>
+          </div>
+          ${bgmRows}
+        </div>
+        <div style="padding:8px 0 0;border-top:1px solid rgba(255,255,255,0.1)">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong>压屏字幕：</strong>
+            <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px">
+              <input type="checkbox" id="ugc-sub-enabled" ${subEnabled ? "checked" : ""} /> 启用字幕（取消即无字幕干净版）
+            </label>
+            <select id="ugc-sub-size" class="select-sm" title="字幕字号">
+              <option value="large" ${(subCfg.size || "large") === "large" ? "selected" : ""}>字号：大 (54px)</option>
+              <option value="medium" ${subCfg.size === "medium" ? "selected" : ""}>字号：中 (48px)</option>
+              <option value="small" ${subCfg.size === "small" ? "selected" : ""}>字号：小 (38px)</option>
+            </select>
+            <select id="ugc-sub-pos" class="select-sm" title="字幕位置">
+              <option value="bottom" ${(subCfg.position || "bottom") === "bottom" ? "selected" : ""}>位置：底部居中</option>
+              <option value="lower_third" ${subCfg.position === "lower_third" ? "selected" : ""}>位置：中下部防遮挡</option>
+              <option value="center" ${subCfg.position === "center" ? "selected" : ""}>位置：画面居中</option>
+              <option value="top" ${subCfg.position === "top" ? "selected" : ""}>位置：顶部居中</option>
+            </select>
+            <select id="ugc-sub-style" class="select-sm" title="字幕样式">
+              <option value="bold_outline" ${(subCfg.style || "bold_outline") === "bold_outline" ? "selected" : ""}>样式：粗体白字黑描边</option>
+              <option value="yellow_outline" ${subCfg.style === "yellow_outline" ? "selected" : ""}>样式：粗体黄字黑描边</option>
+              <option value="box" ${subCfg.style === "box" ? "selected" : ""}>样式：粗体白字黑底条</option>
+            </select>
+            <button type="button" class="btn btn-sm" data-save-subs="${esc(video.productId)}|${esc(video.videoNo)}">保存字幕</button>
+            <button type="button" class="btn btn-sm" data-download-srt="${esc(video.productId)}|${esc(video.videoNo)}">下载 .srt</button>
+          </div>
+          ${clipSubRows}
+        </div>
+      </div>`;
+    })()}
     }
     ${
       mergedUrl
@@ -442,6 +507,9 @@ function renderMatrixView() {
         : ""
     }
     <div class="clips-grid">${clipsHtml || `<div class="empty-state">尚未配置镜头表</div>`}</div>`;
+}
+
+function renderCreators() {
   const q = state.search.trim().toLowerCase();
   const creators = Object.values(state.summary.creators).filter(
     (c) => !q || `${c.creatorId} ${c.name} ${c.appearance} ${c.personaNote}`.toLowerCase().includes(q),
@@ -626,12 +694,14 @@ document.addEventListener("click", async (ev) => {
   const assembleBtn = ev.target.closest("[data-assemble]");
   if (assembleBtn) {
     const [product_id, video_no] = assembleBtn.getAttribute("data-assemble").split("|");
+    const auto_subtitles = document.getElementById("ugc-sub-enabled")?.checked ?? true;
     const subtitle_size = document.getElementById("ugc-sub-size")?.value || "large";
     const subtitle_position = document.getElementById("ugc-sub-pos")?.value || "bottom";
     const subtitle_style = document.getElementById("ugc-sub-style")?.value || "bold_outline";
+    const bgm_volume = Number(document.getElementById("ugc-bgm-vol")?.value || 0.2);
     await triggerAction(
       "assemble_video",
-      { product_id, video_no, subtitle_size, subtitle_position, subtitle_style },
+      { product_id, video_no, auto_subtitles, subtitle_size, subtitle_position, subtitle_style, bgm_volume },
       `合成 ${product_id} ${video_no}`
     );
     return;
@@ -639,10 +709,89 @@ document.addEventListener("click", async (ev) => {
   const bgmBtn = ev.target.closest("[data-bgm]");
   if (bgmBtn) {
     const [product_id, video_no] = bgmBtn.getAttribute("data-bgm").split("|");
-    await triggerAction("generate_bgm", { product_id, video_no }, `生成 ${video_no} 配乐 BGM`);
+    const bgm_style = document.getElementById("ugc-bgm-style")?.value || "upbeat_acoustic";
+    const bgm_prompt = document.getElementById("ugc-bgm-prompt")?.value?.trim() || "";
+    await triggerAction("generate_bgm", { product_id, video_no, bgm_style, bgm_prompt }, `生成 ${video_no} 配乐 BGM`);
     return;
   }
-
+  const bgmSelectBtn = ev.target.closest("[data-bgm-select]");
+  if (bgmSelectBtn) {
+    const [product_id, video_no, take_id] = bgmSelectBtn.getAttribute("data-bgm-select").split("|");
+    const bgm_volume = Number(document.getElementById("ugc-bgm-vol")?.value || 0.2);
+    await triggerAction("manage_bgm", { product_id, video_no, bgm_mode: "select", take_id, bgm_volume }, `切换 ${video_no} BGM`);
+    return;
+  }
+  const bgmToggleBtn = ev.target.closest("[data-bgm-toggle]");
+  if (bgmToggleBtn) {
+    const [product_id, video_no, target] = bgmToggleBtn.getAttribute("data-bgm-toggle").split("|");
+    const bgm_volume = Number(document.getElementById("ugc-bgm-vol")?.value || 0.2);
+    await triggerAction(
+      "manage_bgm",
+      { product_id, video_no, bgm_mode: "toggle", bgm_enabled: target === "on", bgm_volume },
+      target === "on" ? `开启 ${video_no} BGM` : `静音 ${video_no} BGM`
+    );
+    return;
+  }
+  const bgmUploadBtn = ev.target.closest("[data-bgm-upload]");
+  if (bgmUploadBtn) {
+    const [product_id, video_no] = bgmUploadBtn.getAttribute("data-bgm-upload").split("|");
+    const bgm_audio = window.prompt("粘贴自有/客户指定 BGM 音频直链 URL（支持 MP3/WAV）：", "");
+    if (bgm_audio && bgm_audio.trim()) {
+      await triggerAction("manage_bgm", { product_id, video_no, bgm_mode: "upload", bgm_audio: bgm_audio.trim() }, `绑定 ${video_no} 自有 BGM`);
+    }
+    return;
+  }
+  const saveSubsBtn = ev.target.closest("[data-save-subs]");
+  if (saveSubsBtn) {
+    const [product_id, video_no] = saveSubsBtn.getAttribute("data-save-subs").split("|");
+    const auto_subtitles = document.getElementById("ugc-sub-enabled")?.checked ?? true;
+    const subtitle_size = document.getElementById("ugc-sub-size")?.value || "large";
+    const subtitle_position = document.getElementById("ugc-sub-pos")?.value || "bottom";
+    const subtitle_style = document.getElementById("ugc-sub-style")?.value || "bold_outline";
+    const clip_subtitles = {};
+    document.querySelectorAll("[data-clip-sub-input]").forEach((el) => {
+      clip_subtitles[el.getAttribute("data-clip-sub-input")] = el.value;
+    });
+    await triggerAction(
+      "manage_subtitles",
+      { product_id, video_no, auto_subtitles, subtitle_size, subtitle_position, subtitle_style, clip_subtitles },
+      `保存 ${video_no} 字幕配置`
+    );
+    return;
+  }
+  const srtBtn = ev.target.closest("[data-download-srt]");
+  if (srtBtn) {
+    const [product_id, video_no] = srtBtn.getAttribute("data-download-srt").split("|");
+    const inputs = [...document.querySelectorAll("[data-clip-sub-input]")];
+    const fmt = (s) => {
+      const ms = Math.max(0, Math.round(s * 1000));
+      const h = String(Math.floor(ms / 3600000)).padStart(2, "0");
+      const m = String(Math.floor((ms % 3600000) / 60000)).padStart(2, "0");
+      const sc = String(Math.floor((ms % 60000) / 1000)).padStart(2, "0");
+      const r = String(ms % 1000).padStart(3, "0");
+      return `${h}:${m}:${sc},${r}`;
+    };
+    const vKey = state.selectedVideoKey;
+    const vDoc = vKey ? state.videoCache.get(vKey) : null;
+    let cur = 0;
+    const lines = [];
+    inputs.forEach((el) => {
+      const cid = el.getAttribute("data-clip-sub-input");
+      const c = vDoc?.clips?.[cid];
+      const act = c?.takes?.find((t) => t.takeId === c.activeTakeId) || c?.takes?.[c.takes.length - 1];
+      const dur = Number(act?.qc?.probe?.durationSec || act?.durationSeconds || c?.durationSeconds || 5);
+      const txt = (el.value || "").trim();
+      if (txt) lines.push(`${lines.length + 1}\n${fmt(cur)} --> ${fmt(cur + dur)}\n${txt}`);
+      cur += dur;
+    });
+    const blob = new Blob([lines.join("\n\n")], { type: "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `${product_id}_${video_no}.srt`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+    return;
+  }
   const otioBtn = ev.target.closest("[data-export-otio]");
   if (otioBtn) {
     const [product_id, video_no] = otioBtn.getAttribute("data-export-otio").split("|");
