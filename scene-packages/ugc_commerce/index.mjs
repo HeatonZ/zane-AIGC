@@ -9,8 +9,8 @@
  *   produce_clip / render_video / select_take / upscale_clip
  * - 音色/配乐与合片交付：synthesize_voice / generate_bgm / assemble_video / export_editing_plan
  */
-import { assembleVideo, exportEditingPlan } from "./lib/actions/assemble.mjs";
-import { generateBgm, synthesizeVoice } from "./lib/actions/audio.mjs";
+import { assembleVideo, exportEditingPlan, manageSubtitles } from "./lib/actions/assemble.mjs";
+import { generateBgm, manageBgm, synthesizeVoice } from "./lib/actions/audio.mjs";
 import {
   deleteCreator,
   generateCreatorAnchor,
@@ -58,6 +58,8 @@ export default function createPackage(framework) {
     upscale_clip: (ctx) => upscaleClip(ctx),
     synthesize_voice: (ctx) => synthesizeVoice(ctx),
     generate_bgm: (ctx) => generateBgm(ctx),
+    manage_bgm: (ctx) => manageBgm(ctx),
+    manage_subtitles: (ctx) => manageSubtitles(ctx),
     assemble_video: (ctx) => assembleVideo(ctx),
     export_editing_plan: (ctx) => exportEditingPlan(ctx),
   };

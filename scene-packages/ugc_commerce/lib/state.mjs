@@ -127,8 +127,17 @@ export function createEmptyVideo(productId, videoNo) {
     clipOrder: [],
     clips: {},
     bgm: null,
+    bgmTakes: [],
+    activeBgmId: null,
+    bgmEnabled: true,
+    bgmVolume: 0.2,
+    subtitleConfig: {
+      enabled: true,
+      size: "large",
+      position: "bottom",
+      style: "bold_outline",
+    },
     mergedFile: null,
-    mergedAt: null,
     mergedClips: [],
     mergedQc: null,
     lastEditingPlan: null,
@@ -178,6 +187,43 @@ export function resolveActiveClipKeyframe(clip) {
     ? clip.keyframeTakes.find((t) => t && t.takeId === clip.activeKeyframeTakeId)
     : null;
   return active || clip.keyframeTakes[clip.keyframeTakes.length - 1] || null;
+}
+
+export function listBgmTakes(video) {
+  if (!video || typeof video !== "object") return [];
+  if (Array.isArray(video.bgmTakes) && video.bgmTakes.length) {
+    return video.bgmTakes.filter((t) => t && t.audio);
+  }
+  if (video.bgm?.audio) {
+    return [
+      {
+        takeId: video.bgm.takeId || "bgm_legacy",
+        audio: video.bgm.audio,
+        prompt: video.bgm.prompt || "",
+        stylePreset: video.bgm.stylePreset || "upbeat_acoustic",
+        durationSeconds: Number(video.bgm.durationSeconds || video.targetSeconds || 24),
+        source: video.bgm.source || "generated",
+        sceneRunId: video.bgm.sceneRunId || null,
+        createdAt: video.bgm.createdAt || video.updatedAt || null,
+      },
+    ];
+  }
+  return [];
+}
+
+export function resolveActiveBgmTake(video) {
+  if (!video || typeof video !== "object") return null;
+  if (video.bgmEnabled === false) return null;
+  const takes = listBgmTakes(video);
+  if (!takes.length) return null;
+  if (video.activeBgmId === null && Array.isArray(video.bgmTakes) && video.bgmTakes.length) {
+    return null;
+  }
+  if (video.activeBgmId) {
+    const hit = takes.find((t) => t.takeId === video.activeBgmId);
+    if (hit) return hit;
+  }
+  return takes[takes.length - 1] || null;
 }
 
 export function resolveActiveClipTake(clip) {
@@ -253,8 +299,11 @@ export function summarizeVideo(video, { productName = "", creatorName = "" } = {
     clipCount: order.length,
     keyframeCount,
     completedClipCount,
-    hasBgm: Boolean(video.bgm?.audio),
-    bgmUrl: mediaUrlOf(video.bgm?.audio),
+    hasBgm: Boolean(resolveActiveBgmTake(video)?.audio),
+    bgmEnabled: video.bgmEnabled !== false,
+    bgmTakeCount: listBgmTakes(video).length,
+    bgmUrl: mediaUrlOf(resolveActiveBgmTake(video)?.audio),
+    subtitleEnabled: video.subtitleConfig?.enabled !== false,
     mergedFile: video.mergedFile || null,
     mergedAt: video.mergedAt || null,
     updatedAt: video.updatedAt || null,

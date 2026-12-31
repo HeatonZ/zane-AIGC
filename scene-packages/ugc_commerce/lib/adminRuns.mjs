@@ -25,6 +25,8 @@ const ACTION_META = {
   upscale_clip: { label: "超分增强", stage: "首帧+参考 I2V" },
   synthesize_voice: { label: "生成音色/配音", stage: "音频与成片" },
   generate_bgm: { label: "生成配乐", stage: "音频与成片" },
+  manage_bgm: { label: "管理配乐 BGM", stage: "音频与成片" },
+  manage_subtitles: { label: "管理压屏字幕", stage: "音频与成片" },
   assemble_video: { label: "合成成片", stage: "音频与成片" },
   export_editing_plan: { label: "导出剪辑工程", stage: "音频与成片" },
 };

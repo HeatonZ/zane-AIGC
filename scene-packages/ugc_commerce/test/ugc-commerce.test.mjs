@@ -482,5 +482,63 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     expect(musicCall.inputValues.lyrics).toBe("[Instrumental]");
     expect(musicCall.inputValues.duration_seconds).toBe(24);
     expect(musicCall.inputValues.duration).toBeUndefined();
+
+    // 验证 BGM 多版保留、切版、上传与静音纯人声切换
+    const bgmRes2 = await pkg.run({
+      action: "generate_bgm",
+      inputs: { product_id: "cup_01", video_no: "v01", bgm_style: "warm_lofi" },
+    });
+    expect(bgmRes2.outputs.bgmTakes).toHaveLength(2);
+    const selBgm = await pkg.run({
+      action: "manage_bgm",
+      inputs: { product_id: "cup_01", video_no: "v01", bgm_mode: "select", take_id: bgmRes.outputs.takeId, bgm_volume: 0.25 },
+    });
+    expect(selBgm.outputs.activeBgm.takeId).toBe(bgmRes.outputs.takeId);
+    expect(selBgm.outputs.bgmVolume).toBe(0.25);
+
+    const upBgm = await pkg.run({
+      action: "manage_bgm",
+      inputs: { product_id: "cup_01", video_no: "v01", bgm_mode: "upload", bgm_audio: "/custom/brand_bgm.wav" },
+    });
+    expect(upBgm.outputs.bgmTakes).toHaveLength(3);
+    expect(upBgm.outputs.activeBgm.source).toBe("uploaded");
+
+    await pkg.run({
+      action: "manage_bgm",
+      inputs: { product_id: "cup_01", video_no: "v01", bgm_mode: "toggle", bgm_enabled: false },
+    });
+    const dryAsm = await pkg.run({
+      action: "assemble_video",
+      inputs: { product_id: "cup_01", video_no: "v01" },
+    });
+    expect(dryAsm.outputs.bgm.applied).toBe(false);
+
+    // 验证独立字幕改字、无字幕干净版与 .srt 输出
+    const subRes = await pkg.run({
+      action: "manage_subtitles",
+      inputs: {
+        product_id: "cup_01",
+        video_no: "v01",
+        auto_subtitles: true,
+        subtitle_size: "large",
+        subtitle_position: "lower_third",
+        subtitle_style: "yellow_outline",
+        clip_subtitles: { c01: "12小时持久锁冷！" },
+      },
+    });
+    expect(subRes.outputs.clipSubtitles.c01).toBe("12小时持久锁冷！");
+    expect(subRes.outputs.srt).toContain("12小时持久锁冷！");
+    expect(subRes.outputs.srt).toContain("-->");
+
+    exportCalls.length = 0;
+    const styledAsm = await pkg.run({
+      action: "assemble_video",
+      inputs: { product_id: "cup_01", video_no: "v01" },
+    });
+    expect(styledAsm.outputs.subtitleStyle.position).toBe("lower_third");
+    expect(styledAsm.outputs.subtitleStyle.color).toBe("#FFE44D");
+    const styledEp = exportCalls.find((c) => c.kind === "episode-video");
+    expect(styledEp.overlays[0].text).toBe("12小时持久锁冷！");
+    expect(styledEp.overlays[0].type).toBe("ugc_caption");
   });
 });

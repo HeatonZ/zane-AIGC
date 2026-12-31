@@ -66,6 +66,8 @@
           "upscale_clip",
           "synthesize_voice",
           "generate_bgm",
+          "manage_bgm",
+          "manage_subtitles",
           "assemble_video",
           "export_editing_plan"
         ],
@@ -330,14 +332,53 @@
         "defaultValue": "1"
       },
       {
+        "key": "bgm_style",
+        "type": "select",
+        "label": "BGM 风格预设（generate_bgm 时选用）",
+        "required": false,
+        "options": [
+          "upbeat_acoustic",
+          "energetic_pop",
+          "warm_lofi",
+          "minimal_piano",
+          "tech_modern"
+        ],
+        "defaultValue": "upbeat_acoustic"
+      },
+      {
         "key": "bgm_prompt",
         "type": "textarea",
-        "label": "BGM 风格描述（可选，默认轻快生活化 UGC 背景音乐）",
+        "label": "BGM 自定义风格描述（可选，填了优先于预设风格）",
         "required": false
       },
       {
+        "key": "bgm_mode",
+        "type": "select",
+        "label": "BGM 管理动作（manage_bgm 时使用：select 切版 / upload 绑定自有音频 / toggle 开关 / clear 清空）",
+        "required": false,
+        "options": [
+          "select",
+          "upload",
+          "toggle",
+          "clear"
+        ],
+        "defaultValue": "toggle"
+      },
+      {
+        "key": "bgm_audio",
+        "type": "text",
+        "label": "自有/客户指定 BGM 音频直链 URL（manage_bgm 且 bgm_mode=upload 时填写）",
+        "required": false
+      },
+      {
+        "key": "use_bgm",
+        "type": "boolean",
+        "label": "合片时混入 BGM（默认 true；关闭可 2 秒导出纯人声干声版）",
+        "required": false,
+        "defaultValue": true
+      },
+      {
         "key": "bgm_volume",
-        "type": "number",
         "label": "BGM 混音音量（0.05–0.60，默认 0.20，轻衬人声不压口播）",
         "required": false,
         "defaultValue": 0.2,
@@ -387,6 +428,12 @@
           "box"
         ],
         "defaultValue": "bold_outline"
+      },
+      {
+        "key": "clip_subtitles",
+        "type": "json",
+        "label": "逐镜独立字幕文本（manage_subtitles 时使用，留空则沿用口播台词；格式 {\"c01\":\"第一镜短字幕\",\"c02\":\"第二镜卖点字幕\"}）",
+        "required": false
       },
       {
         "key": "overlays",
