@@ -882,7 +882,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
   /** 结果画廊：在当前场景包内直接展示产出。 */
   function resultGallery(packageRunId: string, emptyHint?: string, live?: boolean) {
     return <ServiceResultGallery key={packageRunId} packageRunId={packageRunId} emptyHint={emptyHint} live={live}
-      videoControls={Boolean(selectedSegment && activePackage?.presentation?.workspace?.multiTurn)} />;
+      videoControls />;
   }
 
   /** 嵌入各场景包自身头部的轻量积分/账号胶囊：不占独立导航栏。 */

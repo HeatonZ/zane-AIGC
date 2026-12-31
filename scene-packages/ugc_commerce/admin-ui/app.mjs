@@ -293,13 +293,38 @@ function renderMatrixView() {
     </div>`;
 }
 
-function renderVideoDetail(video) {
   const order = Array.isArray(video.clipOrder) ? video.clipOrder : Object.keys(video.clips || {});
   const mergedUrl = toMediaUrl(video.mergedFile);
+  const bgmUrl = toMediaUrl(video.bgm?.audio);
   const creatorSummary = Object.values(state.summary.creators).find((c) => c.creatorId === video.creatorId);
   const voiceBadge = creatorSummary?.hasVoice
     ? `<span class="pill pill-ok">口播跟随人物音色（${esc(creatorSummary.name)}）</span>`
     : `<span class="pill">人物未锁音色 · 口播默认 H3 原生</span>`;
+
+  // 计算像素规格（优先读实测 probe，回退按 ratio + 1MP 估算）
+  const mergedProbe = video.mergedQc?.probe;
+  const ratioDefaultPx = { "9:16": "768×1344", "16:9": "1344×768", "3:4": "896×1152", "1:1": "1024×1024" }[video.ratio || "9:16"] || "768×1344";
+  const resBadge = mergedProbe?.width && mergedProbe?.height
+    ? `${mergedProbe.width}×${mergedProbe.height}`
+    : `≈${ratioDefaultPx} (1MP)`;
+
+  // 计算整条视频预计总消耗与待生成消耗（首帧 0.05 + 视频 0.35 + 外轨配音 0.02 + BGM 0.05）
+  let estTotalCredits = 0;
+  let estRemainingCredits = 0;
+  for (const cid of order) {
+    const c = video.clips?.[cid];
+    if (!c) continue;
+    const hasKf = Array.isArray(c.keyframeTakes) && c.keyframeTakes.length > 0;
+    const hasVid = Array.isArray(c.takes) && c.takes.length > 0;
+    const needsVo = (c.creatorInFrame === false || ["product_demo", "demo", "comparison"].includes(String(c.role || "").toLowerCase())) && Boolean(String(c.spokenLine || "").trim());
+    estTotalCredits += 0.05 + 0.35 + (needsVo ? 0.02 : 0);
+    if (!hasKf) estRemainingCredits += 0.05;
+    if (!hasVid) estRemainingCredits += 0.35;
+    if (needsVo && !c.voiceTrack?.audio) estRemainingCredits += 0.02;
+  }
+  estTotalCredits += 0.05; // 含 BGM
+  if (!bgmUrl) estRemainingCredits += 0.05;
+  const costText = `预计整条总消耗 ≈ ${estTotalCredits.toFixed(2)} 积分（含首帧/视频/配音/BGM）；剩余待生成 ≈ ${estRemainingCredits.toFixed(2)} 积分`;
 
   const clipsHtml = order
     .map((cid) => {
@@ -311,6 +336,8 @@ function renderVideoDetail(video) {
       const activeTake = takes.find((t) => t.takeId === clip.activeTakeId) || takes[takes.length - 1] || null;
       const kfUrl = toMediaUrl(activeKf?.image);
       const vidUrl = toMediaUrl(activeTake?.video);
+      const clipProbe = activeTake?.qc?.probe;
+      const clipPx = clipProbe?.width && clipProbe?.height ? `${clipProbe.width}×${clipProbe.height}` : ratioDefaultPx;
 
       const takeSwitchBtns = takes.length > 1
         ? takes
@@ -325,7 +352,7 @@ function renderVideoDetail(video) {
         <article class="clip-card">
           <div class="clip-head">
             <strong>${esc(cid)} · ${esc(ROLE_LABELS[clip.role] || clip.role)}</strong>
-            <span class="pill">${clip.durationSeconds || 5}s</span>
+            <span class="pill">${clip.durationSeconds || 5}s · ${esc(clipPx)}</span>
           </div>
           <div class="pill-row">
             <span class="pill pill-accent">首帧+参考 I2V</span>
@@ -339,14 +366,15 @@ function renderVideoDetail(video) {
             </div>
             <div class="media-slot">
               <div class="media-slot-label">采纳出片</div>
-              ${vidUrl ? `<video src="${esc(vidUrl)}" controls preload="metadata"></video>` : `<div class="media-empty">未出视频</div>`}
+              ${vidUrl ? `<video src="${esc(vidUrl)}" controls playsinline preload="metadata"></video>` : `<div class="media-empty">未出视频</div>`}
             </div>
           </div>
           ${clip.visualBrief ? `<div class="clip-text">${esc(clip.visualBrief)}</div>` : ""}
-          ${clip.spokenLine ? `<div class="clip-line">口播：“${esc(clip.spokenLine)}”</div>` : ""}
+          ${clip.spokenLine ? `<div class="clip-line">口播/画外音：“${esc(clip.spokenLine)}”</div>` : ""}
           <div class="clip-actions">
             <button type="button" class="btn btn-sm" data-run-kf="${esc(video.productId)}|${esc(video.videoNo)}|${esc(cid)}">重抽首帧</button>
             <button type="button" class="btn btn-sm" data-run-clip="${esc(video.productId)}|${esc(video.videoNo)}|${esc(cid)}">首帧+参考出片</button>
+            ${vidUrl ? `<a class="btn btn-sm" href="${esc(vidUrl)}" download="${esc(video.productId)}_${esc(video.videoNo)}_${esc(cid)}.mp4">下载单镜 MP4</a>` : ""}
             ${takeSwitchBtns}
           </div>
         </article>`;
@@ -358,33 +386,47 @@ function renderVideoDetail(video) {
       <div>
         <h2>${esc(video.productId)} · ${esc(video.videoNo)} — ${esc(video.title)}</h2>
         <div class="pill-row">
-          <span class="pill">${esc(video.ratio || "9:16")}</span>
+          <span class="pill">${esc(video.ratio || "9:16")} · ${esc(resBadge)}</span>
           <span class="pill">目标 ≤${video.targetSeconds || 24}s</span>
           ${video.hookAngle ? `<span class="pill pill-accent">Hook：${esc(video.hookAngle)}</span>` : ""}
           ${voiceBadge}
         </div>
+        <div class="item-sub" style="margin-top:6px">${esc(costText)}</div>
       </div>
       <div class="clip-actions">
+        <button type="button" class="btn btn-sm" data-bgm="${esc(video.productId)}|${esc(video.videoNo)}">生成配乐 BGM</button>
         <button type="button" class="btn btn-sm" data-assemble="${esc(video.productId)}|${esc(video.videoNo)}">合成 30 秒成片</button>
         <button type="button" class="btn btn-sm" data-export-otio="${esc(video.productId)}|${esc(video.videoNo)}">导出 .otio 工程</button>
       </div>
     </div>
     ${
+      bgmUrl
+        ? `<div class="merged-box" style="margin-bottom:10px">
+             <audio src="${esc(bgmUrl)}" controls preload="metadata" style="width:260px"></audio>
+             <div>
+               <div><strong>已配置背景音乐 BGM</strong></div>
+               <div class="item-sub">${esc(video.bgm?.durationSeconds || 24)}s · <a href="${esc(bgmUrl)}" download="${esc(video.productId)}_${esc(video.videoNo)}_bgm.wav">下载 BGM</a></div>
+             </div>
+           </div>`
+        : ""
+    }
+    ${
       mergedUrl
         ? `<div class="merged-box">
-             <video src="${esc(mergedUrl)}" controls preload="metadata"></video>
+             <video src="${esc(mergedUrl)}" controls playsinline preload="metadata"></video>
              <div>
-               <div><strong>30 秒成片已合成</strong></div>
+               <div><strong>30 秒成片已合成（${esc(resBadge)}）</strong></div>
                <div class="item-sub">合成时间：${esc(formatTime(video.mergedAt))}</div>
                <div class="item-sub">镜头：${esc((video.mergedClips || []).join(" → "))}</div>
+               <div class="clip-actions" style="margin-top:8px">
+                 <a class="btn btn-sm btn-primary" href="${esc(mergedUrl)}" download="${esc(video.productId)}_${esc(video.videoNo)}_final.mp4">下载成片 MP4</a>
+                 <a class="btn btn-sm" href="${esc(mergedUrl)}" target="_blank" rel="noreferrer">新标签打开直链</a>
+               </div>
              </div>
            </div>`
         : ""
     }
     <div class="clips-grid">${clipsHtml || `<div class="empty-state">尚未配置镜头表</div>`}</div>`;
-}
-
-function renderCreatorsView() {
   const q = state.search.trim().toLowerCase();
   const creators = Object.values(state.summary.creators).filter(
     (c) => !q || `${c.creatorId} ${c.name} ${c.appearance} ${c.personaNote}`.toLowerCase().includes(q),
@@ -572,7 +614,14 @@ document.addEventListener("click", async (ev) => {
     await triggerAction("assemble_video", { product_id, video_no }, `合成 ${product_id} ${video_no}`);
     return;
   }
+  const bgmBtn = ev.target.closest("[data-bgm]");
+  if (bgmBtn) {
+    const [product_id, video_no] = bgmBtn.getAttribute("data-bgm").split("|");
+    await triggerAction("generate_bgm", { product_id, video_no }, `生成 ${video_no} 配乐 BGM`);
+    return;
+  }
 
+  const assembleBtn = ev.target.closest("[data-assemble]");
   const otioBtn = ev.target.closest("[data-export-otio]");
   if (otioBtn) {
     const [product_id, video_no] = otioBtn.getAttribute("data-export-otio").split("|");

@@ -470,5 +470,17 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     expect(epCall.dubTracks).toHaveLength(1);
     expect(epCall.dubTracks[0].startSec).toBe(0);
     expect(epCall.overlays).toHaveLength(2);
+
+    // 验证 generate_bgm 使用 music_minimax_music3 的真实字段（caption / lyrics / duration_seconds）
+    sceneCalls.length = 0;
+    const bgmRes = await pkg.run({
+      action: "generate_bgm",
+      inputs: { product_id: "cup_01", video_no: "v01" },
+    });
+    expect(bgmRes.outputs.previewUrl).toContain("/bgm/");
+    const musicCall = sceneCalls.find((c) => c.scene === "music");
+    expect(musicCall.inputValues.lyrics).toBe("[Instrumental]");
+    expect(musicCall.inputValues.duration_seconds).toBe(24);
+    expect(musicCall.inputValues.duration).toBeUndefined();
   });
 });
