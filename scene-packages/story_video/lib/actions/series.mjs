@@ -68,6 +68,9 @@ function applySeriesFields(doc, inputs) {
   if (inputs.voice !== undefined && String(inputs.voice).trim()) {
     doc.voice = String(inputs.voice).trim();
   }
+  if (inputs.voice_reference_text !== undefined) {
+    doc.voice_reference_text = String(inputs.voice_reference_text ?? "").trim();
+  }
   const incomingVoiceInstruct = inputs.voice_instruct !== undefined ? String(inputs.voice_instruct ?? "").trim() : "";
   const isDefaultVoiceInput = incomingVoiceInstruct === DEFAULT_VOICE_INSTRUCT;
   if (incomingVoiceInstruct && !(inputs.style_preset && isDefaultVoiceInput)) {

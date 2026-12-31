@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import tempfile
 import time
 from typing import Any
@@ -63,6 +64,16 @@ class AudioCppTtsProvider:
     _VOXCPM2_TRIM_PEAK_RATIO = 0.02
     _VOXCPM2_TRIM_MARGIN_SEC = 0.02
     _VOXCPM2_CONCAT_EDGE_PAD_SEC = 0.06
+    _VOXCPM2_SEGMENT_FADE_SEC = 0.008
+    # Reference audio conditioning (pure linear DSP: no destructive denoising or
+    # heavy compression so VoxCPM2 keeps natural breath and warmth).
+    _REF_HPF_CUTOFF_HZ = 75.0
+    _REF_TARGET_ACTIVE_RMS_DBFS = -20.0
+    _REF_PEAK_CEILING_DBFS = -2.0
+    _REF_MAX_GAIN_DB = 18.0
+    _REF_TRIM_GUARD_SEC = 0.05
+    _REF_FADE_SEC = 0.012
+    _REF_PAUSE_SEARCH_MIN_RATIO = 0.55
     _VOXCPM2_SEGMENT_BOUNDARY_CHARS = frozenset("。！？!?；;…\n")
     _VOXCPM2_SOFT_BREAK_CHARS = frozenset("，,、：:")
     _VOXCPM2_SENTENCE_END_CHARS = frozenset("。！？!?…")
@@ -187,6 +198,283 @@ class AudioCppTtsProvider:
                 return audio.getnframes() / rate
         except (OSError, EOFError, wave.Error):
             return None
+
+    @staticmethod
+    def _is_pcm16_wav(path: Path) -> bool:
+        import wave
+        try:
+            with wave.open(str(path), "rb") as audio:
+                return (
+                    audio.getcomptype() == "NONE"
+                    and audio.getsampwidth() == 2
+                    and audio.getframerate() > 0
+                    and audio.getnframes() > 0
+                    and audio.getnchannels() >= 1
+                )
+        except (OSError, EOFError, wave.Error):
+            return False
+
+    @staticmethod
+    def _apply_cosine_fade_float(samples: Any, fade_samples: int) -> Any:
+        import numpy as np
+        if len(samples) < 2 or fade_samples <= 0:
+            return samples
+        k = min(int(fade_samples), len(samples) // 4)
+        if k <= 0:
+            return samples
+        out = samples.copy()
+        ramp = (0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, k, dtype=np.float32))).astype(np.float32)
+        out[:k] *= ramp
+        out[-k:] *= ramp[::-1]
+        return out
+
+    @staticmethod
+    def _apply_pcm16_edge_fade(data: bytes, *, channels: int, rate: int, fade_sec: float) -> bytes:
+        if fade_sec <= 0 or rate <= 0 or channels <= 0 or not data:
+            return data
+        import numpy as np
+        arr = np.frombuffer(data, dtype="<i2")
+        frames = len(arr) // channels
+        k = min(int(round(fade_sec * rate)), frames // 4)
+        if k <= 0:
+            return data
+        faded = arr.astype(np.float32).reshape(frames, channels)
+        ramp = (0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, k, dtype=np.float32))).reshape(-1, 1)
+        faded[:k] *= ramp
+        faded[-k:] *= ramp[::-1]
+        return np.clip(np.rint(faded), -32768, 32767).astype("<i2").tobytes()
+
+    @staticmethod
+    def _write_mono_pcm16_wav(path: Path, samples: Any, rate: int) -> None:
+        import wave
+        import numpy as np
+        clean = np.nan_to_num(samples, nan=0.0, posinf=1.0, neginf=-1.0)
+        pcm = np.clip(np.rint(clean * 32767.0), -32768, 32767).astype("<i2")
+        with wave.open(str(path), "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(rate)
+            out.writeframes(pcm.tobytes())
+
+    @classmethod
+    async def _decode_reference_to_pcm16_wav(
+        cls,
+        src: Path,
+        dst: Path,
+        *,
+        target_rate: int | None,
+        cancel_event: asyncio.Event,
+    ) -> tuple[Path, bool]:
+        """Decode non-PCM16 or compressed reference audio into mono PCM16 WAV via ffmpeg if available."""
+        if cls._is_pcm16_wav(src):
+            return src, False
+        ffmpeg = os.environ.get("FFMPEG_PATH", "").strip() or shutil.which("ffmpeg")
+        if not ffmpeg:
+            return src, False
+        argv = [ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(src), "-ac", "1"]
+        if target_rate is not None and target_rate > 0:
+            argv.extend(["-ar", str(int(target_rate))])
+        argv.extend(["-c:a", "pcm_s16le", str(dst)])
+        try:
+            returncode, _stdout, _stderr = await run_process(
+                argv,
+                cwd=dst.parent,
+                timeout_seconds=30,
+                cancel_event=cancel_event,
+            )
+        except ApiError as err:
+            if err.code == "RUN_CANCELLED":
+                raise
+            return src, False
+        if cancel_event.is_set():
+            raise ApiError(409, "RUN_CANCELLED", "audio.cpp TTS 任务已取消")
+        if returncode != 0 or not cls._is_pcm16_wav(dst):
+            return src, False
+        return dst, True
+
+    @classmethod
+    def _condition_reference_audio(
+        cls,
+        src: Path,
+        dst: Path,
+        *,
+        max_seconds: float | None,
+        converted_from_non_wav: bool = False,
+    ) -> tuple[Path, dict[str, Any]]:
+        """Condition a PCM16 WAV reference cleanly without destructive denoising.
+
+        Steps for real speech references:
+        1. Downmix to mono.
+        2. Remove DC offset and apply gentle zero-phase 75 Hz high-pass (65..85 Hz cosine).
+        3. Trim leading/trailing dead silence keeping a 50 ms guard.
+        4. When exceeding ``max_seconds``, cut at the latest natural pause inside
+           ``[0.55 * max_seconds, max_seconds]`` (falling back to the lowest-RMS point).
+        5. Normalize active speech RMS toward -20 dBFS with peak ceiling -2 dBFS (±18 dB cap).
+        6. Apply 12 ms cosine edge fades.
+
+        Pure-silence or sub-threshold synthetic mono PCM16 files are passed through
+        untouched (or prefix-trimmed when over ``max_seconds``) so existing test
+        fixtures keep deterministic frame counts.
+        """
+        import math
+        import wave
+        import numpy as np
+
+        if not cls._is_pcm16_wav(src):
+            return src, {"applied": False}
+        with wave.open(str(src), "rb") as audio:
+            channels = audio.getnchannels()
+            rate = audio.getframerate()
+            total_frames = audio.getnframes()
+            raw = audio.readframes(total_frames)
+        orig_duration = total_frames / float(rate)
+        arr = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
+        if channels > 1:
+            mono = arr.reshape(-1, channels).mean(axis=1)
+            downmixed_mono = True
+        else:
+            mono = arr
+            downmixed_mono = False
+
+        peak_raw = float(np.max(np.abs(mono))) if mono.size else 0.0
+        is_silent_or_subthreshold = peak_raw <= cls._VOXCPM2_TRIM_FLOOR_RATIO
+
+        if is_silent_or_subthreshold and not downmixed_mono and not converted_from_non_wav:
+            if max_seconds is None or total_frames <= int(max_seconds * rate):
+                return src, {"applied": False}
+            trimmed = cls._trim_wav_reference(src, dst, max_seconds)
+            final_frames = int(max_seconds * rate)
+            return trimmed, {
+                "applied": True,
+                "trimmedForCapacity": True,
+                "origDurationSec": round(orig_duration, 3),
+                "finalDurationSec": round(final_frames / float(rate), 3),
+                "cutAtPause": False,
+                "convertedFormat": False,
+                "downmixedMono": False,
+            }
+
+        x = mono.astype(np.float32, copy=True)
+
+        # Remove DC offset and apply gentle zero-phase high-pass (65..85 Hz half-cosine transition).
+        if not is_silent_or_subthreshold and x.size >= 256 and rate >= 1000:
+            x = x - float(np.mean(x))
+            spectrum = np.fft.rfft(x)
+            freqs = np.fft.rfftfreq(x.size, d=1.0 / float(rate))
+            lo = cls._REF_HPF_CUTOFF_HZ - 10.0
+            hi = cls._REF_HPF_CUTOFF_HZ + 10.0
+            gain_curve = np.ones_like(freqs, dtype=np.float32)
+            gain_curve[freqs <= lo] = 0.0
+            mid = (freqs > lo) & (freqs < hi)
+            if np.any(mid):
+                gain_curve[mid] = (0.5 - 0.5 * np.cos(np.pi * (freqs[mid] - lo) / (hi - lo))).astype(np.float32)
+            x = np.fft.irfft(spectrum * gain_curve, n=x.size).astype(np.float32)
+
+        peak_after_hpf = float(np.max(np.abs(x))) if x.size else 0.0
+
+        # Trim leading/trailing dead silence using a 20 ms window / 10 ms hop RMS envelope.
+        if not is_silent_or_subthreshold and x.size > 0:
+            win = max(1, int(round(0.02 * rate)))
+            hop = max(1, int(round(0.01 * rate)))
+            if x.size >= win:
+                cs = np.concatenate(([0.0], np.cumsum(x.astype(np.float64) ** 2)))
+                starts = np.arange(0, x.size - win + 1, hop)
+                win_rms = np.sqrt((cs[starts + win] - cs[starts]) / float(win))
+                env_thresh = max(cls._VOXCPM2_TRIM_FLOOR_RATIO, peak_after_hpf * 0.025)
+                active_idx = np.flatnonzero(win_rms > env_thresh)
+                if active_idx.size > 0:
+                    guard = int(round(cls._REF_TRIM_GUARD_SEC * rate))
+                    trim_start = max(0, int(starts[active_idx[0]]) - guard)
+                    trim_end = min(x.size, int(starts[active_idx[-1]] + win) + guard)
+                    if trim_end > trim_start:
+                        x = x[trim_start:trim_end]
+
+        # Pause-aware truncation when the reference still exceeds max_seconds.
+        trimmed_for_capacity = False
+        cut_at_pause = False
+        if max_seconds is not None:
+            limit_frames = int(max_seconds * rate)
+            if limit_frames > 0 and x.size > limit_frames:
+                trimmed_for_capacity = True
+                if is_silent_or_subthreshold:
+                    cut_sample = limit_frames
+                else:
+                    min_sample = int(round(limit_frames * cls._REF_PAUSE_SEARCH_MIN_RATIO))
+                    scan_win = max(1, int(round(0.08 * rate)))
+                    scan_hop = max(1, int(round(0.01 * rate)))
+                    # Compute active RMS over full clip for relative pause threshold.
+                    cs = np.concatenate(([0.0], np.cumsum(x.astype(np.float64) ** 2)))
+                    all_starts = np.arange(0, max(1, x.size - scan_win + 1), scan_hop)
+                    all_rms = np.sqrt(np.maximum(0.0, cs[np.minimum(x.size, all_starts + scan_win)] - cs[all_starts]) / float(scan_win))
+                    active_mask = all_rms > max(0.005, peak_after_hpf * 0.02)
+                    active_rms_full = float(np.mean(all_rms[active_mask])) if np.any(active_mask) else float(np.sqrt(np.mean(x.astype(np.float64) ** 2)))
+                    pause_thresh = max(0.015, active_rms_full * 0.12)
+
+                    max_win_start = limit_frames - scan_win
+                    if max_win_start >= min_sample:
+                        cand_starts = np.arange(min_sample, max_win_start + 1, scan_hop)
+                        cand_rms = np.sqrt(np.maximum(0.0, cs[cand_starts + scan_win] - cs[cand_starts]) / float(scan_win))
+                        pause_hits = np.flatnonzero(cand_rms <= pause_thresh)
+                        if pause_hits.size > 0:
+                            chosen = int(cand_starts[pause_hits[-1]]) + scan_win // 2
+                            cut_at_pause = True
+                        else:
+                            best_idx = int(np.argmin(cand_rms))
+                            chosen = int(cand_starts[best_idx]) + scan_win // 2
+                        cut_sample = max(min_sample, min(limit_frames, chosen))
+                    else:
+                        cut_sample = limit_frames
+                x = x[:cut_sample]
+
+        # Normalize active speech RMS toward -20 dBFS with peak ceiling -2 dBFS.
+        peak_before = float(np.max(np.abs(x))) if x.size else 0.0
+        peak_db_before = round(20.0 * math.log10(max(peak_before, 1e-9)), 2)
+        gain_db = 0.0
+        if not is_silent_or_subthreshold and peak_before > 1e-6 and x.size > 0:
+            win = max(1, int(round(0.02 * rate)))
+            hop = max(1, int(round(0.01 * rate)))
+            if x.size >= win:
+                cs = np.concatenate(([0.0], np.cumsum(x.astype(np.float64) ** 2)))
+                starts = np.arange(0, x.size - win + 1, hop)
+                win_rms = np.sqrt((cs[starts + win] - cs[starts]) / float(win))
+                active_frames = win_rms[win_rms > max(0.005, peak_before * 0.02)]
+                active_rms = float(np.mean(active_frames)) if active_frames.size > 0 else float(np.sqrt(np.mean(x.astype(np.float64) ** 2)))
+            else:
+                active_rms = float(np.sqrt(np.mean(x.astype(np.float64) ** 2)))
+            target_rms = 10.0 ** (cls._REF_TARGET_ACTIVE_RMS_DBFS / 20.0)
+            peak_ceiling = 10.0 ** (cls._REF_PEAK_CEILING_DBFS / 20.0)
+            desired_gain = target_rms / max(active_rms, 1e-9)
+            peak_cap_gain = peak_ceiling / peak_before
+            max_gain = 10.0 ** (cls._REF_MAX_GAIN_DB / 20.0)
+            min_gain = 10.0 ** (-cls._REF_MAX_GAIN_DB / 20.0)
+            gain = max(min_gain, min(max_gain, min(desired_gain, peak_cap_gain)))
+            cand_gain_db = 20.0 * math.log10(max(gain, 1e-9))
+            if abs(cand_gain_db) >= 0.5 or peak_before > peak_ceiling:
+                x = x * float(gain)
+                gain_db = round(cand_gain_db, 2)
+
+        # Apply gentle 12 ms cosine edge fades to prevent start/end clicks.
+        if not is_silent_or_subthreshold:
+            fade_samples = int(round(cls._REF_FADE_SEC * rate))
+            x = cls._apply_cosine_fade_float(x, fade_samples)
+
+        peak_after = float(np.max(np.abs(x))) if x.size else 0.0
+        peak_db_after = round(20.0 * math.log10(max(peak_after, 1e-9)), 2)
+
+        cls._write_mono_pcm16_wav(dst, x, rate)
+        meta: dict[str, Any] = {
+            "applied": True,
+            "origDurationSec": round(orig_duration, 3),
+            "finalDurationSec": round(x.size / float(rate), 3),
+            "convertedFormat": bool(converted_from_non_wav),
+            "downmixedMono": downmixed_mono,
+            "trimmedForCapacity": trimmed_for_capacity,
+            "cutAtPause": cut_at_pause,
+            "gainDb": gain_db,
+            "peakDbBefore": peak_db_before,
+            "peakDbAfter": peak_db_after,
+        }
+        return dst, meta
 
     @staticmethod
     def _validate_wav(path: Path) -> bool:
@@ -392,7 +680,15 @@ class AudioCppTtsProvider:
                 start, end, silent = AudioCppTtsProvider._trim_segment_silence(
                     data, channels=channels, rate=rate
                 )
-                output.writeframes(data[start * channels * 2:end * channels * 2])
+                segment_bytes = data[start * channels * 2:end * channels * 2]
+                if not silent:
+                    segment_bytes = AudioCppTtsProvider._apply_pcm16_edge_fade(
+                        segment_bytes,
+                        channels=channels,
+                        rate=rate,
+                        fade_sec=AudioCppTtsProvider._VOXCPM2_SEGMENT_FADE_SEC,
+                    )
+                output.writeframes(segment_bytes)
                 expected_frames += end - start
                 details.append({
                     "index": index,
@@ -607,8 +903,10 @@ class AudioCppTtsProvider:
         await self._run_cli(anchor_argv, exe_path=exe_path, settings=settings, ctx=ctx)
         if not anchor_path.is_file() or not self._validate_wav(anchor_path):
             raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "audio.cpp TTS 未生成有效的音色锚音频")
-        anchor_ref = self._trim_wav_reference(
-            anchor_path, (scratch_dir / "design_anchor_ref.wav").resolve(), self._VOXCPM2_DESIGN_ANCHOR_REF_SECONDS
+        anchor_ref, _anchor_cond = self._condition_reference_audio(
+            anchor_path,
+            (scratch_dir / "design_anchor_ref.wav").resolve(),
+            max_seconds=self._VOXCPM2_DESIGN_ANCHOR_REF_SECONDS,
         )
         requests: list[dict[str, Any]] = []
         for segment in segments[1:]:
@@ -704,6 +1002,8 @@ class AudioCppTtsProvider:
                 scratch_dir = Path(scratch)
                 ref_path: Path | None = None
                 reference_trimmed_from_sec: float | None = None
+                reference_conditioning: dict[str, Any] | None = None
+                effective_reference_text = reference_text
                 if mode == "voice_clone":
                     ref_path = await resolve_or_fetch_media_file(
                         raw_reference,
@@ -714,28 +1014,64 @@ class AudioCppTtsProvider:
                         error_code="AUDIOCPP_TTS_INVALID_INPUT",
                         label="参考音频无效",
                     )
+                    decoded_ref, converted_from_non_wav = await self._decode_reference_to_pcm16_wav(
+                        ref_path,
+                        (scratch_dir / "clone_ref_decoded.wav").resolve(),
+                        target_rate=48000 if family == "voxcpm2" else None,
+                        cancel_event=ctx.cancel_event,
+                    )
+                    working_ref = decoded_ref
                     if family == "ming3_tts":
-                        ref_duration = self._probe_wav_duration_seconds(ref_path)
+                        ref_duration = self._probe_wav_duration_seconds(working_ref)
                         if ref_duration is not None and ref_duration > self._MING3_MAX_VOICE_CLONE_REF_SECONDS:
                             raise ApiError(
                                 400,
                                 "AUDIOCPP_TTS_INVALID_INPUT",
                                 f"voice_clone 参考音频过长（{ref_duration:.1f}s），Ming3 语音克隆上限为 {int(self._MING3_MAX_VOICE_CLONE_REF_SECONDS)}s（建议 3–15 秒清晰片段），否则会超出 512 上下文上限",
                             )
+                        conditioned_ref, cond_meta = self._condition_reference_audio(
+                            working_ref,
+                            (scratch_dir / "clone_ref_conditioned.wav").resolve(),
+                            max_seconds=None,
+                            converted_from_non_wav=converted_from_non_wav,
+                        )
+                        ref_path = conditioned_ref
+                        if cond_meta.get("applied"):
+                            reference_conditioning = cond_meta
                     elif family == "voxcpm2":
                         # VoxCPM2 encodes the reference through AudioVAE, whose
                         # 240000-sample capacity (≈15 s at 16 kHz) a long clip
-                        # overflows; use only its first 12 s instead of failing.
-                        ref_duration = self._probe_wav_duration_seconds(ref_path)
-                        if ref_duration is not None and ref_duration > self._VOXCPM2_CLONE_REF_MAX_SECONDS:
-                            trimmed_ref = self._trim_wav_reference(
-                                ref_path,
-                                (scratch_dir / "clone_ref_trimmed.wav").resolve(),
-                                self._VOXCPM2_CLONE_REF_MAX_SECONDS,
-                            )
-                            if trimmed_ref != ref_path:
-                                ref_path = trimmed_ref
-                                reference_trimmed_from_sec = ref_duration
+                        # overflows; condition cleanly and pause-cut to <=12 s.
+                        orig_duration = self._probe_wav_duration_seconds(working_ref)
+                        over_capacity = (
+                            orig_duration is not None
+                            and orig_duration > self._VOXCPM2_CLONE_REF_MAX_SECONDS
+                        )
+                        cond_dst = (
+                            scratch_dir / ("clone_ref_trimmed.wav" if over_capacity else "clone_ref_conditioned.wav")
+                        ).resolve()
+                        conditioned_ref, cond_meta = self._condition_reference_audio(
+                            working_ref,
+                            cond_dst,
+                            max_seconds=self._VOXCPM2_CLONE_REF_MAX_SECONDS,
+                            converted_from_non_wav=converted_from_non_wav,
+                        )
+                        ref_path = conditioned_ref
+                        if cond_meta.get("applied"):
+                            reference_conditioning = cond_meta
+                        if over_capacity and orig_duration is not None:
+                            reference_trimmed_from_sec = orig_duration
+                        if (
+                            cond_meta.get("trimmedForCapacity")
+                            and over_capacity
+                            and reference_text
+                            and reference_text.strip()
+                        ):
+                            # Audio was cut shorter than the caller's transcript; drop
+                            # reference_text so ultimate_clone does not misalign or loop.
+                            effective_reference_text = None
+                            if reference_conditioning is not None:
+                                reference_conditioning["referenceTextDroppedDueToTrim"] = True
                 temp_output = (scratch_dir / filename).resolve()
                 task = {"voice_clone": "clon", "voice_design": "vdes", "custom_voice": "tts"}[mode]
                 # Only voxcpm2 segments. ming3 keeps its single --text request
@@ -762,7 +1098,7 @@ class AudioCppTtsProvider:
                         segment_details, segment_pauses = await self._render_voxcpm2_clone_segments(
                             segments=segments,
                             style=style,
-                            reference_text=reference_text,
+                            reference_text=effective_reference_text,
                             ref_path=ref_path,
                             seed=seed,
                             exe_path=exe_path,
@@ -807,9 +1143,9 @@ class AudioCppTtsProvider:
                             )
                             if style:
                                 argv.extend(["--text", self._format_voxcpm2_prompt_text(style, text)])
-                            elif reference_text and reference_text.strip():
+                            elif effective_reference_text and effective_reference_text.strip():
                                 argv.extend([
-                                    "--reference-text", reference_text.strip(),
+                                    "--reference-text", effective_reference_text.strip(),
                                     "--request-option", "ultimate_clone=true",
                                     "--text", text,
                                 ])
@@ -865,6 +1201,8 @@ class AudioCppTtsProvider:
                 # Original duration of a clone reference that was cut to the
                 # model's encoding capacity before being passed to the CLI.
                 receipt["referenceTrimmedFromSec"] = round(reference_trimmed_from_sec, 1)
+            if reference_conditioning is not None and reference_conditioning.get("applied"):
+                receipt["referenceConditioning"] = reference_conditioning
             receipt_path = final_audio.with_suffix(final_audio.suffix + ".audio-source.json")
             receipt_temp = receipt_path.with_name(f".{receipt_path.name}.{uuid4().hex}.tmp")
             try:

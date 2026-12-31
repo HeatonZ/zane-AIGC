@@ -93,6 +93,9 @@ describe("audio.cpp voice routing contract", () => {
       expect(tts).toHaveLength(1);
       expect(tts[0].inputValues.mode).toBe(useReference ? "voice_clone" : "voice_design");
       expect(tts[0].inputValues.instruct).toContain("语速偏慢，像朋友聊天");
+      if (useReference) {
+        expect(tts[0].inputValues.instruct).not.toContain("普通话男声");
+      }
       expect(tts[0].inputValues.reference_audio).toEqual(useReference ? [reference] : undefined);
       expect(tts[0].inputValues.voice).toBeUndefined();
       expect(tts[0].inputValues.speaker).toBeUndefined();
@@ -111,10 +114,76 @@ describe("audio.cpp voice routing contract", () => {
       expect(tts).toHaveLength(1);
       expect(tts[0].inputValues.mode).toBe(useReference ? "voice_clone" : "voice_design");
       expect(tts[0].inputValues.instruct).toContain("轻声讲述，语速平缓");
+      if (useReference) {
+        expect(tts[0].inputValues.instruct).not.toContain("普通话男声");
+      }
       expect(tts[0].inputValues.reference_audio).toEqual(useReference ? [reference] : undefined);
       expect(tts[0].inputValues.voice).toBeUndefined();
       expect(tts[0].inputValues.speaker).toBeUndefined();
     }
+  });
+
+  test("voice_clone omits default instruct when voice_reference_text is provided so ultimate_clone activates", async () => {
+    const fw = createMockFramework();
+    const pkg = createPackage(fw);
+    const reference = { assetId: "voice-ref", assetVersion: 1 };
+    await pkg.run({
+      inputs: {
+        story: "第一句故事。第二句故事。",
+        narrative_gate: "off",
+        bgm_mode: "none",
+        images: [{ assetId: "image-1", assetVersion: 1 }],
+        voice_reference: [reference],
+        voice_reference_text: "这是参考音频的准确台词。",
+      },
+    });
+    const tts = fw.sceneCalls.filter((c) => c.scene === "tts");
+    expect(tts).toHaveLength(1);
+    expect(tts[0].inputValues.mode).toBe("voice_clone");
+    expect(tts[0].inputValues.reference_text).toBe("这是参考音频的准确台词。");
+    expect(tts[0].inputValues.instruct).toBeUndefined();
+  });
+
+  test("synthesize_voice inherits voice_reference_text from series and preserves explicit custom instruct", async () => {
+    const fw1 = createMockFramework();
+    const pkg1 = createPackage(fw1);
+    const reference = { assetId: "voice-ref", assetVersion: 1 };
+    await pkg1.run({
+      action: "create_series",
+      inputs: {
+        series: "克隆继承",
+        narrative_gate: "off",
+        bgm_mode: "none",
+        voice_reference: [reference],
+        voice_reference_text: "系列参考台词。",
+      },
+    });
+    await pkg1.run({ action: "create_story", inputs: { series: "克隆继承", episode_no: "1", story: "正文第一句。" } });
+    await pkg1.run({ action: "synthesize_voice", inputs: { series: "克隆继承", episode_no: "1" } });
+    const tts1 = fw1.sceneCalls.filter((c) => c.scene === "tts");
+    expect(tts1).toHaveLength(1);
+    expect(tts1[0].inputValues.reference_text).toBe("系列参考台词。");
+    expect(tts1[0].inputValues.instruct).toBeUndefined();
+
+    const fw2 = createMockFramework();
+    const pkg2 = createPackage(fw2);
+    await pkg2.run({
+      action: "create_series",
+      inputs: {
+        series: "克隆覆盖",
+        narrative_gate: "off",
+        bgm_mode: "none",
+        voice_reference: [reference],
+        voice_reference_text: "系列参考台词。",
+        voice_instruct: "克制冷静，略放慢语速",
+      },
+    });
+    await pkg2.run({ action: "create_story", inputs: { series: "克隆覆盖", episode_no: "1", story: "正文第一句。" } });
+    await pkg2.run({ action: "synthesize_voice", inputs: { series: "克隆覆盖", episode_no: "1" } });
+    const tts2 = fw2.sceneCalls.filter((c) => c.scene === "tts");
+    expect(tts2).toHaveLength(1);
+    expect(tts2[0].inputValues.reference_text).toBe("系列参考台词。");
+    expect(tts2[0].inputValues.instruct).toBe("克制冷静，略放慢语速");
   });
 });
 
@@ -1147,7 +1216,7 @@ describe("story_video v3.6.0 — review_story engineering audit", () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.12.0");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.12.1");
     expect(pkgJson.zaneScenePackage.description).toContain("调用方主导");
     expect(pkgJson.zaneScenePackage.description).not.toContain("内置编剧起稿与自动改稿");
     expect(pkgJson.zaneScenePackage.executors.some((e) => e.key === "story_review" || e.sceneId === "story_logic_review")).toBe(false);

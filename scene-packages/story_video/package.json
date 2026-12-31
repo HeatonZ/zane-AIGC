@@ -1,7 +1,7 @@
 {
   "zaneScenePackage": {
     "title": "故事分镜工坊",
-    "version": "3.12.0",
+    "version": "3.12.1",
     "summary": "纯工具化故事分镜与 Vox 动效工坊：支持结构化镜头卡、角色/场景/道具资产库、跨镜连续性锚定、Vox 原生报刊/纪实拼贴预设与 Remotion 动态图形渲染后端（export_backend=\"vox\"），支持 BGM 侧链闪避、断拍、12 件套拟音与多版本选片。",
     "description": "面向 Agent 与创作者的纯工具化故事分镜与 Vox 动效工坊（纯 Bun + ESM）：\n\n1. 剧情与创作完全由调用方主导：create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED），工坊不做剧情代写、不做赛道写作规范强制校验、也不再设置叙事硬门禁。\n2. 一键直出（create_story_video）：传入文案（或配音）、分镜图/提示词或结构化分镜镜头卡（storyboard_frames）与可选配乐，支持 export_backend=\"ffmpeg\"（默认分镜推拉）或 \"vox\"（原生 Remotion 2.5D 景深/信息图/放大镜/手绘圈/剪贴簿/机制动画/12 件套拟音 + sidechaincompress 侧链混音）合成 MP4，仅返回非阻断的口播与节奏工程提示。\n3. 系列与故事账本（create_series / update_series / create_story / update_story / inspect_story / review_story）：系列级画风锁、Vox 预设（Vox报刊拼贴 / Vox纪实摄影拼贴 / Vox档案拆局）、音色、角色/场景/道具参考图、跨镜连续性与 export_backend 配置一次全系列自动继承；inspect_story 提供单次只读全景进度、vox_spec 摘要与素材清单查询。\n4. 角色/场景/道具资产与版本回滚（generate_assets / manage_assets）：沉淀主角（支持 turnaround 三视图设定页）、场景与关键道具（prop_assets，Vox 模式下自动约束纯净浅暖棚拍底便于透明抠像）基准图，支持按镜精准绑定、防误绑与历史版本回滚。\n5. 逐镜分镜抽卡、运镜与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：每镜支持景别/机位/光影/纵深/微表情动作、上一镜连续性锁与独立运镜，单张分镜图与封面均可独立重抽多版选片，旁白与配乐缓存复用；assemble_story 支持直接消费 vox_spec 并返回 LUFS/真峰值/黑帧数/timings 质检回执。\n6. 默认参数与提示：默认 image_mp=1（走 auto 智能路由，2/4 走本地高清生图）；默认 style_preset 为「电影级叙事分镜」；默认 export_backend 为 ffmpeg（显式传 vox 启用原生 Remotion 渲染）；默认 motion 为 cinematic；默认 audio.cpp voice_design 中文声音描述；招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
     "adminRuns": {
@@ -358,6 +358,13 @@
         "label": "参考音色音频（可选，用于音色克隆）",
         "required": false,
         "maximum": 1
+      },
+      {
+        "key": "voice_reference_text",
+        "type": "textarea",
+        "label": "参考音色对应台词文本（可选；提供后在未覆盖语气指令时自动开启 VoxCPM2 高保真 ultimate_clone）",
+        "required": false,
+        "placeholder": "填写参考音色音频里说出的准确文字（与前 12 秒一致）；留空则走普通音色克隆或可控克隆"
       },
       {
         "key": "image_mp",
@@ -813,6 +820,7 @@
             "voice",
             "voice_instruct",
             "voice_reference",
+            "voice_reference_text",
             "image_mp",
             "image_prompts",
             "storyboard_frames",
@@ -852,6 +860,7 @@
             "voice",
             "voice_instruct",
             "voice_reference",
+            "voice_reference_text",
             "subtitle_position",
             "subtitle_size",
             "subtitle_color",
@@ -893,6 +902,7 @@
             "voice",
             "voice_instruct",
             "voice_reference",
+            "voice_reference_text",
             "subtitle_position",
             "subtitle_size",
             "subtitle_color",
@@ -956,6 +966,7 @@
             "image_mp",
             "voice",
             "voice_instruct",
+            "voice_reference_text",
             "subtitle_position",
             "subtitle_size",
             "subtitle_color",
@@ -1005,6 +1016,7 @@
             "image_mp",
             "voice",
             "voice_instruct",
+            "voice_reference_text",
             "subtitle_position",
             "subtitle_size",
             "subtitle_color",
@@ -1228,6 +1240,7 @@
             "voice",
             "voice_instruct",
             "voice_reference",
+            "voice_reference_text",
             "voice_audio"
           ],
           "requiredFields": [

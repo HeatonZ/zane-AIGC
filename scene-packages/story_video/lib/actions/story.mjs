@@ -90,6 +90,9 @@ function applyStoryFields(doc, seriesDoc, inputs) {
   if (inputs.voice_instruct !== undefined && String(inputs.voice_instruct).trim()) {
     doc.voice_instruct = String(inputs.voice_instruct).trim();
   }
+  if (inputs.voice_reference_text !== undefined) {
+    doc.voice_reference_text = String(inputs.voice_reference_text ?? "").trim();
+  }
   if (inputs.subtitle_position !== undefined && String(inputs.subtitle_position).trim()) {
     doc.subtitle_position = String(inputs.subtitle_position).trim();
   }

@@ -27,6 +27,7 @@ import {
 } from "./state.mjs";
 import {
   resolveEffectiveNegative,
+  resolveAudioCppCloneInstruct,
   resolveAudioCppVoiceInstruct,
 } from "./style_presets.mjs";
 import { evaluateStoryCraft } from "./narrative.mjs";
@@ -63,6 +64,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const uploadedPropAssets = normalizeMediaList(inputs.prop_assets).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const uploadedVoice = normalizeMediaList(inputs.voice_audio).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const voiceRef = normalizeMediaList(inputs.voice_reference).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  const voiceRefText = String(inputs.voice_reference_text ?? "").trim();
   const uploadedBgm = normalizeMediaList(inputs.bgm_audio).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const characterPrompt = String(inputs.character_prompt ?? "").trim();
   const stylePreset = String(inputs.style_preset ?? "").trim();
@@ -108,11 +110,18 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const voxSpec = normalizeVoxSpec(inputs.vox_spec);
   const rawImageMp = String(inputs.image_mp ?? "1").trim();
   const imageMp = VALID_IMAGE_MP.has(rawImageMp) ? rawImageMp : "1";
-  const voiceInstruct = resolveAudioCppVoiceInstruct({
-    voice: inputs.voice,
-    stylePreset,
-    voiceInstruct: inputs.voice_instruct,
-  });
+  const isClone = voiceRef.length > 0;
+  const voiceInstruct = isClone
+    ? resolveAudioCppCloneInstruct({
+        stylePreset,
+        voiceInstruct: inputs.voice_instruct,
+        hasReferenceText: Boolean(voiceRefText),
+      })
+    : resolveAudioCppVoiceInstruct({
+        voice: inputs.voice,
+        stylePreset,
+        voiceInstruct: inputs.voice_instruct,
+      });
 
   if (!uploadedVoice.length && !storyLines.length) {
     throw new Error("请填写「故事文案 / 旁白字幕」，或上传「现成配音音频」");
@@ -148,9 +157,10 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     const fullNarrationText = storyLines.join("\n");
     const ttsInput = {
       text: fullNarrationText,
-      mode: voiceRef.length ? "voice_clone" : "voice_design",
-      instruct: voiceInstruct,
-      ...(voiceRef.length ? { reference_audio: [voiceRef[0]] } : {}),
+      mode: isClone ? "voice_clone" : "voice_design",
+      ...(voiceInstruct ? { instruct: voiceInstruct } : {}),
+      ...(isClone ? { reference_audio: [voiceRef[0]] } : {}),
+      ...(isClone && voiceRefText ? { reference_text: voiceRefText } : {}),
     };
     const res = await runBoundScene(framework, {
       scene: "tts",
