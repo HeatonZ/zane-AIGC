@@ -85,8 +85,24 @@ function splitSubtitleSegments(rawText, maxCueUnits = 16) {
     .map((s) => s.trim())
     .filter(Boolean);
 
-  if (rawParts.length <= 1) return [cleaned];
-
+  if (rawParts.length <= 1) {
+    // 英文/无标点长句按词拆成短条，避免单条挤满 2-3 行
+    const words = cleaned.split(/\s+/).filter(Boolean);
+    if (words.length <= 1) return [cleaned];
+    const wordChunks = [];
+    let cur = "";
+    for (const w of words) {
+      const candidate = cur ? `${cur} ${w}` : w;
+      if (cur && subtitleDisplayUnits(candidate) > maxCueUnits) {
+        wordChunks.push(cur);
+        cur = w;
+      } else {
+        cur = candidate;
+      }
+    }
+    if (cur) wordChunks.push(cur);
+    return wordChunks.length ? wordChunks : [cleaned];
+  }
   const merged = [];
   for (const part of rawParts) {
     const prev = merged[merged.length - 1];
