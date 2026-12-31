@@ -77,13 +77,26 @@ export function resolveClipAudioPlan({ clip, creator, audioModeOverride }) {
     };
   }
 
+  if (spokenLine) {
+    return {
+      effectiveMode: "voiceover",
+      h3Audio: "none",
+      audioReference: creatorVoiceRef,
+      usesAudioTag: false,
+      needsExternalTts: true,
+      voiceSource: creatorVoiceRef
+        ? "creator_voice_clone_vo"
+        : (creator?.voice?.voiceDesign ? "creator_voice_design_vo" : "default_vo"),
+    };
+  }
+
   return {
     effectiveMode: "silent",
     h3Audio: "none",
     audioReference: null,
     usesAudioTag: false,
     needsExternalTts: false,
-    voiceSource: spokenLine ? "voiceover_external_optional" : "none",
+    voiceSource: "none",
   };
 }
 
@@ -123,7 +136,19 @@ export function buildKeyframePrompt({
   if (refLegend.length) {
     parts.push(`【参考图对应关系】${refLegend.join("；")}。严格保持人物五官一致与商品包装外形、配色、比例还原。`);
   }
-
+  const roleKey = String(clip.role || "talking_head").trim().toLowerCase();
+  const roleFramingHint = {
+    hook: "开场钩子镜：近景自然面对镜头，强调第一时间抓人眼球与真实亲近感",
+    talking_head: "中段口播镜：与开场镜拉开景别或微侧角度差异，姿态更舒展自然",
+    cta: "收尾种草镜：与前序口播镜明显区分构图、机位角度或背景光线（如换为偏侧三分构图、半身带环境景深或不同姿态），严禁与开场镜雷同复刻",
+    product_demo: "商品实拍特写镜：聚焦商品主体材质、细节与真实使用动作",
+    demo: "商品实拍特写镜：聚焦商品主体材质、细节与真实使用动作",
+    comparison: "对比实测镜：画面主体清晰突出对比卖点，构图干净利落",
+  }[roleKey];
+  parts.push(`【单镜静态首帧（0.00s 起势画面）】镜头 ${clip.clipId}（${clip.role || "talking_head"}）`);
+  if (roleFramingHint) {
+    parts.push(`景别与差异化要求：${roleFramingHint}。`);
+  }
   parts.push(`【单镜静态首帧（0.00s 起势画面）】镜头 ${clip.clipId}（${clip.role || "talking_head"}）`);
   if (clip.visualBrief) {
     parts.push(`画面内容：${clip.visualBrief}`);
