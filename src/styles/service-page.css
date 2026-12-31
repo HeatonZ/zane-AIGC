@@ -1617,3 +1617,153 @@
   .mtw-stage { border-bottom: 0; }
   .mtw-list, .mtw-timeline { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 }
+
+/* 分步动作工作流（如 UGC 带货 5 步向导：按阶段分组展示中文动作按钮 + 仅显当前所需字段） */
+.sws-action-nav {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+.sws:not(.is-dark) .sws-action-nav {
+  background: #f6f7f4;
+  border-color: #e2e4de;
+}
+.sws-stage-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sws-stage-tab {
+  flex: 1 1 auto;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.03);
+  color: rgba(235, 242, 246, 0.72);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .14s ease, border-color .14s ease, color .14s ease;
+}
+.sws-stage-tab:hover {
+  border-color: color-mix(in srgb, var(--svc-accent, #f97316) 55%, transparent);
+  color: #fff;
+}
+.sws-stage-tab.is-active {
+  background: color-mix(in srgb, var(--svc-accent, #f97316) 20%, transparent);
+  border-color: var(--svc-accent, #f97316);
+  color: #fff;
+}
+.sws:not(.is-dark) .sws-stage-tab {
+  background: #fff;
+  border-color: #dcded8;
+  color: #515853;
+}
+.sws:not(.is-dark) .sws-stage-tab.is-active {
+  background: color-mix(in srgb, var(--svc-accent, #f97316) 14%, #fff);
+  color: #1f2421;
+}
+.sws-action-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sws-action-pill {
+  padding: 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.22);
+  color: rgba(235, 242, 246, 0.8);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all .14s ease;
+}
+.sws-action-pill:hover {
+  border-color: color-mix(in srgb, var(--svc-accent, #f97316) 60%, transparent);
+  color: #fff;
+}
+.sws-action-pill.is-active {
+  background: var(--svc-accent, #f97316);
+  border-color: var(--svc-accent, #f97316);
+  color: #140c08;
+  font-weight: 700;
+}
+.sws:not(.is-dark) .sws-action-pill {
+  background: #fff;
+  border-color: #d7dad3;
+  color: #3a403c;
+}
+.sws:not(.is-dark) .sws-action-pill.is-active {
+  color: #fff;
+}
+.sws-action-guide {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.24);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.sws-action-guide p {
+  margin: 0;
+  color: rgba(235, 242, 246, 0.84);
+}
+.sws-action-cost {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--svc-accent, #f97316) 18%, transparent);
+  border: 1px solid color-mix(in srgb, var(--svc-accent, #f97316) 45%, transparent);
+  color: #ffba82;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.sws:not(.is-dark) .sws-action-guide {
+  background: #edf0ea;
+}
+.sws:not(.is-dark) .sws-action-guide p {
+  color: #2f3631;
+}
+.sws:not(.is-dark) .sws-action-cost {
+  color: #b45309;
+}
+.sws-action-empty {
+  margin: 0;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.14);
+  color: rgba(235, 242, 246, 0.72);
+  font-size: 12.5px;
+  text-align: center;
+}
+.sws-advanced {
+  margin-top: 4px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.02);
+  padding: 8px 10px;
+}
+.sws-advanced summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(235, 242, 246, 0.72);
+  user-select: none;
+}
+.sws-advanced-body {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
