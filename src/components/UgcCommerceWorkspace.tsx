@@ -1,0 +1,1709 @@
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Download, Film, History, Music, Plus, RefreshCw, Sparkles, Subtitles, Trash2, Upload, User, Package } from "lucide-react";
+import type { ServiceRunSummary } from "../features/user-portal/types";
+import { serviceStageLabel } from "../features/user-portal/types";
+import "../styles/ugc-commerce-workspace.css";
+
+interface MediaLike {
+  url?: string;
+  previewUrl?: string;
+  assetId?: string;
+  assetVersion?: number;
+}
+
+interface CreatorSummary {
+  creatorId: string;
+  name: string;
+  appearance?: string;
+  personaNote?: string;
+  anchorCount?: number;
+  activeAnchorId?: string | null;
+  activeAnchorPreview?: string;
+  hasVoice?: boolean;
+  voiceMode?: string;
+  voiceDesign?: string;
+  voicePreview?: string;
+  updatedAt?: string;
+}
+
+interface CreatorDoc {
+  creatorId: string;
+  name: string;
+  appearance?: string;
+  personaNote?: string;
+  anchorTakes?: Array<{ takeId: string; image?: MediaLike | string; source?: string; createdAt?: string }>;
+  activeAnchorId?: string | null;
+  voice?: {
+    referenceAudio?: MediaLike | string | null;
+    voiceDesign?: string;
+    sampleText?: string;
+  };
+}
+
+interface ProductSummary {
+  productId: string;
+  name: string;
+  brand?: string;
+  category?: string;
+  appearanceLock?: string;
+  sellingPoints?: string[];
+  refCount?: number;
+  primaryImagePreview?: string;
+  videoNos?: string[];
+  videoCount?: number;
+  updatedAt?: string;
+}
+
+interface ProductDoc {
+  productId: string;
+  name: string;
+  brand?: string;
+  category?: string;
+  appearanceLock?: string;
+  sellingPoints?: string[];
+  referenceImages?: Array<MediaLike | string>;
+  videoNos?: string[];
+}
+
+interface VideoSummary {
+  videoKey: string;
+  productId: string;
+  productName?: string;
+  videoNo: string;
+  title?: string;
+  creatorId?: string;
+  creatorName?: string;
+  hookAngle?: string;
+  ratio?: string;
+  targetSeconds?: number;
+  plannedSeconds?: number;
+  clipCount?: number;
+  keyframeCount?: number;
+  completedClipCount?: number;
+  hasBgm?: boolean;
+  bgmEnabled?: boolean;
+  bgmTakeCount?: number;
+  subtitleEnabled?: boolean;
+  mergedFile?: MediaLike | string | null;
+  mergedAt?: string | null;
+  updatedAt?: string;
+}
+
+interface ClipDoc {
+  clipId: string;
+  durationSeconds?: number;
+  shotType?: string;
+  visualBrief?: string;
+  spokenLine?: string;
+  subtitleText?: string;
+  audioMode?: string;
+  keyframeTakes?: Array<{ takeId: string; image?: MediaLike | string }>;
+  activeKeyframeTakeId?: string | null;
+  takes?: Array<{ takeId: string; video?: MediaLike | string; durationSeconds?: number }>;
+  activeTakeId?: string | null;
+}
+
+interface BgmTakeDoc {
+  takeId: string;
+  audio?: MediaLike | string;
+  prompt?: string;
+  stylePreset?: string;
+  durationSeconds?: number;
+  source?: string;
+  createdAt?: string;
+}
+
+interface VideoDoc {
+  productId: string;
+  videoNo: string;
+  title?: string;
+  creatorId?: string;
+  hookAngle?: string;
+  setting?: string;
+  ratio?: string;
+  targetSeconds?: number;
+  clipOrder?: string[];
+  clips?: Record<string, ClipDoc>;
+  bgm?: BgmTakeDoc | null;
+  bgmTakes?: BgmTakeDoc[];
+  activeBgmId?: string | null;
+  bgmEnabled?: boolean;
+  bgmVolume?: number;
+  subtitleConfig?: {
+    enabled?: boolean;
+    size?: string;
+    position?: string;
+    style?: string;
+  };
+  mergedFile?: MediaLike | string | null;
+  mergedClips?: string[];
+  mergedAt?: string | null;
+}
+
+interface SummaryDoc {
+  creators?: Record<string, CreatorSummary>;
+  products?: Record<string, ProductSummary>;
+  videos?: Record<string, VideoSummary>;
+  updatedAt?: string;
+}
+
+function mediaUrl(item: MediaLike | string | null | undefined): string {
+  if (!item) return "";
+  if (typeof item === "string") return item.trim();
+  if (item.previewUrl) return item.previewUrl;
+  if (item.url) return item.url;
+  if (item.assetId && item.assetVersion) {
+    return `/api/v1/assets/${encodeURIComponent(item.assetId)}/versions/${item.assetVersion}/content`;
+  }
+  return "";
+}
+
+function formatSrtTime(sec: number): string {
+  const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const s = Math.floor(safe % 60);
+  const ms = Math.round((safe - Math.floor(safe)) * 1000);
+  const pad = (n: number, len = 2) => String(n).padStart(len, "0");
+  return `${pad(h)}:${pad(m)}:${pad(s)},${pad(ms, 3)}`;
+}
+
+function buildSrtText(clips: Array<{ clipId: string; durationSeconds?: number; text: string }>): string {
+  let cursor = 0;
+  const blocks: string[] = [];
+  let idx = 1;
+  for (const c of clips) {
+    const dur = Math.max(1, Number(c.durationSeconds || 5));
+    const text = c.text.trim();
+    if (text) {
+      blocks.push(`${idx}\n${formatSrtTime(cursor)} --> ${formatSrtTime(cursor + dur)}\n${text}`);
+      idx += 1;
+    }
+    cursor += dur;
+  }
+  return blocks.join("\n\n") + (blocks.length ? "\n" : "");
+}
+
+function formatTime(iso?: string | null): string {
+  if (!iso) return "";
+  try {
+    return new Date(iso).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return iso;
+  }
+}
+
+export interface UgcCommerceWorkspaceProps {
+  title: string;
+  badge?: string;
+  accountBar?: ReactNode;
+  packageRuns: ServiceRunSummary[];
+  busy: boolean;
+  readState: <T>(key: string) => Promise<{ key: string; value: T | null; revision: number }>;
+  runAction: (action: string, inputValues: Record<string, unknown>, label?: string) => Promise<boolean>;
+  uploadFiles: (kind: "image" | "audio", files: File[]) => Promise<unknown[]>;
+  onRefreshRuns: () => Promise<void>;
+  renderRunGallery: (packageRunId: string) => ReactNode;
+}
+
+export function UgcCommerceWorkspace({
+  title,
+  badge = "UGC VIDEO STUDIO",
+  accountBar,
+  packageRuns,
+  busy,
+  readState,
+  runAction,
+  uploadFiles,
+  onRefreshRuns,
+  renderRunGallery,
+}: UgcCommerceWorkspaceProps) {
+  const [topTab, setTopTab] = useState<"products" | "creators">("products");
+  const [productSubTab, setProductSubTab] = useState<"produce" | "bgm" | "subtitles" | "history">("produce");
+  const [summary, setSummary] = useState<SummaryDoc>({});
+  const [loading, setLoading] = useState(true);
+  const [localNotice, setLocalNotice] = useState("");
+  const [localError, setLocalError] = useState("");
+  const [actionBusy, setActionBusy] = useState("");
+
+  // Selections
+  const [creatorSearch, setCreatorSearch] = useState("");
+  const [productSearch, setProductSearch] = useState("");
+  const [selectedCreatorKey, setSelectedCreatorKey] = useState("");
+  const [creatingCreator, setCreatingCreator] = useState(false);
+  const [selectedProductKey, setSelectedProductKey] = useState("");
+  const [creatingProduct, setCreatingProduct] = useState(false);
+  const [editingProduct, setEditingProduct] = useState(false);
+  const [selectedVideoKey, setSelectedVideoKey] = useState("");
+  const [creatingVideo, setCreatingVideo] = useState(false);
+
+  // Loaded full docs
+  const [creatorDoc, setCreatorDoc] = useState<CreatorDoc | null>(null);
+  const [productDoc, setProductDoc] = useState<ProductDoc | null>(null);
+  const [videoDoc, setVideoDoc] = useState<VideoDoc | null>(null);
+
+  // Creator form
+  const [cId, setCId] = useState("");
+  const [cName, setCName] = useState("");
+  const [cAppearance, setCAppearance] = useState("");
+  const [cNote, setCNote] = useState("");
+  const [cVoiceDesign, setCVoiceDesign] = useState("");
+  const [cVoiceSample, setCVoiceSample] = useState("");
+  const [cAnchorUploads, setCAnchorUploads] = useState<unknown[]>([]);
+  const [cVoiceUploads, setCVoiceUploads] = useState<unknown[]>([]);
+
+  // Product form
+  const [pId, setPId] = useState("");
+  const [pName, setPName] = useState("");
+  const [pBrand, setPBrand] = useState("");
+  const [pCategory, setPCategory] = useState("");
+  const [pLock, setPLock] = useState("");
+  const [pSellingPoints, setPSellingPoints] = useState("");
+  const [pImageUploads, setPImageUploads] = useState<unknown[]>([]);
+
+  // Video form (create / edit)
+  const [vNo, setVNo] = useState("v01");
+  const [vTitle, setVTitle] = useState("");
+  const [vCreatorId, setVCreatorId] = useState("");
+  const [vHook, setVHook] = useState("");
+  const [vSetting, setVSetting] = useState("");
+  const [vRatio, setVRatio] = useState("9:16");
+  const [vTargetSec, setVTargetSec] = useState(24);
+  const [vVideoMp, setVVideoMp] = useState("2");
+  const [vClipsJson, setVClipsJson] = useState("");
+
+  // BGM form
+  const [bgmEnabled, setBgmEnabled] = useState(true);
+  const [bgmVolume, setBgmVolume] = useState(0.2);
+  const [bgmStyle, setBgmStyle] = useState("upbeat_acoustic");
+  const [bgmPrompt, setBgmPrompt] = useState("");
+  const [bgmUploadUrl, setBgmUploadUrl] = useState("");
+  const [bgmUploadedAudio, setBgmUploadedAudio] = useState<unknown[]>([]);
+
+  // Subtitles form
+  const [subEnabled, setSubEnabled] = useState(true);
+  const [subSize, setSubSize] = useState("large");
+  const [subPosition, setSubPosition] = useState("bottom");
+  const [subStyle, setSubStyle] = useState("bold_outline");
+  const [clipSubs, setClipSubs] = useState<Record<string, string>>({});
+
+  // History filter & expanded run
+  const [historyFilter, setHistoryFilter] = useState<"all" | "running" | "completed" | "failed">("all");
+  const [expandedRunId, setExpandedRunId] = useState("");
+
+  const creatorsList = useMemo(() => {
+    const entries = Object.entries(summary.creators || {});
+    entries.sort((a, b) => String(b[1]?.updatedAt || "").localeCompare(String(a[1]?.updatedAt || "")));
+    const q = creatorSearch.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter(([, c]) =>
+      `${c.creatorId} ${c.name} ${c.appearance || ""}`.toLowerCase().includes(q),
+    );
+  }, [summary.creators, creatorSearch]);
+
+  const productsList = useMemo(() => {
+    const entries = Object.entries(summary.products || {});
+    entries.sort((a, b) => String(b[1]?.updatedAt || "").localeCompare(String(a[1]?.updatedAt || "")));
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter(([, p]) =>
+      `${p.productId} ${p.name} ${p.brand || ""} ${p.category || ""}`.toLowerCase().includes(q),
+    );
+  }, [summary.products, productSearch]);
+
+  const selectedProductSummary = selectedProductKey ? summary.products?.[selectedProductKey] : undefined;
+
+  const productVideos = useMemo(() => {
+    if (!selectedProductSummary) return [];
+    return Object.entries(summary.videos || {})
+      .filter(([, v]) => v.productId === selectedProductSummary.productId)
+      .sort((a, b) => String(a[1].videoNo || "").localeCompare(String(b[1].videoNo || "")));
+  }, [summary.videos, selectedProductSummary]);
+
+  const refreshSummary = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await readState<SummaryDoc>("summary");
+      const next = res.value || {};
+      setSummary(next);
+      setSelectedProductKey(prev => {
+        if (prev && next.products?.[prev]) return prev;
+        return Object.keys(next.products || {})[0] || "";
+      });
+      setSelectedCreatorKey(prev => {
+        if (prev && next.creators?.[prev]) return prev;
+        return Object.keys(next.creators || {})[0] || "";
+      });
+    } catch (e) {
+      setLocalError((e as Error).message || "读取工作区状态失败");
+    } finally {
+      setLoading(false);
+    }
+  }, [readState]);
+
+  useEffect(() => {
+    void refreshSummary();
+  }, [refreshSummary]);
+
+  // Load selected creator full doc
+  useEffect(() => {
+    if (!selectedCreatorKey || creatingCreator) {
+      setCreatorDoc(null);
+      return;
+    }
+    let alive = true;
+    void readState<CreatorDoc>(selectedCreatorKey).then(res => {
+      if (!alive) return;
+      const doc = res.value;
+      setCreatorDoc(doc);
+      if (doc) {
+        setCId(doc.creatorId || "");
+        setCName(doc.name || "");
+        setCAppearance(doc.appearance || "");
+        setCNote(doc.personaNote || "");
+        setCVoiceDesign(doc.voice?.voiceDesign || "");
+        setCVoiceSample(doc.voice?.sampleText || "");
+        setCAnchorUploads([]);
+        setCVoiceUploads([]);
+      }
+    }).catch(() => { /* ignore */ });
+    return () => { alive = false; };
+  }, [selectedCreatorKey, creatingCreator, readState]);
+
+  // Load selected product full doc & pick default video
+  useEffect(() => {
+    if (!selectedProductKey || creatingProduct) {
+      setProductDoc(null);
+      return;
+    }
+    let alive = true;
+    void readState<ProductDoc>(selectedProductKey).then(res => {
+      if (!alive) return;
+      const doc = res.value;
+      setProductDoc(doc);
+      if (doc) {
+        setPId(doc.productId || "");
+        setPName(doc.name || "");
+        setPBrand(doc.brand || "");
+        setPCategory(doc.category || "");
+        setPLock(doc.appearanceLock || "");
+        setPSellingPoints((doc.sellingPoints || []).join("\n"));
+        setPImageUploads([]);
+      }
+    }).catch(() => { /* ignore */ });
+    return () => { alive = false; };
+  }, [selectedProductKey, creatingProduct, readState]);
+
+  useEffect(() => {
+    if (!productVideos.length) {
+      setSelectedVideoKey("");
+      return;
+    }
+    setSelectedVideoKey(prev => (prev && productVideos.some(([k]) => k === prev) ? prev : productVideos[0]![0]));
+  }, [productVideos]);
+
+  // Load selected video full doc
+  const reloadVideoDoc = useCallback(async (vKey: string) => {
+    if (!vKey) {
+      setVideoDoc(null);
+      return;
+    }
+    try {
+      const res = await readState<VideoDoc>(vKey);
+      const doc = res.value;
+      setVideoDoc(doc);
+      if (doc) {
+        setVNo(doc.videoNo || "v01");
+        setVTitle(doc.title || "");
+        setVCreatorId(doc.creatorId || "");
+        setVHook(doc.hookAngle || "");
+        setVSetting(doc.setting || "");
+        setVRatio(doc.ratio || "9:16");
+        setVTargetSec(Number(doc.targetSeconds || 24));
+        setBgmEnabled(doc.bgmEnabled !== false);
+        setBgmVolume(Number(doc.bgmVolume ?? 0.2));
+        const sc = doc.subtitleConfig || {};
+        setSubEnabled(sc.enabled !== false);
+        setSubSize(sc.size || "large");
+        setSubPosition(sc.position || "bottom");
+        setSubStyle(sc.style || "bold_outline");
+        const order = doc.clipOrder || Object.keys(doc.clips || {});
+        const nextSubs: Record<string, string> = {};
+        for (const cid of order) {
+          const clip = doc.clips?.[cid];
+          if (clip) nextSubs[cid] = clip.subtitleText !== undefined && clip.subtitleText !== "" ? clip.subtitleText : (clip.spokenLine || "");
+        }
+        setClipSubs(nextSubs);
+        setVClipsJson(
+          JSON.stringify(
+            order.map(cid => {
+              const c = doc.clips?.[cid];
+              return {
+                clip_id: cid,
+                duration_seconds: c?.durationSeconds || 6,
+                shot_type: c?.shotType || "talking_head",
+                visual_brief: c?.visualBrief || "",
+                spoken_line: c?.spokenLine || "",
+                audio_mode: c?.audioMode || "auto",
+              };
+            }),
+            null,
+            2,
+          ),
+        );
+      }
+    } catch { /* ignore */ }
+  }, [readState]);
+
+  useEffect(() => {
+    if (selectedVideoKey && !creatingVideo) {
+      void reloadVideoDoc(selectedVideoKey);
+    } else if (!selectedVideoKey) {
+      setVideoDoc(null);
+    }
+  }, [selectedVideoKey, creatingVideo, reloadVideoDoc]);
+
+  const isBusy = busy || Boolean(actionBusy);
+
+  async function exec(action: string, inputValues: Record<string, unknown>, label: string, after?: () => Promise<void> | void) {
+    setLocalError("");
+    setLocalNotice("");
+    setActionBusy(label);
+    try {
+      const ok = await runAction(action, inputValues, label);
+      if (ok) {
+        setLocalNotice(`${label}已完成`);
+        await refreshSummary();
+        if (selectedCreatorKey && !creatingCreator) {
+          const r = await readState<CreatorDoc>(selectedCreatorKey).catch(() => null);
+          if (r?.value) setCreatorDoc(r.value);
+        }
+        if (selectedProductKey && !creatingProduct) {
+          const r = await readState<ProductDoc>(selectedProductKey).catch(() => null);
+          if (r?.value) setProductDoc(r.value);
+        }
+        if (selectedVideoKey && !creatingVideo) {
+          await reloadVideoDoc(selectedVideoKey);
+        }
+        if (after) await after();
+      }
+    } catch (e) {
+      setLocalError((e as Error).message || `${label}失败`);
+    } finally {
+      setActionBusy("");
+    }
+  }
+
+  async function handleUpload(kind: "image" | "audio", fileList: FileList | null, onDone: (refs: unknown[]) => void) {
+    if (!fileList?.length) return;
+    setActionBusy(kind === "image" ? "上传图片中…" : "上传音频中…");
+    setLocalError("");
+    try {
+      const refs = await uploadFiles(kind, Array.from(fileList));
+      onDone(refs);
+      setLocalNotice(`已上传 ${refs.length} 个${kind === "image" ? "图片" : "音频"}素材`);
+    } catch (e) {
+      setLocalError((e as Error).message || "上传失败");
+    } finally {
+      setActionBusy("");
+    }
+  }
+
+  function openNewCreator() {
+    setCreatingCreator(true);
+    setCreatorDoc(null);
+    setCId("");
+    setCName("");
+    setCAppearance("");
+    setCNote("");
+    setCVoiceDesign("");
+    setCVoiceSample("");
+    setCAnchorUploads([]);
+    setCVoiceUploads([]);
+  }
+
+  function openNewProduct() {
+    setCreatingProduct(true);
+    setEditingProduct(false);
+    setProductDoc(null);
+    setPId("");
+    setPName("");
+    setPBrand("");
+    setPCategory("");
+    setPLock("");
+    setPSellingPoints("");
+    setPImageUploads([]);
+  }
+
+  function openNewVideo() {
+    const nextIdx = productVideos.length + 1;
+    setCreatingVideo(true);
+    setVNo(`v${String(nextIdx).padStart(2, "0")}`);
+    setVTitle(`${selectedProductSummary?.name || ""} 带货视频 ${nextIdx}`);
+    setVCreatorId(Object.values(summary.creators || {})[0]?.creatorId || "");
+    setVHook("");
+    setVSetting("居家自然窗光环境，手机前置或手持近景实拍，真实生活感背景");
+    setVRatio("9:16");
+    setVTargetSec(24);
+  }
+
+  function downloadSrt() {
+    if (!videoDoc) return;
+    const order = videoDoc.clipOrder || Object.keys(videoDoc.clips || {});
+    const srt = buildSrtText(
+      order.map(cid => ({
+        clipId: cid,
+        durationSeconds: videoDoc.clips?.[cid]?.durationSeconds || 5,
+        text: clipSubs[cid] ?? videoDoc.clips?.[cid]?.subtitleText ?? videoDoc.clips?.[cid]?.spokenLine ?? "",
+      })),
+    );
+    const blob = new Blob([srt], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${videoDoc.productId}_${videoDoc.videoNo}.srt`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const allCreators = useMemo(() => Object.values(summary.creators || {}), [summary.creators]);
+  const bgmTakes = useMemo<BgmTakeDoc[]>(() => {
+    if (!videoDoc) return [];
+    if (Array.isArray(videoDoc.bgmTakes) && videoDoc.bgmTakes.length) return videoDoc.bgmTakes;
+    if (videoDoc.bgm?.audio) return [videoDoc.bgm];
+    return [];
+  }, [videoDoc]);
+
+  const filteredRuns = useMemo(() => {
+    const list = packageRuns.filter(r => {
+      if (historyFilter === "all") return true;
+      if (historyFilter === "running") return ["queued", "running", "waiting_confirm"].includes(r.stage || "");
+      return r.stage === historyFilter;
+    });
+    return list;
+  }, [packageRuns, historyFilter]);
+
+  return (
+    <div className="ugc-shell">
+      <header className="ugc-header">
+        <div className="ugc-brand">
+          <span className="ugc-badge">{badge}</span>
+          <h1 className="ugc-title">{title}</h1>
+        </div>
+
+        <nav className="ugc-top-tabs" role="tablist" aria-label="工作台视图">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={topTab === "products"}
+            className={"ugc-top-tab" + (topTab === "products" ? " is-active" : "")}
+            onClick={() => setTopTab("products")}
+          >
+            <Package size={15} />
+            商品管理
+            <span className="ugc-count-pill">{Object.keys(summary.products || {}).length}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={topTab === "creators"}
+            className={"ugc-top-tab" + (topTab === "creators" ? " is-active" : "")}
+            onClick={() => setTopTab("creators")}
+          >
+            <User size={15} />
+            人物管理
+            <span className="ugc-count-pill">{Object.keys(summary.creators || {}).length}</span>
+          </button>
+        </nav>
+
+        <div className="ugc-header-right">
+          <button
+            type="button"
+            className="ugc-btn ugc-btn-sm"
+            disabled={isBusy}
+            onClick={() => { void refreshSummary(); void onRefreshRuns(); }}
+          >
+            <RefreshCw size={14} />
+            刷新
+          </button>
+          {accountBar}
+        </div>
+      </header>
+
+      {(actionBusy || localNotice || localError) && (
+        <div className="ugc-status-bar">
+          {actionBusy && <div className="ugc-banner is-info">正在执行：{actionBusy}…</div>}
+          {localNotice && <div className="ugc-banner is-good"><span>{localNotice}</span><button type="button" className="ugc-btn ugc-btn-sm" onClick={() => setLocalNotice("")}>关闭</button></div>}
+          {localError && <div className="ugc-banner is-bad"><span>{localError}</span><button type="button" className="ugc-btn ugc-btn-sm" onClick={() => setLocalError("")}>关闭</button></div>}
+        </div>
+      )}
+
+      {/* ==================== 人物管理 ==================== */}
+      {topTab === "creators" && (
+        <div className="ugc-body">
+          <aside className="ugc-sidebar">
+            <div className="ugc-sidebar-head">
+              <h2>全局人物库</h2>
+              <button type="button" className="ugc-btn ugc-btn-primary ugc-btn-sm" disabled={isBusy} onClick={openNewCreator}>
+                <Plus size={14} /> 新建人物
+              </button>
+            </div>
+            <input
+              className="ugc-search"
+              type="search"
+              placeholder="搜索人物名称 / 外观…"
+              value={creatorSearch}
+              onChange={e => setCreatorSearch(e.target.value)}
+            />
+            <div className="ugc-list">
+              {loading && !creatorsList.length && <div className="ugc-empty">加载中…</div>}
+              {!loading && !creatorsList.length && <div className="ugc-empty">还没有人物，点上方「新建人物」开始。</div>}
+              {creatorsList.map(([key, c]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={"ugc-list-item" + (!creatingCreator && selectedCreatorKey === key ? " is-active" : "")}
+                  onClick={() => { setCreatingCreator(false); setSelectedCreatorKey(key); }}
+                >
+                  <div className="ugc-thumb">
+                    {c.activeAnchorPreview ? <img src={c.activeAnchorPreview} alt={c.name} /> : <User size={20} />}
+                  </div>
+                  <div className="ugc-item-meta">
+                    <div className="ugc-item-title">{c.name || c.creatorId}</div>
+                    <div className="ugc-item-sub">{c.appearance || "未填写外观描述"}</div>
+                    <div className="ugc-item-tags">
+                      <span className="ugc-tag">{c.anchorCount || 0} 张锚点图</span>
+                      <span className={"ugc-tag " + (c.hasVoice ? "is-accent" : "")}>{c.hasVoice ? "音色已锁" : "H3 默认音色"}</span>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </aside>
+
+          <main className="ugc-main">
+            {!creatingCreator && !selectedCreatorKey ? (
+              <div className="ugc-empty">请从左侧选择一位人物，或点击「新建人物」创建第一位带货达人。</div>
+            ) : (
+              <>
+                <section className="ugc-card">
+                  <div className="ugc-card-head">
+                    <div>
+                      <h3>{creatingCreator ? "新建全局人物" : `人物档案 · ${creatorDoc?.name || cName || cId}`}</h3>
+                      <p className="ugc-card-sub">人物在全包内全局通用，所有商品视频都可直接选用该人物的锚点脸和锁定音色。</p>
+                    </div>
+                    {!creatingCreator && creatorDoc && (
+                      <button
+                        type="button"
+                        className="ugc-btn ugc-btn-danger ugc-btn-sm"
+                        disabled={isBusy}
+                        onClick={() => {
+                          if (!window.confirm(`确定删除人物「${creatorDoc.name}」吗？`)) return;
+                          void exec("delete_creator", { creator_id: creatorDoc.creatorId }, "删除人物", () => {
+                            setSelectedCreatorKey("");
+                            setCreatorDoc(null);
+                          });
+                        }}
+                      >
+                        <Trash2 size={14} /> 删除人物
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="ugc-form-grid">
+                    <div className="ugc-field">
+                      <label>人物 ID（唯一标识，如 小美）</label>
+                      <input className="ugc-input" value={cId} disabled={!creatingCreator} onChange={e => setCId(e.target.value)} placeholder="例如：小美" />
+                    </div>
+                    <div className="ugc-field">
+                      <label>人物显示名</label>
+                      <input className="ugc-input" value={cName} onChange={e => setCName(e.target.value)} placeholder="例如：小美（居家护肤达人）" />
+                    </div>
+                    <div className="ugc-field is-full">
+                      <label>固定外观与气质（年龄、发型、肤质、日常穿搭）</label>
+                      <textarea className="ugc-textarea" value={cAppearance} onChange={e => setCAppearance(e.target.value)} placeholder="例如：26岁中国女生，齐肩微卷黑发，自然淡妆，米白色针织开衫，温柔亲切居家感" />
+                    </div>
+                    <div className="ugc-field is-full">
+                      <label>口吻与人设备注（可选）</label>
+                      <input className="ugc-input" value={cNote} onChange={e => setCNote(e.target.value)} placeholder="例如：真实闺蜜分享语气，语速自然偏轻快" />
+                    </div>
+                    <div className="ugc-field">
+                      <label>上传真人锚点照（可选，支持多张）</label>
+                      <input type="file" accept="image/*" multiple className="ugc-input" onChange={e => void handleUpload("image", e.target.files, refs => setCAnchorUploads(prev => [...prev, ...refs]))} />
+                      {cAnchorUploads.length > 0 && <span className="ugc-card-sub">已待保存 {cAnchorUploads.length} 张新锚点照</span>}
+                    </div>
+                    <div className="ugc-field">
+                      <label>上传固定参考音色（可选，音频）</label>
+                      <input type="file" accept="audio/*" className="ugc-input" onChange={e => void handleUpload("audio", e.target.files, refs => setCVoiceUploads(refs))} />
+                      {cVoiceUploads.length > 0 && <span className="ugc-card-sub">已上传 1 段参考音频</span>}
+                    </div>
+                    <div className="ugc-field is-full">
+                      <label>AI 音色描述（用于生成固定参考音色，可选）</label>
+                      <input className="ugc-input" value={cVoiceDesign} onChange={e => setCVoiceDesign(e.target.value)} placeholder="例如：25岁女生，自然亲切口语感，语速偏快带笑意" />
+                    </div>
+                  </div>
+
+                  <div className="ugc-actions" style={{ marginTop: 14 }}>
+                    <button
+                      type="button"
+                      className="ugc-btn ugc-btn-primary"
+                      disabled={isBusy || !cId.trim()}
+                      onClick={() => void exec("upsert_creator", {
+                        creator_id: cId.trim(),
+                        creator_name: cName.trim() || cId.trim(),
+                        appearance: cAppearance.trim(),
+                        persona_note: cNote.trim(),
+                        voice_design: cVoiceDesign.trim(),
+                        ...(cAnchorUploads.length ? { anchor_images: cAnchorUploads } : {}),
+                        ...(cVoiceUploads.length ? { voice_audio: cVoiceUploads } : {}),
+                      }, "保存人物档案", () => {
+                        setCreatingCreator(false);
+                        setCAnchorUploads([]);
+                        setCVoiceUploads([]);
+                      })}
+                    >
+                      保存人物档案
+                    </button>
+                    {!creatingCreator && creatorDoc && (
+                      <button
+                        type="button"
+                        className="ugc-btn"
+                        disabled={isBusy}
+                        onClick={() => void exec("generate_creator_anchor", {
+                          creator_id: creatorDoc.creatorId,
+                          appearance: cAppearance.trim(),
+                        }, "AI 生成人物锚点图")}
+                      >
+                        <Sparkles size={14} /> AI 生成新锚点图
+                      </button>
+                    )}
+                  </div>
+                </section>
+
+                {!creatingCreator && creatorDoc && (
+                  <>
+                    <section className="ugc-card">
+                      <div className="ugc-card-head">
+                        <div>
+                          <h3>人物锚点图库（{creatorDoc.anchorTakes?.length || 0}）</h3>
+                          <p className="ugc-card-sub">点击「设为当前」可切换该人物出片时锁定的参考脸。</p>
+                        </div>
+                      </div>
+                      {!creatorDoc.anchorTakes?.length ? (
+                        <div className="ugc-empty">暂无锚点图，可上传生活照或点击上方「AI 生成新锚点图」。</div>
+                      ) : (
+                        <div className="ugc-media-grid">
+                          {creatorDoc.anchorTakes.map(t => {
+                            const url = mediaUrl(t.image);
+                            const active = creatorDoc.activeAnchorId === t.takeId;
+                            return (
+                              <div key={t.takeId} className={"ugc-media-card" + (active ? " is-active" : "")}>
+                                {url && <img src={url} alt={t.takeId} />}
+                                <div className="ugc-media-foot">
+                                  <span>{active ? "当前选用" : t.takeId.slice(0, 10)}</span>
+                                  {!active && (
+                                    <button
+                                      type="button"
+                                      className="ugc-btn ugc-btn-sm"
+                                      disabled={isBusy}
+                                      onClick={() => void exec("select_creator_anchor", {
+                                        creator_id: creatorDoc.creatorId,
+                                        take_id: t.takeId,
+                                      }, "切换人物锚点图")}
+                                    >
+                                      设为当前
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </section>
+
+                    <section className="ugc-card">
+                      <div className="ugc-card-head">
+                        <div>
+                          <h3>人物固定音色锁</h3>
+                          <p className="ugc-card-sub">锁定音色后，该人物的所有口播镜头都会自动保持一致声线；未锁定时默认使用 H3 原生声音。</p>
+                        </div>
+                      </div>
+                      {mediaUrl(creatorDoc.voice?.referenceAudio) && (
+                        <div style={{ marginBottom: 12 }}>
+                          <audio controls src={mediaUrl(creatorDoc.voice?.referenceAudio)} style={{ width: "100%", maxWidth: 420 }} />
+                        </div>
+                      )}
+                      <div className="ugc-form-grid">
+                        <div className="ugc-field is-full">
+                          <label>试听样音台词</label>
+                          <input className="ugc-input" value={cVoiceSample} onChange={e => setCVoiceSample(e.target.value)} placeholder="哈喽大家好，今天来跟你们真实分享一款我最近天天在用的宝藏好物。" />
+                        </div>
+                      </div>
+                      <div className="ugc-actions" style={{ marginTop: 10 }}>
+                        <button
+                          type="button"
+                          className="ugc-btn"
+                          disabled={isBusy || (!cVoiceDesign.trim() && !creatorDoc.voice?.referenceAudio)}
+                          onClick={() => void exec("synthesize_voice", {
+                            creator_id: creatorDoc.creatorId,
+                            voice_design: cVoiceDesign.trim(),
+                            voice_sample_text: cVoiceSample.trim(),
+                          }, "AI 生成人物音色锁")}
+                        >
+                          <Sparkles size={14} /> AI 生成 / 刷新人物音色锁
+                        </button>
+                      </div>
+                    </section>
+                  </>
+                )}
+              </>
+            )}
+          </main>
+        </div>
+      )}
+
+      {/* ==================== 商品管理 ==================== */}
+      {topTab === "products" && (
+        <div className="ugc-body">
+          <aside className="ugc-sidebar">
+            <div className="ugc-sidebar-head">
+              <h2>商品资产库</h2>
+              <button type="button" className="ugc-btn ugc-btn-primary ugc-btn-sm" disabled={isBusy} onClick={openNewProduct}>
+                <Plus size={14} /> 新建商品
+              </button>
+            </div>
+            <input
+              className="ugc-search"
+              type="search"
+              placeholder="搜索商品名 / 品牌 / 类目…"
+              value={productSearch}
+              onChange={e => setProductSearch(e.target.value)}
+            />
+            <div className="ugc-list">
+              {loading && !productsList.length && <div className="ugc-empty">加载中…</div>}
+              {!loading && !productsList.length && <div className="ugc-empty">还没有商品，点上方「新建商品」开始建档。</div>}
+              {productsList.map(([key, p]) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={"ugc-list-item" + (!creatingProduct && selectedProductKey === key ? " is-active" : "")}
+                  onClick={() => {
+                    setCreatingProduct(false);
+                    setEditingProduct(false);
+                    setCreatingVideo(false);
+                    setSelectedProductKey(key);
+                  }}
+                >
+                  <div className="ugc-thumb">
+                    {p.primaryImagePreview ? <img src={p.primaryImagePreview} alt={p.name} /> : <Package size={20} />}
+                  </div>
+                  <div className="ugc-item-meta">
+                    <div className="ugc-item-title">{p.name || p.productId}</div>
+                    <div className="ugc-item-sub">{[p.brand, p.category].filter(Boolean).join(" · ") || p.productId}</div>
+                    <div className="ugc-item-tags">
+                      <span className="ugc-tag">{p.refCount || 0} 张商品图</span>
+                      <span className="ugc-tag is-accent">{p.videoCount || 0} 条视频</span>
+                    </div>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </aside>
+
+          <main className="ugc-main">
+            {(creatingProduct || editingProduct) ? (
+              <section className="ugc-card">
+                <div className="ugc-card-head">
+                  <div>
+                    <h3>{creatingProduct ? "新建商品档案" : `编辑商品 · ${productDoc?.name || pId}`}</h3>
+                    <p className="ugc-card-sub">上传多角度商品实拍图并写清外观硬约束，下面可挂任意多条 30 秒带货视频。</p>
+                  </div>
+                  {editingProduct && (
+                    <button type="button" className="ugc-btn ugc-btn-sm" onClick={() => setEditingProduct(false)}>取消编辑</button>
+                  )}
+                </div>
+
+                <div className="ugc-form-grid">
+                  <div className="ugc-field">
+                    <label>商品 ID（唯一标识）</label>
+                    <input className="ugc-input" value={pId} disabled={!creatingProduct} onChange={e => setPId(e.target.value)} placeholder="例如：vitamin-c-serum" />
+                  </div>
+                  <div className="ugc-field">
+                    <label>商品名称</label>
+                    <input className="ugc-input" value={pName} onChange={e => setPName(e.target.value)} placeholder="例如：早 C 维 C 焕亮精华液" />
+                  </div>
+                  <div className="ugc-field">
+                    <label>品牌（可选）</label>
+                    <input className="ugc-input" value={pBrand} onChange={e => setPBrand(e.target.value)} placeholder="例如：GlowLab" />
+                  </div>
+                  <div className="ugc-field">
+                    <label>类目（可选）</label>
+                    <input className="ugc-input" value={pCategory} onChange={e => setPCategory(e.target.value)} placeholder="例如：护肤精华" />
+                  </div>
+                  <div className="ugc-field is-full">
+                    <label>外观硬约束（瓶身形状、配色、Logo、材质等不可跑偏细节）</label>
+                    <textarea className="ugc-textarea" value={pLock} onChange={e => setPLock(e.target.value)} placeholder="例如：30ml 琥珀色玻璃滴管瓶，白色极简标签印黑色 GlowLab 字样，黑色橡胶滴管头" />
+                  </div>
+                  <div className="ugc-field is-full">
+                    <label>核心卖点（每行一条）</label>
+                    <textarea className="ugc-textarea" value={pSellingPoints} onChange={e => setPSellingPoints(e.target.value)} placeholder={"15% 原型维C不暗沉\n水感质地 3 秒吸收不搓泥\n敏感肌可用"} />
+                  </div>
+                  <div className="ugc-field is-full">
+                    <label>上传商品实拍参考图（支持多张）</label>
+                    <input type="file" accept="image/*" multiple className="ugc-input" onChange={e => void handleUpload("image", e.target.files, refs => setPImageUploads(prev => [...prev, ...refs]))} />
+                    {pImageUploads.length > 0 && <span className="ugc-card-sub">已上传 {pImageUploads.length} 张商品参考图</span>}
+                  </div>
+                </div>
+
+                <div className="ugc-actions" style={{ marginTop: 14 }}>
+                  <button
+                    type="button"
+                    className="ugc-btn ugc-btn-primary"
+                    disabled={isBusy || !pId.trim()}
+                    onClick={() => void exec("upsert_product", {
+                      product_id: pId.trim(),
+                      product_name: pName.trim() || pId.trim(),
+                      brand: pBrand.trim(),
+                      category: pCategory.trim(),
+                      appearance_lock: pLock.trim(),
+                      selling_points: pSellingPoints.split("\n").map(s => s.trim()).filter(Boolean),
+                      ...(pImageUploads.length ? { product_images: pImageUploads } : {}),
+                    }, "保存商品档案", () => {
+                      setCreatingProduct(false);
+                      setEditingProduct(false);
+                      setPImageUploads([]);
+                    })}
+                  >
+                    保存商品档案
+                  </button>
+                </div>
+              </section>
+            ) : !selectedProductSummary ? (
+              <div className="ugc-empty">请从左侧选择一个商品，或点击「新建商品」开始创建带货项目。</div>
+            ) : (
+              <>
+                {/* 商品顶部概览 + 视频条切换 */}
+                <section className="ugc-card">
+                  <div className="ugc-card-head">
+                    <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+                      <div className="ugc-thumb" style={{ width: 56, height: 56 }}>
+                        {selectedProductSummary.primaryImagePreview
+                          ? <img src={selectedProductSummary.primaryImagePreview} alt={selectedProductSummary.name} />
+                          : <Package size={24} />}
+                      </div>
+                      <div>
+                        <h3>{selectedProductSummary.name}</h3>
+                        <p className="ugc-card-sub">
+                          {[selectedProductSummary.brand, selectedProductSummary.category, selectedProductSummary.appearanceLock].filter(Boolean).join(" · ") || selectedProductSummary.productId}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="ugc-actions">
+                      <button type="button" className="ugc-btn ugc-btn-sm" disabled={isBusy} onClick={() => setEditingProduct(true)}>编辑商品</button>
+                      <button
+                        type="button"
+                        className="ugc-btn ugc-btn-danger ugc-btn-sm"
+                        disabled={isBusy}
+                        onClick={() => {
+                          if (!window.confirm(`确定删除商品「${selectedProductSummary.name}」及其视频吗？`)) return;
+                          void exec("delete_product", { product_id: selectedProductSummary.productId, delete_videos: true }, "删除商品", () => {
+                            setSelectedProductKey("");
+                            setSelectedVideoKey("");
+                            setProductDoc(null);
+                            setVideoDoc(null);
+                          });
+                        }}
+                      >
+                        <Trash2 size={14} /> 删除
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="ugc-video-strip">
+                    <span className="ugc-card-sub" style={{ margin: 0 }}>商品视频：</span>
+                    {productVideos.map(([vKey, v]) => (
+                      <button
+                        key={vKey}
+                        type="button"
+                        className={"ugc-video-pill" + (!creatingVideo && selectedVideoKey === vKey ? " is-active" : "")}
+                        onClick={() => { setCreatingVideo(false); setSelectedVideoKey(vKey); }}
+                      >
+                        {v.videoNo} · {v.title || "未命名"} ({v.completedClipCount || 0}/{v.clipCount || 0}镜)
+                      </button>
+                    ))}
+                    <button type="button" className="ugc-btn ugc-btn-sm" disabled={isBusy} onClick={openNewVideo}>
+                      <Plus size={13} /> 新建视频
+                    </button>
+                  </div>
+                </section>
+
+                {/* 商品内 4 大功能子标签页：提交出片 / BGM 管理 / 字幕管理 / 历史记录 */}
+                <section className="ugc-card">
+                  <div className="ugc-subtabs" role="tablist">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={productSubTab === "produce"}
+                      className={"ugc-subtab" + (productSubTab === "produce" ? " is-active" : "")}
+                      onClick={() => setProductSubTab("produce")}
+                    >
+                      <Film size={14} style={{ verticalAlign: -2, marginRight: 5 }} />
+                      提交与出片
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={productSubTab === "bgm"}
+                      className={"ugc-subtab" + (productSubTab === "bgm" ? " is-active" : "")}
+                      onClick={() => setProductSubTab("bgm")}
+                    >
+                      <Music size={14} style={{ verticalAlign: -2, marginRight: 5 }} />
+                      BGM 管理
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={productSubTab === "subtitles"}
+                      className={"ugc-subtab" + (productSubTab === "subtitles" ? " is-active" : "")}
+                      onClick={() => setProductSubTab("subtitles")}
+                    >
+                      <Subtitles size={14} style={{ verticalAlign: -2, marginRight: 5 }} />
+                      字幕管理
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={productSubTab === "history"}
+                      className={"ugc-subtab" + (productSubTab === "history" ? " is-active" : "")}
+                      onClick={() => setProductSubTab("history")}
+                    >
+                      <History size={14} style={{ verticalAlign: -2, marginRight: 5 }} />
+                      历史记录 ({packageRuns.length})
+                    </button>
+                  </div>
+
+                  {/* ---------- 子标签 1：提交与出片 ---------- */}
+                  {productSubTab === "produce" && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 16, marginTop: 14 }}>
+                      {creatingVideo ? (
+                        <div>
+                          <h4 style={{ margin: "0 0 10px" }}>新建商品视频</h4>
+                          <div className="ugc-form-grid">
+                            <div className="ugc-field">
+                              <label>视频编号</label>
+                              <input className="ugc-input" value={vNo} onChange={e => setVNo(e.target.value)} placeholder="v01" />
+                            </div>
+                            <div className="ugc-field">
+                              <label>视频标题</label>
+                              <input className="ugc-input" value={vTitle} onChange={e => setVTitle(e.target.value)} placeholder="早八快速提亮种草版" />
+                            </div>
+                            <div className="ugc-field">
+                              <label>选择出镜人物（全局人物库）</label>
+                              <select className="ugc-select" value={vCreatorId} onChange={e => setVCreatorId(e.target.value)}>
+                                <option value="">不指定人物</option>
+                                {allCreators.map(c => (
+                                  <option key={c.creatorId} value={c.creatorId}>
+                                    {c.name || c.creatorId}（{c.hasVoice ? "已锁音色" : "H3默认音色"}）
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="ugc-field">
+                              <label>画面比例</label>
+                              <select className="ugc-select" value={vRatio} onChange={e => setVRatio(e.target.value)}>
+                                <option value="9:16">9:16 竖屏（抖音/Reels/TikTok）</option>
+                                <option value="16:9">16:9 横屏</option>
+                                <option value="1:1">1:1 方形</option>
+                              </select>
+                            </div>
+                            <div className="ugc-field is-full">
+                              <label>开头钩子 / 卖点切入角度</label>
+                              <input className="ugc-input" value={vHook} onChange={e => setVHook(e.target.value)} placeholder="例如：熬夜黄气脸别再乱涂，这瓶 3 秒吸收不搓泥" />
+                            </div>
+                            <div className="ugc-field is-full">
+                              <label>拍摄环境与光线</label>
+                              <input className="ugc-input" value={vSetting} onChange={e => setVSetting(e.target.value)} />
+                            </div>
+                          </div>
+                          <div className="ugc-actions" style={{ marginTop: 12 }}>
+                            <button
+                              type="button"
+                              className="ugc-btn ugc-btn-primary"
+                              disabled={isBusy || !vNo.trim()}
+                              onClick={() => void exec("create_video", {
+                                product_id: selectedProductSummary.productId,
+                                video_no: vNo.trim(),
+                                title: vTitle.trim(),
+                                creator_id: vCreatorId,
+                                hook_angle: vHook.trim(),
+                                setting: vSetting.trim(),
+                                ratio: vRatio,
+                                target_seconds: vTargetSec,
+                              }, "新建商品视频", () => setCreatingVideo(false))}
+                            >
+                              创建视频
+                            </button>
+                            <button type="button" className="ugc-btn" onClick={() => setCreatingVideo(false)}>取消</button>
+                          </div>
+                        </div>
+                      ) : !videoDoc ? (
+                        <div className="ugc-empty">该商品下还没有视频，点击上方「+ 新建视频」开始制作第一条 30 秒带货短片。</div>
+                      ) : (
+                        <>
+                          {/* 成片预览与下载 */}
+                          {mediaUrl(videoDoc.mergedFile) && (
+                            <div className="ugc-merged-box">
+                              <video src={mediaUrl(videoDoc.mergedFile)} controls playsInline preload="metadata" />
+                              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                                <div style={{ fontSize: 15, fontWeight: 700 }}>30 秒成片已合成</div>
+                                <div className="ugc-card-sub">
+                                  合成时间：{formatTime(videoDoc.mergedAt)} · 镜头数：{(videoDoc.mergedClips || []).length}
+                                </div>
+                                <div className="ugc-item-tags">
+                                  <span className={"ugc-tag " + (videoDoc.bgmEnabled !== false && bgmTakes.length ? "is-accent" : "")}>
+                                    {videoDoc.bgmEnabled !== false && bgmTakes.length ? `BGM 开启 (${Math.round((videoDoc.bgmVolume ?? 0.2) * 100)}%)` : "无 BGM"}
+                                  </span>
+                                  <span className={"ugc-tag " + (videoDoc.subtitleConfig?.enabled !== false ? "is-accent" : "")}>
+                                    {videoDoc.subtitleConfig?.enabled !== false ? "字幕开启" : "无字幕"}
+                                  </span>
+                                </div>
+                                <div className="ugc-actions" style={{ marginTop: 6 }}>
+                                  <a
+                                    className="ugc-btn ugc-btn-primary ugc-btn-sm"
+                                    href={mediaUrl(videoDoc.mergedFile)}
+                                    download={`${videoDoc.productId}_${videoDoc.videoNo}_final.mp4`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                  >
+                                    <Download size={14} /> 下载成片 MP4
+                                  </a>
+                                  <button
+                                    type="button"
+                                    className="ugc-btn ugc-btn-sm"
+                                    disabled={isBusy}
+                                    onClick={() => void exec("export_editing_plan", {
+                                      product_id: videoDoc.productId,
+                                      video_no: videoDoc.videoNo,
+                                    }, "导出剪辑工程 (.otio)")}
+                                  >
+                                    导出 .otio 工程
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* 视频配置与一键提交栏 */}
+                          <div className="ugc-form-grid">
+                            <div className="ugc-field">
+                              <label>视频标题</label>
+                              <input className="ugc-input" value={vTitle} onChange={e => setVTitle(e.target.value)} />
+                            </div>
+                            <div className="ugc-field">
+                              <label>出镜人物</label>
+                              <select className="ugc-select" value={vCreatorId} onChange={e => setVCreatorId(e.target.value)}>
+                                <option value="">不指定人物</option>
+                                {allCreators.map(c => (
+                                  <option key={c.creatorId} value={c.creatorId}>
+                                    {c.name || c.creatorId}（{c.hasVoice ? "已锁音色" : "H3默认音色"}）
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                            <div className="ugc-field">
+                              <label>出片清晰度</label>
+                              <select className="ugc-select" value={vVideoMp} onChange={e => setVVideoMp(e.target.value)}>
+                                <option value="2">2MP · 1080×1920（1080p 自动超分，推荐）</option>
+                                <option value="1">1MP · 768×1344（720p 轻量预览）</option>
+                              </select>
+                            </div>
+                            <div className="ugc-field">
+                              <label>开头钩子</label>
+                              <input className="ugc-input" value={vHook} onChange={e => setVHook(e.target.value)} />
+                            </div>
+                          </div>
+
+                          <div className="ugc-actions">
+                            <button
+                              type="button"
+                              className="ugc-btn"
+                              disabled={isBusy}
+                              onClick={() => void exec("update_video", {
+                                product_id: videoDoc.productId,
+                                video_no: videoDoc.videoNo,
+                                title: vTitle.trim(),
+                                creator_id: vCreatorId,
+                                hook_angle: vHook.trim(),
+                              }, "保存视频配置")}
+                            >
+                              保存配置
+                            </button>
+                            <button
+                              type="button"
+                              className="ugc-btn"
+                              disabled={isBusy}
+                              onClick={() => void exec("generate_keyframes", {
+                                product_id: videoDoc.productId,
+                                video_no: videoDoc.videoNo,
+                              }, "批量生成首帧")}
+                            >
+                              <Sparkles size={14} /> 批量生成首帧
+                            </button>
+                            <button
+                              type="button"
+                              className="ugc-btn ugc-btn-primary"
+                              disabled={isBusy}
+                              onClick={() => void exec("render_video", {
+                                product_id: videoDoc.productId,
+                                video_no: videoDoc.videoNo,
+                                video_mp: Number(vVideoMp),
+                              }, "提交批量出片")}
+                            >
+                              <Film size={14} /> 整条批量出片
+                            </button>
+                            <button
+                              type="button"
+                              className="ugc-btn ugc-btn-primary"
+                              disabled={isBusy}
+                              onClick={() => void exec("assemble_video", {
+                                product_id: videoDoc.productId,
+                                video_no: videoDoc.videoNo,
+                              }, "合成 30 秒成片")}
+                            >
+                              合成成片 MP4
+                            </button>
+                          </div>
+
+                          {/* 分镜卡片区 */}
+                          <div>
+                            <h4 style={{ margin: "0 0 10px" }}>分镜列表（{(videoDoc.clipOrder || []).length} 镜）</h4>
+                            {!(videoDoc.clipOrder || []).length ? (
+                              <div className="ugc-empty">暂无分镜，可展开下方「编辑镜头表」添加镜头。</div>
+                            ) : (
+                              <div className="ugc-clip-grid">
+                                {(videoDoc.clipOrder || []).map(cid => {
+                                  const clip = videoDoc.clips?.[cid];
+                                  if (!clip) return null;
+                                  const activeKf = clip.keyframeTakes?.find(t => t.takeId === clip.activeKeyframeTakeId) || clip.keyframeTakes?.[clip.keyframeTakes.length - 1];
+                                  const activeTake = clip.takes?.find(t => t.takeId === clip.activeTakeId) || clip.takes?.[clip.takes.length - 1];
+                                  const kfUrl = mediaUrl(activeKf?.image);
+                                  const vidUrl = mediaUrl(activeTake?.video);
+                                  return (
+                                    <div key={cid} className="ugc-clip-card">
+                                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                        <strong>{cid} · {clip.durationSeconds || 5}s</strong>
+                                        <span className="ugc-tag">{clip.shotType || "talking_head"}</span>
+                                      </div>
+                                      <div className="ugc-card-sub" style={{ margin: 0 }}>{clip.spokenLine || clip.visualBrief || "无台词"}</div>
+                                      <div className="ugc-clip-media">
+                                        {kfUrl ? <img src={kfUrl} alt={`${cid} 首帧`} /> : <div className="ugc-empty" style={{ padding: 12 }}>未生首帧</div>}
+                                        {vidUrl ? <video src={vidUrl} controls playsInline preload="metadata" /> : <div className="ugc-empty" style={{ padding: 12 }}>未出片</div>}
+                                      </div>
+                                      <div className="ugc-actions">
+                                        <button
+                                          type="button"
+                                          className="ugc-btn ugc-btn-sm"
+                                          disabled={isBusy}
+                                          onClick={() => void exec("generate_keyframe", {
+                                            product_id: videoDoc.productId,
+                                            video_no: videoDoc.videoNo,
+                                            clip_id: cid,
+                                          }, `生成 ${cid} 首帧`)}
+                                        >
+                                          生首帧
+                                        </button>
+                                        <button
+                                          type="button"
+                                          className="ugc-btn ugc-btn-primary ugc-btn-sm"
+                                          disabled={isBusy}
+                                          onClick={() => void exec("produce_clip", {
+                                            product_id: videoDoc.productId,
+                                            video_no: videoDoc.videoNo,
+                                            clip_id: cid,
+                                            video_mp: Number(vVideoMp),
+                                          }, `生成 ${cid} 视频`)}
+                                        >
+                                          出本镜
+                                        </button>
+                                        {vidUrl && (
+                                          <a className="ugc-btn ugc-btn-sm" href={vidUrl} download={`${videoDoc.productId}_${videoDoc.videoNo}_${cid}.mp4`} target="_blank" rel="noreferrer">
+                                            <Download size={12} /> 下载
+                                          </a>
+                                        )}
+                                      </div>
+                                      {Array.isArray(clip.takes) && clip.takes.length > 1 && (
+                                        <div className="ugc-actions">
+                                          <span className="ugc-card-sub" style={{ margin: 0 }}>选片：</span>
+                                          {clip.takes.map((t, idx) => (
+                                            <button
+                                              key={t.takeId}
+                                              type="button"
+                                              className={"ugc-btn ugc-btn-sm" + (activeTake?.takeId === t.takeId ? " ugc-btn-primary" : "")}
+                                              disabled={isBusy}
+                                              onClick={() => void exec("select_take", {
+                                                product_id: videoDoc.productId,
+                                                video_no: videoDoc.videoNo,
+                                                clip_id: cid,
+                                                take_id: t.takeId,
+                                              }, `切换 ${cid} 成片版本`)}
+                                            >
+                                              v{idx + 1}
+                                            </button>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+
+                          <details className="ugc-details">
+                            <summary>高级：编辑 / 批量导入镜头表（JSON）</summary>
+                            <div style={{ marginTop: 10, display: "flex", flexDirection: "column", gap: 8 }}>
+                              <textarea className="ugc-textarea" style={{ minHeight: 140, fontFamily: "monospace", fontSize: 12 }} value={vClipsJson} onChange={e => setVClipsJson(e.target.value)} />
+                              <div className="ugc-actions">
+                                <button
+                                  type="button"
+                                  className="ugc-btn ugc-btn-sm"
+                                  disabled={isBusy}
+                                  onClick={() => void exec("update_video", {
+                                    product_id: videoDoc.productId,
+                                    video_no: videoDoc.videoNo,
+                                    clips: vClipsJson,
+                                  }, "保存镜头表")}
+                                >
+                                  保存镜头表
+                                </button>
+                              </div>
+                            </div>
+                          </details>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ---------- 子标签 2：BGM 管理 ---------- */}
+                  {productSubTab === "bgm" && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 16, marginTop: 14 }}>
+                      {!videoDoc ? (
+                        <div className="ugc-empty">请先在「提交与出片」中创建或选择一条商品视频。</div>
+                      ) : (
+                        <>
+                          <div className="ugc-bgm-row">
+                            <label className="ugc-checkbox">
+                              <input type="checkbox" checked={bgmEnabled} onChange={e => setBgmEnabled(e.target.checked)} />
+                              合片时启用背景音乐（BGM）
+                            </label>
+                            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                              <span className="ugc-card-sub" style={{ margin: 0 }}>音量：{Math.round(bgmVolume * 100)}%</span>
+                              <input type="range" min={0.05} max={0.6} step={0.05} value={bgmVolume} onChange={e => setBgmVolume(Number(e.target.value))} />
+                              <button
+                                type="button"
+                                className="ugc-btn ugc-btn-primary ugc-btn-sm"
+                                disabled={isBusy}
+                                onClick={() => void exec("manage_bgm", {
+                                  product_id: videoDoc.productId,
+                                  video_no: videoDoc.videoNo,
+                                  bgm_mode: "toggle",
+                                  bgm_enabled: bgmEnabled,
+                                  bgm_volume: bgmVolume,
+                                }, "保存 BGM 设置")}
+                              >
+                                保存设置
+                              </button>
+                              <button
+                                type="button"
+                                className="ugc-btn ugc-btn-sm"
+                                disabled={isBusy}
+                                onClick={() => void exec("manage_bgm", {
+                                  product_id: videoDoc.productId,
+                                  video_no: videoDoc.videoNo,
+                                  bgm_mode: "clear",
+                                }, "静音/清空 BGM")}
+                              >
+                                静音清空
+                              </button>
+                            </div>
+                          </div>
+
+                          <div>
+                            <h4 style={{ margin: "0 0 8px" }}>已有 BGM 版本（{bgmTakes.length}）</h4>
+                            {!bgmTakes.length ? (
+                              <div className="ugc-empty">暂无 BGM，可在下方 AI 生成一版，或上传自有音频。</div>
+                            ) : (
+                              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                                {bgmTakes.map((t, idx) => {
+                                  const active = videoDoc.bgmEnabled !== false && (videoDoc.activeBgmId === t.takeId || (!videoDoc.activeBgmId && idx === bgmTakes.length - 1));
+                                  const url = mediaUrl(t.audio);
+                                  return (
+                                    <div key={t.takeId} className={"ugc-bgm-row" + (active ? " is-active" : "")}>
+                                      <div style={{ display: "flex", flexDirection: "column", gap: 4, flex: 1, minWidth: 200 }}>
+                                        <div style={{ fontSize: 13, fontWeight: 600 }}>
+                                          #{idx + 1} · {t.stylePreset || "custom"} {active && <span className="ugc-tag is-accent">当前生效</span>}
+                                        </div>
+                                        <div className="ugc-card-sub" style={{ margin: 0 }}>{t.prompt || t.source || ""}</div>
+                                      </div>
+                                      {url && <audio controls src={url} style={{ height: 34 }} />}
+                                      {!active && (
+                                        <button
+                                          type="button"
+                                          className="ugc-btn ugc-btn-sm"
+                                          disabled={isBusy}
+                                          onClick={() => void exec("manage_bgm", {
+                                            product_id: videoDoc.productId,
+                                            video_no: videoDoc.videoNo,
+                                            bgm_mode: "select",
+                                            take_id: t.takeId,
+                                          }, "切换 BGM 版本")}
+                                        >
+                                          切换使用
+                                        </button>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="ugc-form-grid">
+                            <div className="ugc-field">
+                              <label>AI 生成新 BGM · 风格预设</label>
+                              <select className="ugc-select" value={bgmStyle} onChange={e => setBgmStyle(e.target.value)}>
+                                <option value="upbeat_acoustic">轻快原声吉他（推荐）</option>
+                                <option value="energetic_pop">活力潮流流行</option>
+                                <option value="warm_lofi">温暖治愈 Lo-Fi</option>
+                                <option value="minimal_piano">极简舒缓钢琴</option>
+                                <option value="tech_modern">现代数码电子</option>
+                              </select>
+                            </div>
+                            <div className="ugc-field">
+                              <label>自定义音乐描述（可选，留空走预设）</label>
+                              <input className="ugc-input" value={bgmPrompt} onChange={e => setBgmPrompt(e.target.value)} placeholder="例如：轻快夏日海风吉他，纯音乐无人声" />
+                            </div>
+                          </div>
+                          <div className="ugc-actions">
+                            <button
+                              type="button"
+                              className="ugc-btn ugc-btn-primary"
+                              disabled={isBusy}
+                              onClick={() => void exec("generate_bgm", {
+                                product_id: videoDoc.productId,
+                                video_no: videoDoc.videoNo,
+                                bgm_style: bgmStyle,
+                                ...(bgmPrompt.trim() ? { bgm_prompt: bgmPrompt.trim() } : {}),
+                              }, "AI 生成新 BGM")}
+                            >
+                              <Sparkles size={14} /> AI 生成新 BGM
+                            </button>
+                          </div>
+
+                          <div className="ugc-form-grid" style={{ paddingTop: 10, borderTop: "1px solid rgba(255,255,255,0.07)" }}>
+                            <div className="ugc-field">
+                              <label>上传自有 BGM 音频文件</label>
+                              <input type="file" accept="audio/*" className="ugc-input" onChange={e => void handleUpload("audio", e.target.files, refs => setBgmUploadedAudio(refs))} />
+                            </div>
+                            <div className="ugc-field">
+                              <label>或粘贴自有 BGM 直链 URL</label>
+                              <input className="ugc-input" value={bgmUploadUrl} onChange={e => setBgmUploadUrl(e.target.value)} placeholder="https://..." />
+                            </div>
+                          </div>
+                          <div className="ugc-actions">
+                            <button
+                              type="button"
+                              className="ugc-btn"
+                              disabled={isBusy || (!bgmUploadedAudio.length && !bgmUploadUrl.trim())}
+                              onClick={() => void exec("manage_bgm", {
+                                product_id: videoDoc.productId,
+                                video_no: videoDoc.videoNo,
+                                bgm_mode: "upload",
+                                bgm_audio: bgmUploadedAudio.length ? bgmUploadedAudio : bgmUploadUrl.trim(),
+                              }, "绑定自有 BGM", () => {
+                                setBgmUploadedAudio([]);
+                                setBgmUploadUrl("");
+                              })}
+                            >
+                              <Upload size={14} /> 绑定自有 BGM
+                            </button>
+                            <button
+                              type="button"
+                              className="ugc-btn ugc-btn-primary"
+                              disabled={isBusy}
+                              onClick={() => void exec("assemble_video", {
+                                product_id: videoDoc.productId,
+                                video_no: videoDoc.videoNo,
+                              }, "用当前 BGM 重新合成成片")}
+                            >
+                              重新合成成片
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ---------- 子标签 3：字幕管理 ---------- */}
+                  {productSubTab === "subtitles" && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 16, marginTop: 14 }}>
+                      {!videoDoc ? (
+                        <div className="ugc-empty">请先在「提交与出片」中创建或选择一条商品视频。</div>
+                      ) : (
+                        <>
+                          <div className="ugc-form-grid">
+                            <div className="ugc-field is-full">
+                              <label className="ugc-checkbox">
+                                <input type="checkbox" checked={subEnabled} onChange={e => setSubEnabled(e.target.checked)} />
+                                合片时自动压制大号粗体带货字幕
+                              </label>
+                            </div>
+                            <div className="ugc-field">
+                              <label>字号</label>
+                              <select className="ugc-select" value={subSize} onChange={e => setSubSize(e.target.value)}>
+                                <option value="large">大号 · 54px（带货推荐）</option>
+                                <option value="xlarge">超大 · 64px</option>
+                                <option value="medium">中号 · 42px</option>
+                                <option value="small">小号 · 32px</option>
+                              </select>
+                            </div>
+                            <div className="ugc-field">
+                              <label>字幕位置</label>
+                              <select className="ugc-select" value={subPosition} onChange={e => setSubPosition(e.target.value)}>
+                                <option value="bottom">底部居中（推荐）</option>
+                                <option value="lower_middle">中下黄金位</option>
+                                <option value="top">顶部</option>
+                              </select>
+                            </div>
+                            <div className="ugc-field is-full">
+                              <label>字幕样式</label>
+                              <select className="ugc-select" value={subStyle} onChange={e => setSubStyle(e.target.value)}>
+                                <option value="bold_outline">粗体白字黑描边（UGC 推荐）</option>
+                                <option value="yellow_outline">粗体黄字黑描边（高对比吸睛）</option>
+                                <option value="box">粗体白字半透明黑底条</option>
+                              </select>
+                            </div>
+                          </div>
+
+                          <div>
+                            <h4 style={{ margin: "0 0 8px" }}>逐镜字幕文案</h4>
+                            {!(videoDoc.clipOrder || []).length ? (
+                              <div className="ugc-empty">暂无镜头文案。</div>
+                            ) : (
+                              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                                {(videoDoc.clipOrder || []).map(cid => (
+                                  <div key={cid} className="ugc-sub-row">
+                                    <strong>{cid} ({videoDoc.clips?.[cid]?.durationSeconds || 5}s)</strong>
+                                    <input
+                                      className="ugc-input"
+                                      value={clipSubs[cid] ?? ""}
+                                      onChange={e => setClipSubs(prev => ({ ...prev, [cid]: e.target.value }))}
+                                      placeholder="输入该镜压屏字幕文案…"
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="ugc-actions">
+                            <button
+                              type="button"
+                              className="ugc-btn ugc-btn-primary"
+                              disabled={isBusy}
+                              onClick={() => void exec("manage_subtitles", {
+                                product_id: videoDoc.productId,
+                                video_no: videoDoc.videoNo,
+                                auto_subtitles: subEnabled,
+                                subtitle_size: subSize,
+                                subtitle_position: subPosition,
+                                subtitle_style: subStyle,
+                                clip_subtitles: clipSubs,
+                              }, "保存字幕配置")}
+                            >
+                              保存字幕配置
+                            </button>
+                            <button type="button" className="ugc-btn" disabled={isBusy} onClick={downloadSrt}>
+                              <Download size={14} /> 下载 .srt 字幕
+                            </button>
+                            <button
+                              type="button"
+                              className="ugc-btn ugc-btn-primary"
+                              disabled={isBusy}
+                              onClick={() => void exec("assemble_video", {
+                                product_id: videoDoc.productId,
+                                video_no: videoDoc.videoNo,
+                              }, "用当前字幕重新合成成片")}
+                            >
+                              重新合成成片
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  {/* ---------- 子标签 4：历史记录 ---------- */}
+                  {productSubTab === "history" && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 14 }}>
+                      <div className="ugc-actions">
+                        {(["all", "running", "completed", "failed"] as const).map(f => (
+                          <button
+                            key={f}
+                            type="button"
+                            className={"ugc-btn ugc-btn-sm" + (historyFilter === f ? " ugc-btn-primary" : "")}
+                            onClick={() => setHistoryFilter(f)}
+                          >
+                            {f === "all" ? "全部" : f === "running" ? "进行中" : f === "completed" ? "已完成" : "失败"}
+                          </button>
+                        ))}
+                        <button type="button" className="ugc-btn ugc-btn-sm" onClick={() => void onRefreshRuns()}>
+                          <RefreshCw size={13} /> 刷新列表
+                        </button>
+                      </div>
+
+                      {!filteredRuns.length ? (
+                        <div className="ugc-empty">暂无符合条件的运行记录。</div>
+                      ) : (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                          {filteredRuns.map(run => {
+                            const expanded = expandedRunId === run.packageRunId;
+                            return (
+                              <div key={run.packageRunId} className="ugc-card" style={{ padding: 12 }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                                  <div>
+                                    <div style={{ fontSize: 13, fontWeight: 700 }}>{run.title || run.packageRunId}</div>
+                                    <div className="ugc-card-sub" style={{ margin: "2px 0 0" }}>
+                                      {formatTime(run.createdAt)} · 状态：{serviceStageLabel(run.stage)}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className="ugc-btn ugc-btn-sm"
+                                    onClick={() => setExpandedRunId(expanded ? "" : run.packageRunId)}
+                                  >
+                                    {expanded ? "收起结果" : "查看产出 / 下载"}
+                                  </button>
+                                </div>
+                                {expanded && (
+                                  <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid rgba(255,255,255,0.07)" }}>
+                                    {renderRunGallery(run.packageRunId)}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+              </>
+            )}
+          </main>
+        </div>
+      )}
+    </div>
+  );
+}

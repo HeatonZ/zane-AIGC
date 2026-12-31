@@ -13,6 +13,7 @@ import { MultiTurnWorkspace, segmentScopeValues } from "../components/MultiTurnW
 import { episodeActionIdentity, groupCreateFields, groupEpisodesBySeries, groupSeriesFields, inheritedItems, latestPackageState, nextEpisodeNumber, withEpisodeIdentity, type PackageStateSnapshot } from "../lib/multiTurnLayout";
 import { ServicePage, ServiceQuickStarts, ServiceActionBar, serviceThemeStyle, useBlockAnchor, type ServicePageAction } from "../components/ServicePage";
 import { ServiceWorkspace } from "../components/ServiceWorkspace";
+import { UgcCommerceWorkspace } from "../components/UgcCommerceWorkspace";
 import { formatPoints } from "../lib/contracts/creditUnits";
 import type { MultiTurnStageAction } from "../lib/contracts/domainTypes";
 import { AccountModal } from "./user-portal/AccountModal";
@@ -907,8 +908,63 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
           <button type="button" className="zclient-btn zclient-btn-ghost" onClick={() => void attempt(reconcileUploads)}>核对上传</button>
         </div>
       </section>}
-
-      {activePackage && activePackage.presentation?.layout === "workspace" && activePackage.presentation?.workspace?.reviewWorkbench
+      {activePackage && activePackage.presentation?.layout === "workspace" && activePackage.presentation?.workspace?.ugcStudio
+        ? <div style={themeStyle}>
+            <UgcCommerceWorkspace
+              key={activePackage.packageId}
+              title={activePackage.presentation.workspace?.title ?? activePackage.title}
+              badge={activePackage.presentation.workspace?.badge}
+              accountBar={accountBar}
+              packageRuns={packageRuns.filter(item => item.packageId === activePackage.packageId)}
+              busy={busy}
+              readState={async <T,>(key: string) =>
+                api<{ key: string; value: T | null; revision: number }>(
+                  "/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(key),
+                  { cache: "no-store" },
+                )
+              }
+              runAction={async (action, inputValues, label) => {
+                const accepted = await receipts.submit(activePackage.packageId, "run_stage", { action, inputValues });
+                if (!accepted) return false;
+                void loadPackageRuns();
+                for (let attempt = 0; attempt < 150; attempt += 1) {
+                  await new Promise(resolve => setTimeout(resolve, 1200));
+                  const detail = await receipts.readKnown(activePackage.packageId, accepted.packageRunId).catch(() => undefined);
+                  if (detail?.packageRunId === accepted.packageRunId) {
+                    if (detail.status === "completed") {
+                      await Promise.all([loadPackageRuns().catch(() => undefined), loadCredits().catch(() => undefined)]);
+                      return true;
+                    }
+                    if (["failed", "cancelled"].includes(detail.status)) {
+                      await loadPackageRuns().catch(() => undefined);
+                      throw new Error((label || action) + "失败：" + receiptStatus(detail));
+                    }
+                  }
+                }
+                await loadPackageRuns().catch(() => undefined);
+                return true;
+              }}
+              uploadFiles={async (kind, files) => {
+                const refs: unknown[] = [];
+                for (const file of files) {
+                  const id = crypto.randomUUID();
+                  const data = await api<{ reference: unknown }>(
+                    "/api/v1/self/assets/upload?" + new URLSearchParams({ assetId: id, name: file.name, kind }),
+                    {
+                      method: "POST",
+                      body: file,
+                      headers: { "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name) },
+                    },
+                  );
+                  refs.push(data.reference);
+                }
+                return refs;
+              }}
+              onRefreshRuns={async () => { await Promise.all([loadPackageRuns(), loadCredits()]); }}
+              renderRunGallery={runId => resultGallery(runId, "这次运行没有媒体产出。")}
+            />
+          </div>
+        : activePackage && activePackage.presentation?.layout === "workspace" && activePackage.presentation?.workspace?.reviewWorkbench
         ? <div style={themeStyle}>
             {notice && <p className="zclient-notice" data-tone="good" role="status">{notice}</p>}
             {error && <p className="zclient-notice" data-tone="bad" role="alert">{error}</p>}
