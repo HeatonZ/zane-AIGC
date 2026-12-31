@@ -236,11 +236,37 @@ def _wrap_overlay_text(raw: str, font_size: int, video_width: int | None, kind: 
         effective_size = 16
         normalized = single_line
     elif kind == "ugc_caption":
-        # Preserve bold UGC ad caption size; allow balanced 2-3 line wrap instead of shrinking to tiny single-line text.
+        # UGC ad captions: prefer 1 line, cap strictly at max 2 balanced lines (never 3+ lines).
+        single_line = " ".join(p.strip() for p in normalized.split("\n") if p.strip())
         max_line_px = max(120.0, float(video_width) * 0.88)
-        while effective_size > 24 and (max_line_px / max(12.0, float(effective_size) * 1.04)) < 5.0:
+        total_units = sum(_char_display_width(c) for c in single_line)
+        while effective_size > 24:
+            cap_units = max(5.0, max_line_px / max(12.0, float(effective_size) * 1.04))
+            if total_units <= cap_units * 1.92:
+                break
             effective_size -= 2
-
+        cap_units = max(5.0, max_line_px / max(12.0, float(effective_size) * 1.04))
+        if total_units <= cap_units:
+            return single_line, effective_size
+        balanced = _balanced_two_line_split(single_line, cap_units)
+        if balanced is not None:
+            return f"{balanced[0]}\n{balanced[1]}", effective_size
+        # Fallback: split cleanly near visual midpoint into 2 lines without leading punctuation on line 2.
+        half = total_units / 2.0
+        acc = 0.0
+        split_at = max(1, len(single_line) // 2)
+        for idx, ch in enumerate(single_line):
+            acc += _char_display_width(ch)
+            if acc >= half:
+                split_at = idx + 1
+                break
+        while split_at < len(single_line) and single_line[split_at] in _NO_LINE_START_PUNCT:
+            split_at += 1
+        left = single_line[:split_at].strip()
+        right = single_line[split_at:].strip()
+        if left and right:
+            return f"{left}\n{right}", effective_size
+        return single_line, effective_size
     max_line_px = max(120.0, float(video_width) * 0.90)
     max_units = max(6.0, max_line_px / max(12.0, float(effective_size) * 1.04))
 
@@ -343,7 +369,7 @@ def build_drawtext_filter(
     elif kind == "ugc_caption":
         font_color = overlay.color or "#FFFFFF"
         bw = max(2, min(8, int(overlay.border_w))) if overlay.border_w else 4
-        extra = f"borderw={bw}:bordercolor=#000000@0.95:shadowcolor=#000000@0.75:shadowx=0:shadowy=3:line_spacing=10"
+        extra = f"borderw={bw}:bordercolor=#000000@0.95:shadowcolor=#000000@0.75:shadowx=0:shadowy=3:line_spacing=0"
         if overlay.box:
             extra += ":box=1:boxcolor=#000000@0.65:boxborderw=14"
     else:
