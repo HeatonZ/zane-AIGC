@@ -25,10 +25,10 @@ from backend.engine.providers.video_postproc import run_process
 from .vox_assets import extract_alpha_cutout, make_depth_pair, make_grain_tile, prepare_full_frame
 from .vox_audio import generate_vox_sfx_pack, mix_vox_master_audio, prepare_vox_narration
 
-VOX_TEMPLATE_VERSION = "4.11.0"
+VOX_TEMPLATE_VERSION = "4.12.0"
 _VOX_RENDER_TIMEOUT_SECONDS = 900
 _TEMPLATE_DIR = Path(__file__).resolve().parent / "vox_templates"
-_TEMPLATE_FILES = ("VoxKit.tsx", "VoxStoryEngine.tsx", "VoxRoot.tsx", "vox_entry.ts")
+_TEMPLATE_FILES = ("VoxKit.tsx", "VoxStoryEngine.tsx", "VoxRoot.tsx", "vox_entry.ts", "vox_chrome.ts")
 _DEFAULT_REMOTION_CANDIDATES = (
     Path("E:/Data/hermes/tools/vox_remotion"),
     Path("F:/temp/hermes/2026-12-29/vox_remotion"),
@@ -41,6 +41,8 @@ _FONT_CANDIDATES = (
 )
 _CAMERA_MOVES = ("push_in", "pan_left", "pull_out", "pan_right", "tilt_up", "parallax", "static")
 _TRANSITIONS = ("paper_slide", "whip_left", "tear", "whip_up", "flash")
+# layerMotion / tilt3d only render on the parallax stage kinds; elsewhere they are silently ignored.
+_LAYER_MOTION_KINDS = ("hook_25d", "depth_title")
 
 
 def _remotion_bin(remotion_dir: Path) -> Path | None:
@@ -375,6 +377,47 @@ def build_auto_vox_spec(
     }
 
 
+def collect_vox_spec_warnings(vox_spec: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Static pre-flight warnings for a Vox spec (no assets, no render).
+
+    Surfaces configs the template would otherwise drop silently:
+    - ``layerMotion`` / ``tilt3d`` on kinds that do not support them;
+    - a non-object ``chrome`` (engine falls back to the default header/badge).
+    """
+    if not isinstance(vox_spec, dict):
+        return []
+    warnings: list[dict[str, Any]] = []
+    if "chrome" in vox_spec and not isinstance(vox_spec.get("chrome"), dict):
+        warnings.append(
+            {
+                "code": "invalid_chrome",
+                "message": "chrome 必须是对象；当前值已忽略，回落默认页眉与 inline 角标",
+            }
+        )
+    shots = vox_spec.get("shots")
+    if not isinstance(shots, list):
+        return warnings
+    for idx, shot in enumerate(shots):
+        if not isinstance(shot, dict):
+            continue
+        kind = str(shot.get("kind") or "")
+        if kind in _LAYER_MOTION_KINDS:
+            continue
+        shot_id = str(shot.get("id") or f"s{idx + 1:02d}")
+        for field, code in (("layerMotion", "ignored_layer_motion"), ("tilt3d", "ignored_tilt3d")):
+            if shot.get(field) is None:
+                continue
+            warnings.append(
+                {
+                    "code": code,
+                    "shotId": shot_id,
+                    "kind": kind,
+                    "message": f"{field} 在 {kind or '未知'} 镜头上会被忽略（仅 hook_25d / depth_title 支持）",
+                }
+            )
+    return warnings
+
+
 def _resolve_logical_media_path(
     rel: Any,
     *,
@@ -639,6 +682,14 @@ async def render_vox_video(
         if staged_bgm is not None:
             spec["bgm"] = staged_bgm.name
 
+    # 5b. v4.12 top-level chrome: only an object is honoured; the auto branch shares the same switch.
+    raw_chrome = vox_spec.get("chrome") if isinstance(vox_spec, dict) else None
+    if isinstance(raw_chrome, dict):
+        spec["chrome"] = copy.deepcopy(raw_chrome)
+    else:
+        spec.pop("chrome", None)
+    spec_warnings = collect_vox_spec_warnings(vox_spec if isinstance(vox_spec, dict) else None)
+
     # Ensure Remotion tsconfig/props work cleanly via an isolated props JSON
     props_file = work_dir / f"vox-props-{uuid4().hex[:8]}.json"
     props_file.write_text(json.dumps({"spec": spec}, ensure_ascii=False), encoding="utf-8")
@@ -700,6 +751,7 @@ async def render_vox_video(
         "exportBackend": "vox",
         "templateVersion": VOX_TEMPLATE_VERSION,
         "shotCount": len(spec.get("shots") or []),
+        "specWarnings": spec_warnings,
         "integratedLufs": mix_stats.get("integratedLufs"),
         "truePeakDbfs": mix_stats.get("truePeakDbfs"),
         "blackFrameCount": mix_stats.get("blackFrameCount"),
