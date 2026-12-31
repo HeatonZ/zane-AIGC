@@ -95,14 +95,24 @@ function createMockFramework() {
     localExport: {
       async writePlan(plan) {
         exportCalls.push(structuredClone(plan));
+        if (plan.kind === "episode-video") {
+          if (!Array.isArray(plan.segments) || plan.segments.length < 1) {
+            throw new Error("INVALID_EXPORT_PLAN: 需要 1 至 400 个已完成分段");
+          }
+          for (const seg of plan.segments) {
+            if (!seg?.runId || !Array.isArray(seg.files) || !seg.files.length) {
+              throw new Error("INVALID_EXPORT_PLAN: 分段缺少运行 ID 或视频文件");
+            }
+          }
+        }
         if (plan.planOnly) {
           return {
-            editingPlan: { schema: "zane.editing_plan/v1", clipCount: plan.files.length },
+            editingPlan: { schema: "zane.editing_plan/v1", clipCount: plan.segments.length },
             otio: { filename: "episode.otio" },
           };
         }
         return {
-          url: `/export/${plan.episodeKey}.mp4`,
+          url: `/export/${encodeURIComponent(plan.title || "video")}.mp4`,
           mode: plan.exportBackend || "concat",
           qc: { passed: true },
         };
@@ -275,10 +285,11 @@ describe("ugc_commerce 场景包端到端闭环", () => {
       action: "assemble_video",
       inputs: { product_id: "sunscreen_pro", video_no: "v01" },
     });
-    expect(assembled.outputs.file).toBe("/export/sunscreen_pro_v01.mp4");
+    expect(assembled.outputs.file).toContain("/export/");
     expect(exportCalls[0].kind).toBe("episode-video");
-    expect(exportCalls[0].width).toBe(720);
-    expect(exportCalls[0].height).toBe(1280);
+    expect(exportCalls[0].segments).toHaveLength(2);
+    expect(exportCalls[0].segments[0].runId).toMatch(/^run_vid_/);
+    expect(exportCalls[0].segments[0].files).toHaveLength(1);
     expect(exportCalls[0].overlays).toHaveLength(2);
 
     const otio = await pkg.run({

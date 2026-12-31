@@ -3,7 +3,7 @@
  *
  * 复用宿主 episode-video Concat 导出器（支持压屏字幕、B-roll 外轨画外音、轻 BGM、.otio 工程导出）。
  */
-import { mediaUrlOf, parseJsonArray, ratioToDimensions } from "../sdk.mjs";
+import { parseJsonArray } from "../sdk.mjs";
 import {
   creatorStoreKey,
   loadDoc,
@@ -25,12 +25,12 @@ function buildAutoOverlays(clipsMeta) {
     const text = String(item.spokenLine || "").trim();
     if (text) {
       overlays.push({
-        type: "text",
         text,
+        segment: item.clipId,
+        autoSegmentSubtitle: true,
         startSec: Math.round(cursor * 100) / 100,
         endSec: Math.round((cursor + dur) * 100) / 100,
         position: "bottom",
-        fontSize: 0.036,
       });
     }
     cursor += dur;
@@ -52,9 +52,9 @@ async function prepareExport(framework, inputs) {
     throw new Error(`视频 ${productId}/${videoNo} 尚未配置镜头`);
   }
 
-  const files = [];
+  const segments = [];
   const clipsMeta = [];
-  const dubs = [];
+  const dubTracks = [];
   const missing = [];
   let cursor = 0;
 
@@ -62,17 +62,15 @@ async function prepareExport(framework, inputs) {
     const clip = video.clips?.[cid];
     if (!clip) continue;
     const active = resolveActiveClipTake(clip);
-    if (!active?.video) {
+    if (!active?.video || !active?.sceneRunId) {
       missing.push(cid);
       continue;
     }
     const dur = Number(active.durationSeconds || clip.durationSeconds || 5);
-    const url = mediaUrlOf(active.video);
-    files.push({
+    segments.push({
       segment: cid,
-      url: url || active.video,
-      file: active.video,
-      durationSeconds: dur,
+      runId: active.sceneRunId,
+      files: [active.video],
     });
     clipsMeta.push({
       clipId: cid,
@@ -80,14 +78,13 @@ async function prepareExport(framework, inputs) {
       spokenLine: clip.spokenLine || "",
       audioModeUsed: active.audioModeUsed || "native",
     });
-    // 若 B-roll 静音镜配置了外轨画外音，自动挂到 dubs 轨
+    // 若 B-roll 静音镜配置了外轨画外音，自动挂到 dubTracks 轨
     if (active.audioModeUsed === "silent" && clip.voiceTrack?.audio) {
-      dubs.push({
-        segment: cid,
-        file: clip.voiceTrack.audio,
-        url: mediaUrlOf(clip.voiceTrack.audio),
+      dubTracks.push({
+        audio: clip.voiceTrack.audio,
         startSec: Math.round(cursor * 100) / 100,
-        role: "narration",
+        volume: 1.0,
+        replaceMode: "mix",
       });
     }
     cursor += dur;
@@ -97,23 +94,20 @@ async function prepareExport(framework, inputs) {
     throw new Error(`以下镜头尚未出片，无法合片：${missing.join("、")}`);
   }
 
-  const dims = ratioToDimensions(video.ratio || "9:16");
   const explicitOverlays = inputs.overlays !== undefined ? parseJsonArray(inputs.overlays, "overlays") : [];
   const autoSubtitles = inputs.auto_subtitles !== false;
   const overlays = explicitOverlays.length ? explicitOverlays : (autoSubtitles ? buildAutoOverlays(clipsMeta) : []);
 
   const plan = {
     kind: "episode-video",
-    episodeKey: `${productId}_${videoNo}`,
-    width: dims.width,
-    height: dims.height,
-    files,
+    title: `${video.title || productId} ${videoNo}`,
+    segments,
     ...(overlays.length ? { overlays } : {}),
-    ...(dubs.length ? { dubs } : {}),
-    ...(video.bgm?.audio ? { bgm: { file: video.bgm.audio, url: mediaUrlOf(video.bgm.audio), volume: 0.14 } } : {}),
+    ...(dubTracks.length ? { dubTracks } : {}),
+    ...(video.bgm?.audio ? { bgmAudio: video.bgm.audio, bgmVolume: 0.14 } : {}),
   };
 
-  return { productId, videoNo, vKey, vLoaded, video, order, files, clipsMeta, plan };
+  return { productId, videoNo, vKey, vLoaded, video, order, segments, clipsMeta, plan };
 }
 
 export async function assembleVideo({ framework, inputs, log }) {
