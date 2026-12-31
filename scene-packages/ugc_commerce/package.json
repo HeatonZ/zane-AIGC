@@ -336,16 +336,62 @@
         "required": false
       },
       {
+        "key": "bgm_volume",
+        "type": "number",
+        "label": "BGM 混音音量（0.05–0.60，默认 0.20，轻衬人声不压口播）",
+        "required": false,
+        "defaultValue": 0.2,
+        "minimum": 0.05,
+        "maximum": 0.6
+      },
+      {
         "key": "auto_subtitles",
         "type": "boolean",
-        "label": "合片时自动压屏字幕（默认 true）",
+        "label": "合片时自动压屏字幕（默认 true，粗体大字白字黑描边）",
         "required": false,
         "defaultValue": true
       },
       {
+        "key": "subtitle_size",
+        "type": "select",
+        "label": "字幕字号（768px 宽下：small≈38px / medium≈48px / large≈54px 默认，1080p 自动等比放大）",
+        "required": false,
+        "options": [
+          "large",
+          "medium",
+          "small"
+        ],
+        "defaultValue": "large"
+      },
+      {
+        "key": "subtitle_position",
+        "type": "select",
+        "label": "字幕位置（bottom=底部居中默认 / lower_third=中下部避开平台底栏 / center=居中 / top=顶部）",
+        "required": false,
+        "options": [
+          "bottom",
+          "lower_third",
+          "center",
+          "top"
+        ],
+        "defaultValue": "bottom"
+      },
+      {
+        "key": "subtitle_style",
+        "type": "select",
+        "label": "字幕样式（bold_outline=粗体白字黑描边默认 / yellow_outline=粗体黄字黑描边 / box=粗体白字黑底条）",
+        "required": false,
+        "options": [
+          "bold_outline",
+          "yellow_outline",
+          "box"
+        ],
+        "defaultValue": "bold_outline"
+      },
+      {
         "key": "overlays",
         "type": "json",
-        "label": "自定义压屏字幕/花字 JSON 数组（可选）",
+        "label": "高级：自定义逐句字幕 JSON 数组（留空则按上方开关与样式自动生成；格式 [{\"text\":\"文案\",\"startSec\":0,\"endSec\":3,\"fontSize\":54,\"position\":\"bottom\"}]）",
         "required": false
       },
       {
@@ -421,8 +467,8 @@
         "dark": true
       },
       "workspace": {
+        "title": "AI 真人 UGC 带货",
         "subtitle": "全局人物库（锚点图+音色锁）· 一商品多条 30 秒视频 · 9:16 1MP≈768×1344 / 2MP=1080×1920(1080p自动超分) · 参考单价：首帧0.05 / 视频0.35 / 配音0.02 / BGM 0.05 积分",
-        "subtitle": "全局人物库（锚点图+音色锁）· 一商品多条 30 秒视频 · 9:16 1MP≈768×1344 · 参考单价：首帧0.05 / 视频0.35 / 配音0.02 / BGM 0.05 积分",
         "resultTitle": "执行回执与产物",
         "emptyHint": "先建全局人物和商品，再在商品下创建 30 秒带货视频并逐镜出首帧、出片与合片。",
         "history": true,

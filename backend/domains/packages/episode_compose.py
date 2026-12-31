@@ -19,16 +19,18 @@ class EpisodeClipSpec:
     keep_audio: bool | None = None
     gain_db: float = 0.0
 
-
 @dataclass(frozen=True)
 class EpisodeOverlaySpec:
-    kind: str  # "text" | "number" | "stamp" | "inner_monologue"
+    kind: str  # "text" | "ugc_caption" | "number" | "stamp" | "inner_monologue"
     text: str
     start_sec: float
     end_sec: float
     position: str = "bottom"
     font_size: int | None = None
     color: str | None = None
+    bold: bool = False
+    border_w: int | None = None
+    box: bool = False
 
 
 @dataclass(frozen=True)
@@ -155,6 +157,18 @@ def resolve_cjk_font_path() -> str | None:
         if candidate.is_file():
             return candidate.as_posix()
     return None
+def resolve_cjk_bold_font_path() -> str | None:
+    candidates = [
+        Path("C:/Windows/Fonts/msyhbd.ttc"),
+        Path("C:/Windows/Fonts/simhei.ttf"),
+        Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
+        Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc"),
+        Path("/System/Library/Fonts/PingFang.ttc"),
+    ]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate.as_posix()
+    return resolve_cjk_font_path()
 
 
 def _char_display_width(ch: str) -> float:
@@ -221,6 +235,11 @@ def _wrap_overlay_text(raw: str, font_size: int, video_width: int | None, kind: 
             return single_line, max(16, min(effective_size, fit_size))
         effective_size = 16
         normalized = single_line
+    elif kind == "ugc_caption":
+        # Preserve bold UGC ad caption size; allow balanced 2-3 line wrap instead of shrinking to tiny single-line text.
+        max_line_px = max(120.0, float(video_width) * 0.88)
+        while effective_size > 24 and (max_line_px / max(12.0, float(effective_size) * 1.04)) < 5.0:
+            effective_size -= 2
 
     max_line_px = max(120.0, float(video_width) * 0.90)
     max_units = max(6.0, max_line_px / max(12.0, float(effective_size) * 1.04))
@@ -289,6 +308,7 @@ def _overlay_xy(position: str) -> tuple[str, str]:
     mapping = {
         "top": ("(w-text_w)/2", "h*0.08"),
         "center": ("(w-text_w)/2", "(h-text_h)/2"),
+        "lower_third": ("(w-text_w)/2", "h*0.74-text_h/2"),
         "bottom": ("(w-text_w)/2", "h*0.84-text_h/2"),
         "top_left": ("w*0.06", "h*0.08"),
         "top_right": ("w*0.94-text_w", "h*0.08"),
@@ -309,7 +329,6 @@ def build_drawtext_filter(
     default_size = max(24, int(round(video_height * (0.052 if kind in ("number", "stamp") else 0.042))))
     font_size = max(16, min(160, int(overlay.font_size))) if overlay.font_size else default_size
     wrapped_text, font_size = _wrap_overlay_text(overlay.text, font_size, video_width, kind)
-
     if kind == "stamp":
         font_color = overlay.color or "#D91E18"
         box_color = "#FFFFFF@0.82"
@@ -321,10 +340,17 @@ def build_drawtext_filter(
     elif kind == "inner_monologue":
         font_color = overlay.color or "#D8ECFF"
         extra = "borderw=3:bordercolor=#102030@0.92:shadowcolor=#000000@0.65:shadowx=0:shadowy=2:line_spacing=8"
+    elif kind == "ugc_caption":
+        font_color = overlay.color or "#FFFFFF"
+        bw = max(2, min(8, int(overlay.border_w))) if overlay.border_w else 4
+        extra = f"borderw={bw}:bordercolor=#000000@0.95:shadowcolor=#000000@0.75:shadowx=0:shadowy=3:line_spacing=10"
+        if overlay.box:
+            extra += ":box=1:boxcolor=#000000@0.65:boxborderw=14"
     else:
         font_color = overlay.color or "#FFFFFF"
         extra = "borderw=3:bordercolor=#000000@0.92:shadowcolor=#000000@0.68:shadowx=0:shadowy=2:line_spacing=8"
 
+    effective_font = resolve_cjk_bold_font_path() if (overlay.bold or kind == "ugc_caption") else font_path
     parts = [
         f"text='{_escape_drawtext_value(wrapped_text)}'",
         f"fontsize={font_size}",
@@ -334,8 +360,8 @@ def build_drawtext_filter(
         extra,
         f"enable='between(t,{max(0.0, overlay.start_sec):.3f},{max(overlay.start_sec + 0.05, overlay.end_sec):.3f})'",
     ]
-    if font_path:
-        parts.insert(0, f"fontfile='{_escape_fontfile(font_path)}'")
+    if effective_font:
+        parts.insert(0, f"fontfile='{_escape_fontfile(effective_font)}'")
     return "drawtext=" + ":".join(parts)
 
 
