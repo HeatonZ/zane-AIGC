@@ -24,7 +24,9 @@ if TYPE_CHECKING:
     from backend.domains.runs.service import RunService
 
 
-_MAX_MCP_UPLOAD_BYTES = 8 * 1024 * 1024
+# Base64 expands payloads by 4/3, so 20 MiB raw fits safely inside MAX_MCP_BODY_BYTES (32 MiB)
+# while allowing full ~2-3 min 48 kHz mono PCM WAV narration uploads.
+_MAX_MCP_UPLOAD_BYTES = 20 * 1024 * 1024
 _MAX_MCP_VIEW_IMAGE_BYTES = 4 * 1024 * 1024
 _RUN_MEDIA_URL_RE = re.compile(r"^/api/v1/self/runs/([^/]+)/media/([^/?#]+)$")
 _ASSET_MEDIA_URL_RE = re.compile(r"^/api/v1/(?:self/)?assets/([^/]+)/versions/(\d+)/media(?:\?.*)?$")
@@ -320,7 +322,7 @@ async def _upload_mcp_media(
     except (ValueError, TypeError) as exc:
         raise ApiError(400, "INVALID_REQUEST", "contentBase64 不是合法的 Base64 编码") from exc
     if not raw_bytes or len(raw_bytes) > _MAX_MCP_UPLOAD_BYTES:
-        raise ApiError(400, "INVALID_REQUEST", "上传文件为空或超过 8 MiB 限制")
+        raise ApiError(400, "INVALID_REQUEST", "上传文件为空或超过 20 MiB 限制")
     create_id = arguments.get("createId")
     asset_id = create_id.strip() if isinstance(create_id, str) and create_id.strip() else f"mcp-{uuid.uuid4().hex[:16]}"
     name = arguments.get("name")

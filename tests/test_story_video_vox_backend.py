@@ -567,6 +567,82 @@ class StoryVideoVoxBackendTests(unittest.IsolatedAsyncioTestCase):
                 f"KineticStoryCaption zIndex ({caption_z}) must exceed {transition}",
             )
 
+    def test_resolve_spec_assets_keeps_distinct_chinese_prop_names(self) -> None:
+        """Non-ASCII prop names must not collapse onto the same ``props/prop.png`` file."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            p1 = root / "fusing.png"
+            p2 = root / "redsilk.png"
+            Image.new("RGB", (80, 80), (220, 220, 220)).save(p1)
+            Image.new("RGB", (80, 80), (170, 30, 30)).save(p2)
+            spec = {
+                "shots": [
+                    {
+                        "id": "s07",
+                        "kind": "evidence_desk",
+                        "evidenceDesk": {
+                            "left": {"propSrc": "prop:无纺热胶衬"},
+                            "right": {"propSrc": "prop:红绸里衬"},
+                        },
+                    }
+                ]
+            }
+            resolved = resolve_spec_assets(
+                spec,
+                frame_map={},
+                prop_map={"无纺热胶衬": p1, "红绸里衬": p2},
+                active_dir=root / "active",
+                width=180,
+                height=320,
+            )
+            left_rel = resolved["shots"][0]["evidenceDesk"]["left"]["propSrc"]
+            right_rel = resolved["shots"][0]["evidenceDesk"]["right"]["propSrc"]
+            self.assertNotEqual(left_rel, right_rel)
+            left_img = Image.open(root / "active" / left_rel).convert("RGB")
+            right_img = Image.open(root / "active" / right_rel).convert("RGB")
+            # Left is light gray, right is red — they must not overwrite each other
+            self.assertGreater(left_img.getpixel((40, 40))[2], 150)
+            self.assertLess(right_img.getpixel((40, 40))[2], 80)
+
+    async def test_upload_mcp_media_allows_20mib_and_rejects_over_limit(self) -> None:
+        """2-minute 48 kHz mono WAV (~11.5 MiB) must upload; >20 MiB must fail cleanly."""
+        import base64
+        from types import SimpleNamespace
+        from backend.contracts.package_mcp_helpers import _MAX_MCP_UPLOAD_BYTES, _upload_mcp_media
+        from backend.core.security import Principal
+
+        self.assertEqual(_MAX_MCP_UPLOAD_BYTES, 20 * 1024 * 1024)
+        principal = Principal(user_id="u1", username="u1", role="user", enabled=True, package_ids=("story_video",))
+
+        captured = {}
+
+        class FakeAssetService:
+            async def upload_asset(self, **kwargs):
+                captured["size"] = len(kwargs["raw_bytes"])
+                return SimpleNamespace(model_dump=lambda mode="json": {"assetId": kwargs["asset_id"], "size": captured["size"]})
+
+        # 12 MiB WAV-sized payload succeeds
+        payload_12m = base64.b64encode(b"\x00" * (12 * 1024 * 1024)).decode("ascii")
+        out = await _upload_mcp_media(
+            arguments={"fileName": "narr.wav", "contentBase64": payload_12m, "kind": "audio"},
+            project="default",
+            principal=principal,
+            asset_service=FakeAssetService(),
+        )
+        self.assertEqual(out["size"], 12 * 1024 * 1024)
+
+        # 20 MiB + 1 byte fails with INVALID_REQUEST mentioning 20 MiB
+        payload_over = base64.b64encode(b"\x00" * (_MAX_MCP_UPLOAD_BYTES + 1)).decode("ascii")
+        with self.assertRaises(ApiError) as ctx:
+            await _upload_mcp_media(
+                arguments={"fileName": "huge.wav", "contentBase64": payload_over, "kind": "audio"},
+                project="default",
+                principal=principal,
+                asset_service=FakeAssetService(),
+            )
+        self.assertEqual(ctx.exception.status_code, 400)
+        self.assertIn("20 MiB", ctx.exception.message)
+
     async def test_render_vox_video_offloads_auto_preprocessing_off_event_loop(self) -> None:
         """Auto-mode asset/audio preprocessing must run in worker threads so run lease heartbeats keep ticking."""
         with tempfile.TemporaryDirectory() as tmp:

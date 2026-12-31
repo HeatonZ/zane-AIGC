@@ -471,6 +471,7 @@ export function filterAssetsForShot(assets = [], {
   explicitNames = [],
   contextText = "",
   matchByContext = false,
+  emptyExplicitMeansNone = false,
   seriesName = "",
 } = {}) {
   const list = Array.isArray(assets) ? assets.filter(Boolean) : [];
@@ -496,6 +497,10 @@ export function filterAssetsForShot(assets = [], {
         return false;
       });
     });
+  }
+
+  if (emptyExplicitMeansNone && Array.isArray(explicitNames)) {
+    return [];
   }
 
   if (!matchByContext) {
