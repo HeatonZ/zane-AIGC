@@ -1265,6 +1265,11 @@ async def _compose_episode_ffmpeg(
                     bold=bool(item.get("bold")),
                     border_w=int(item["borderW"]) if isinstance(item.get("borderW"), (int, float)) else None,
                     box=bool(item.get("box")),
+                    line_height_ratio=float(item["lineHeightRatio"]) if isinstance(item.get("lineHeightRatio"), (int, float)) else None,
+                    y_percent=float(item["yPercent"]) if isinstance(item.get("yPercent"), (int, float)) else None,
+                    x_align=str(item["xAlign"]).strip() if isinstance(item.get("xAlign"), str) and item["xAlign"].strip() else None,
+                    max_lines=int(item["maxLines"]) if isinstance(item.get("maxLines"), (int, float)) else None,
+                    border_color=str(item["borderColor"]).strip() if isinstance(item.get("borderColor"), str) and item["borderColor"].strip() else None,
                 )
             )
 

@@ -31,7 +31,11 @@ class EpisodeOverlaySpec:
     bold: bool = False
     border_w: int | None = None
     box: bool = False
-
+    line_height_ratio: float | None = None
+    y_percent: float | None = None
+    x_align: str | None = None
+    max_lines: int | None = None
+    border_color: str | None = None
 
 @dataclass(frozen=True)
 class EpisodeSfxSpec:
@@ -217,7 +221,13 @@ def _balanced_two_line_split(para: str, max_units: float) -> tuple[str, str] | N
     return None
 
 
-def _wrap_overlay_text(raw: str, font_size: int, video_width: int | None, kind: str) -> tuple[str, int]:
+def _wrap_overlay_text(
+    raw: str,
+    font_size: int,
+    video_width: int | None,
+    kind: str,
+    max_lines: int | None = None,
+) -> tuple[str, int]:
     """Auto-wrap long subtitle lines and adaptively cap font size so text never clips off-screen."""
     normalized = str(raw or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not normalized or not video_width or video_width <= 0:
@@ -236,37 +246,41 @@ def _wrap_overlay_text(raw: str, font_size: int, video_width: int | None, kind: 
         effective_size = 16
         normalized = single_line
     elif kind == "ugc_caption":
-        # UGC ad captions: prefer 1 line, cap strictly at max 2 balanced lines (never 3+ lines).
+        # UGC ad captions: respect user max_lines (1, 2, or 3; default 2).
+        cap_lines = max(1, min(3, int(max_lines))) if max_lines else 2
         single_line = " ".join(p.strip() for p in normalized.split("\n") if p.strip())
         max_line_px = max(120.0, float(video_width) * 0.88)
         total_units = sum(_char_display_width(c) for c in single_line)
-        while effective_size > 24:
+        line_budget = 0.98 if cap_lines == 1 else (1.92 if cap_lines == 2 else 2.85)
+        while effective_size > 20:
             cap_units = max(5.0, max_line_px / max(12.0, float(effective_size) * 1.04))
-            if total_units <= cap_units * 1.92:
+            if total_units <= cap_units * line_budget:
                 break
             effective_size -= 2
         cap_units = max(5.0, max_line_px / max(12.0, float(effective_size) * 1.04))
-        if total_units <= cap_units:
+        if cap_lines == 1 or total_units <= cap_units:
             return single_line, effective_size
-        balanced = _balanced_two_line_split(single_line, cap_units)
-        if balanced is not None:
-            return f"{balanced[0]}\n{balanced[1]}", effective_size
-        # Fallback: split cleanly near visual midpoint into 2 lines without leading punctuation on line 2.
-        half = total_units / 2.0
-        acc = 0.0
-        split_at = max(1, len(single_line) // 2)
-        for idx, ch in enumerate(single_line):
-            acc += _char_display_width(ch)
-            if acc >= half:
-                split_at = idx + 1
-                break
-        while split_at < len(single_line) and single_line[split_at] in _NO_LINE_START_PUNCT:
-            split_at += 1
-        left = single_line[:split_at].strip()
-        right = single_line[split_at:].strip()
-        if left and right:
-            return f"{left}\n{right}", effective_size
-        return single_line, effective_size
+        if cap_lines == 2:
+            balanced = _balanced_two_line_split(single_line, cap_units)
+            if balanced is not None:
+                return f"{balanced[0]}\n{balanced[1]}", effective_size
+            half = total_units / 2.0
+            acc = 0.0
+            split_at = max(1, len(single_line) // 2)
+            for idx, ch in enumerate(single_line):
+                acc += _char_display_width(ch)
+                if acc >= half:
+                    split_at = idx + 1
+                    break
+            while split_at < len(single_line) and single_line[split_at] in _NO_LINE_START_PUNCT:
+                split_at += 1
+            left = single_line[:split_at].strip()
+            right = single_line[split_at:].strip()
+            if left and right:
+                return f"{left}\n{right}", effective_size
+            return single_line, effective_size
+        # cap_lines == 3: fall through to general multi-line wrap below with single_line
+        normalized = single_line
     max_line_px = max(120.0, float(video_width) * 0.90)
     max_units = max(6.0, max_line_px / max(12.0, float(effective_size) * 1.04))
 
@@ -352,9 +366,22 @@ def build_drawtext_filter(
 ) -> str:
     kind = (overlay.kind or "text").strip().lower()
     x_expr, y_expr = _overlay_xy(overlay.position)
+    if overlay.x_align:
+        align_norm = overlay.x_align.strip().lower()
+        if align_norm == "left":
+            x_expr = "w*0.06"
+        elif align_norm == "right":
+            x_expr = "w*0.94-text_w"
+        elif align_norm == "center":
+            x_expr = "(w-text_w)/2"
+    if overlay.y_percent is not None:
+        yp = max(5.0, min(95.0, float(overlay.y_percent)))
+        y_expr = f"h*{yp / 100.0:.3f}-text_h/2"
     default_size = max(24, int(round(video_height * (0.052 if kind in ("number", "stamp") else 0.042))))
     font_size = max(16, min(160, int(overlay.font_size))) if overlay.font_size else default_size
-    wrapped_text, font_size = _wrap_overlay_text(overlay.text, font_size, video_width, kind)
+    wrapped_text, font_size = _wrap_overlay_text(
+        overlay.text, font_size, video_width, kind, max_lines=overlay.max_lines
+    )
     if kind == "stamp":
         font_color = overlay.color or "#D91E18"
         box_color = "#FFFFFF@0.82"
@@ -368,8 +395,11 @@ def build_drawtext_filter(
         extra = "borderw=3:bordercolor=#102030@0.92:shadowcolor=#000000@0.65:shadowx=0:shadowy=2:line_spacing=8"
     elif kind == "ugc_caption":
         font_color = overlay.color or "#FFFFFF"
-        bw = max(2, min(8, int(overlay.border_w))) if overlay.border_w else 4
-        extra = f"borderw={bw}:bordercolor=#000000@0.95:shadowcolor=#000000@0.75:shadowx=0:shadowy=3:line_spacing=0"
+        bw = max(0, min(10, int(overlay.border_w))) if overlay.border_w is not None else 4
+        bcolor = (overlay.border_color or "#000000").strip()
+        if "@" not in bcolor:
+            bcolor += "@0.95"
+        extra = f"borderw={bw}:bordercolor={bcolor}:shadowcolor=#000000@0.75:shadowx=0:shadowy=3:line_spacing=0"
         if overlay.box:
             extra += ":box=1:boxcolor=#000000@0.65:boxborderw=14"
     else:
@@ -378,16 +408,18 @@ def build_drawtext_filter(
     effective_font = resolve_cjk_bold_font_path() if (overlay.bold or kind == "ugc_caption") else font_path
     enable_expr = f"enable='between(t,{max(0.0, overlay.start_sec):.3f},{max(overlay.start_sec + 0.05, overlay.end_sec):.3f})'"
 
-    # For multi-line ugc_caption, emit one centered drawtext per line with explicit 1.0x line step.
-    # This bypasses msyhbd.ttc's oversized built-in vertical advance (~1.35x) and centers every line.
+    # For multi-line ugc_caption, emit one centered/aligned drawtext per line with configurable line_height_ratio.
     if kind == "ugc_caption" and "\n" in wrapped_text:
-        lines = [ln.strip() for ln in wrapped_text.split("\n") if ln.strip()][:2]
+        cap_lines = max(1, min(3, int(overlay.max_lines))) if overlay.max_lines else 2
+        lines = [ln.strip() for ln in wrapped_text.split("\n") if ln.strip()][:cap_lines]
         if len(lines) > 1:
-            line_step = max(font_size, int(round(font_size * 1.06)))
+            lh_ratio = max(0.90, min(2.0, float(overlay.line_height_ratio))) if overlay.line_height_ratio else 1.06
+            line_step = max(int(round(font_size * 0.90)), int(round(font_size * lh_ratio)))
             pos_norm = (overlay.position or "bottom").strip().lower()
+            is_top_anchor = overlay.y_percent is None and pos_norm.startswith("top")
             filters_out: list[str] = []
             for idx, line_text in enumerate(lines):
-                if pos_norm.startswith("top"):
+                if is_top_anchor:
                     line_y = f"({y_expr})+{idx * line_step}" if idx > 0 else y_expr
                 else:
                     offset = int(round((idx - (len(lines) - 1) / 2.0) * line_step))
@@ -405,7 +437,6 @@ def build_drawtext_filter(
                     line_parts.insert(0, f"fontfile='{_escape_fontfile(effective_font)}'")
                 filters_out.append("drawtext=" + ":".join(line_parts))
             return ",".join(filters_out)
-
     parts = [
         f"text='{_escape_drawtext_value(wrapped_text)}'",
         f"fontsize={font_size}",

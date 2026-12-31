@@ -473,6 +473,69 @@
         "required": false
       },
       {
+        "key": "subtitle_y_percent",
+        "type": "number",
+        "label": "字幕垂直位置（距画面顶部百分比 5-95，留空走预设）",
+        "required": false,
+        "minimum": 5,
+        "maximum": 95
+      },
+      {
+        "key": "subtitle_align",
+        "type": "select",
+        "label": "字幕水平对齐（默认居中）",
+        "required": false,
+        "options": ["center", "left", "right"],
+        "defaultValue": "center"
+      },
+      {
+        "key": "subtitle_line_height",
+        "type": "number",
+        "label": "字幕行距倍数（0.90-2.00，默认 1.06 约 1.0 倍紧凑行距）",
+        "required": false,
+        "minimum": 0.9,
+        "maximum": 2.0,
+        "defaultValue": 1.06
+      },
+      {
+        "key": "subtitle_max_lines",
+        "type": "select",
+        "label": "字幕最大行数（1=严格单行，2=最多两行推荐，3=最多三行）",
+        "required": false,
+        "options": ["1", "2", "3"],
+        "defaultValue": "2"
+      },
+      {
+        "key": "subtitle_max_chars",
+        "type": "number",
+        "label": "单条字幕拆句字数上限（8-36，默认 16）",
+        "required": false,
+        "minimum": 8,
+        "maximum": 36,
+        "defaultValue": 16
+      },
+      {
+        "key": "subtitle_color",
+        "type": "text",
+        "label": "自定义字幕文字颜色（十六进制如 #FFFFFF / #FFE44D）",
+        "required": false
+      },
+      {
+        "key": "subtitle_border_w",
+        "type": "number",
+        "label": "字幕描边粗细（0-10px，默认 4）",
+        "required": false,
+        "minimum": 0,
+        "maximum": 10,
+        "defaultValue": 4
+      },
+      {
+        "key": "subtitle_box",
+        "type": "boolean",
+        "label": "字幕是否显示半透明黑底条",
+        "required": false
+      },
+      {
         "key": "delete_videos",
         "type": "boolean",
         "label": "删除商品时是否同时删除其下全部视频（默认 false）",
