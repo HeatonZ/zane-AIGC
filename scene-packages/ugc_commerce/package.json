@@ -366,8 +366,8 @@
       },
       {
         "key": "bgm_audio",
-        "type": "text",
-        "label": "自有/客户指定 BGM 音频直链 URL（manage_bgm 且 bgm_mode=upload 时填写）",
+        "type": "json",
+        "label": "自有/客户指定 BGM 音频（文件引用或直链 URL，manage_bgm 且 bgm_mode=upload 时使用）",
         "required": false
       },
       {

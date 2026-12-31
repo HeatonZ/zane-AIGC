@@ -1252,6 +1252,7 @@ export function UgcCommerceWorkspace({
                               <select className="ugc-select" value={vVideoMp} onChange={e => setVVideoMp(e.target.value)}>
                                 <option value="2">2MP · 1080×1920（1080p 自动超分，推荐）</option>
                                 <option value="1">1MP · 768×1344（720p 轻量预览）</option>
+                                <option value="0.5">0.5MP · 544×960（草稿快速预览）</option>
                               </select>
                             </div>
                             <div className="ugc-field">
@@ -1293,7 +1294,7 @@ export function UgcCommerceWorkspace({
                               onClick={() => void exec("render_video", {
                                 product_id: videoDoc.productId,
                                 video_no: videoDoc.videoNo,
-                                video_mp: Number(vVideoMp),
+                                video_mp: String(vVideoMp),
                               }, "提交批量出片")}
                             >
                               <Film size={14} /> 整条批量出片
@@ -1357,7 +1358,7 @@ export function UgcCommerceWorkspace({
                                             product_id: videoDoc.productId,
                                             video_no: videoDoc.videoNo,
                                             clip_id: cid,
-                                            video_mp: Number(vVideoMp),
+                                            video_mp: String(vVideoMp),
                                           }, `生成 ${cid} 视频`)}
                                         >
                                           出本镜
@@ -1405,11 +1406,20 @@ export function UgcCommerceWorkspace({
                                   type="button"
                                   className="ugc-btn ugc-btn-sm"
                                   disabled={isBusy}
-                                  onClick={() => void exec("update_video", {
-                                    product_id: videoDoc.productId,
-                                    video_no: videoDoc.videoNo,
-                                    clips: vClipsJson,
-                                  }, "保存镜头表")}
+                                  onClick={() => {
+                                    let parsed: unknown;
+                                    try {
+                                      parsed = JSON.parse(vClipsJson);
+                                    } catch {
+                                      setLocalError("镜头表 JSON 格式无效，请检查逗号、引号与括号。");
+                                      return;
+                                    }
+                                    void exec("update_video", {
+                                      product_id: videoDoc.productId,
+                                      video_no: videoDoc.videoNo,
+                                      clips: parsed,
+                                    }, "保存镜头表");
+                                  }}
                                 >
                                   保存镜头表
                                 </button>
