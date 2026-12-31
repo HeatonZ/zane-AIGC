@@ -270,6 +270,10 @@ export interface VoxShotSpec {
   tearWipe?: boolean;
   transition?: 'flash' | 'tear' | 'whip_left' | 'whip_up' | 'paper_slide';
 
+  // v4.12 header chrome / AI badge switches (optional; absent = current rendering)
+  showChrome?: boolean;
+  aiBadge?: boolean;
+
   // v4.8 element-level motion primitives (all optional; absent = legacy rendering path)
   layerMotion?: VoxLayerMotionSpec;
   wipe?: VoxWipeSpec;
@@ -496,6 +500,9 @@ export interface VoxStorySpec {
   bgmDrops?: VoxBgmDropSpec[];
   confetti?: VoxConfettiSpec;
   grain?: string;
+  // v4.12 header chrome / AI badge switches (optional; shot value overrides spec value)
+  showChrome?: boolean;
+  aiBadge?: boolean;
   shots: VoxShotSpec[];
   captions: VoxCaptionSpec[];
   sfx: VoxSfxSpec[];
@@ -2080,6 +2087,8 @@ const ShotRenderer: React.FC<{shot: VoxShotSpec; index: number; total: number; s
         theme={isWarmDesk ? 'warm' : 'dark'}
         accentColor={accent}
         shotProgress={frame / Math.max(1, shot.dur)}
+        showChrome={shot.showChrome ?? spec.showChrome ?? true}
+        aiBadge={shot.aiBadge ?? spec.aiBadge ?? true}
       />
       {shot.calloutBox && (
         <HandDrawnSvg

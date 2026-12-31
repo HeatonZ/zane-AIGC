@@ -1399,13 +1399,42 @@ export const EditorialHeader: React.FC<{
   accentColor?: string;
   badgeText?: string;
   shotProgress?: number;
-}> = ({label, index, total, theme, accentColor = VOX_COLORS.vermilion, badgeText = 'AI 生成 · 故事虚构', shotProgress}) => {
+  showChrome?: boolean;
+  aiBadge?: boolean;
+}> = ({
+  label,
+  index,
+  total,
+  theme,
+  accentColor = VOX_COLORS.vermilion,
+  badgeText = 'AI 生成 · 故事虚构',
+  shotProgress,
+  showChrome = true,
+  aiBadge = true,
+}) => {
   const frame = useCurrentFrame();
   const enterP = easeOutCubic(progress(frame, 0, 8));
   const fg = theme === 'warm' ? VOX_COLORS.ink : VOX_COLORS.creamText;
   const fgSoft = theme === 'warm' ? VOX_COLORS.inkSoft : VOX_COLORS.creamSoft;
   const rule = theme === 'warm' ? VOX_COLORS.mutedRuleWarm : VOX_COLORS.mutedRuleDark;
   const progPct = shotProgress !== undefined ? clamp01(shotProgress) * 100 : 0;
+  const badgeStyle: React.CSSProperties = {
+    fontFamily: 'NotoSC, sans-serif',
+    fontWeight: 600,
+    fontSize: 21,
+    letterSpacing: 1,
+    color: fgSoft,
+    opacity: 0.78,
+    textShadow: theme === 'dark' ? '0 2px 6px rgba(0,0,0,0.75)' : undefined,
+  };
+  if (!showChrome) {
+    if (!aiBadge) return null;
+    return (
+      <div style={{position: 'absolute', left: 54, right: 54, top: 62, display: 'flex', justifyContent: 'flex-end', pointerEvents: 'none', zIndex: 20, opacity: enterP, transform: `translateY(${(1 - enterP) * -10}px)`}}>
+        <span style={badgeStyle}>{badgeText}</span>
+      </div>
+    );
+  }
   return (
     <div style={{position: 'absolute', left: 54, right: 54, top: 62, display: 'flex', flexDirection: 'column', gap: 10, pointerEvents: 'none', zIndex: 20, opacity: enterP, transform: `translateY(${(1 - enterP) * -10}px)`}}>
       <div style={{display: 'flex', alignItems: 'center', justifyContent: 'space-between'}}>
@@ -1416,9 +1445,7 @@ export const EditorialHeader: React.FC<{
           </span>
         </div>
         <div style={{display: 'flex', alignItems: 'center', gap: 18}}>
-          <span style={{fontFamily: 'NotoSC, sans-serif', fontWeight: 600, fontSize: 21, letterSpacing: 1, color: fgSoft, opacity: 0.78, textShadow: theme === 'dark' ? '0 2px 6px rgba(0,0,0,0.75)' : undefined}}>
-            {badgeText}
-          </span>
+          {aiBadge && <span style={badgeStyle}>{badgeText}</span>}
           <span style={{fontFamily: 'Consolas, monospace', fontWeight: 700, fontSize: 24, color: fgSoft, paddingLeft: 14, borderLeft: `2px solid ${rule}`}}>
             {`${String(index).padStart(2, '0')} / ${String(total).padStart(2, '0')}`}
           </span>
