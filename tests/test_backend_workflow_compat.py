@@ -26,8 +26,9 @@ class _EchoProvider:
     gpu_mode = "none"
     external_receipt_required = False
 
-    def __init__(self, delay: float = 0.0) -> None:
+    def __init__(self, delay: float = 0.0, gate: asyncio.Event | None = None) -> None:
         self.delay = delay
+        self.gate = gate
         self.calls = 0
 
     async def validate_config(self, config: dict[str, Any]) -> None:
@@ -35,6 +36,9 @@ class _EchoProvider:
 
     async def execute(self, ctx: ProviderContext) -> ProviderOutcome:
         self.calls += 1
+        if self.gate is not None:
+            # Lets the test decide when the provider may finish instead of racing a wall-clock sleep.
+            await self.gate.wait()
         if self.delay:
             await asyncio.sleep(self.delay)
         return ProviderOutcome(
@@ -198,7 +202,12 @@ class TestWorkflowExecutionCompatibility(unittest.IsolatedAsyncioTestCase):
 
     async def test_heartbeat_retries_transient_renewal_failure(self) -> None:
         store = MemoryRunStore()
-        provider = _EchoProvider(delay=0.06)
+        # The provider is gated on the heartbeat: it only finishes once the lease has been
+        # renewed three times. Completion no longer depends on wall-clock time vs provider
+        # delay, so a slow machine cannot cut the heartbeat short; a heartbeat that stops
+        # retrying after the first failure leaves the run blocked and the watchdog fails it.
+        renewals_observed = asyncio.Event()
+        provider = _EchoProvider(gate=renewals_observed)
         registry = ProviderRegistry()
         registry.register(provider)
         executor = WorkflowExecutor(store, registry, ResourceScheduler())
@@ -232,7 +241,10 @@ class TestWorkflowExecutionCompatibility(unittest.IsolatedAsyncioTestCase):
             attempts += 1
             if attempts == 1:
                 raise RuntimeError("transient renew failure")
-            return await original_renew(run_id, claim_token, lease_seconds)
+            renewed = await original_renew(run_id, claim_token, lease_seconds)
+            if attempts >= 3:
+                renewals_observed.set()
+            return renewed
 
         store.renew_lease = flaky_renew  # type: ignore[method-assign]
         old_interval = executor_module.LEASE_RENEW_INTERVAL_SECONDS
@@ -241,8 +253,9 @@ class TestWorkflowExecutionCompatibility(unittest.IsolatedAsyncioTestCase):
             claimed = await store.claim_next("compat-test", submit_run_token(), 30)
             self.assertIsNotNone(claimed)
             assert claimed is not None
-            finished = await executor.execute_claimed(claimed)
+            finished = await asyncio.wait_for(executor.execute_claimed(claimed), timeout=10)
             self.assertEqual(finished.status, "completed")
+            self.assertEqual(provider.calls, 1)
             self.assertGreaterEqual(attempts, 3)
             self.assertEqual(str(submitted.runId), str(finished.run_id))
         finally:
