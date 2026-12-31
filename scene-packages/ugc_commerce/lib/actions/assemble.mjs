@@ -62,6 +62,45 @@ function resolveSubtitleStyle(inputs, clipsMeta, savedConfig = {}) {
   return { sizePreset, fontSize, position, style, color, bold: true, borderW: 4, box };
 }
 
+function subtitleDisplayUnits(text) {
+  let units = 0;
+  for (const ch of String(text || "")) {
+    if (/\s/.test(ch)) units += 0.35;
+    else if (ch.charCodeAt(0) < 128) units += 0.56;
+    else units += 1.0;
+  }
+  return units;
+}
+
+/**
+ * 将较长的口播句按自然标点拆成短字幕条（每条优先 1 行、最多 2 行），按字数比例分配该镜时长。
+ */
+function splitSubtitleSegments(rawText, maxCueUnits = 16) {
+  const cleaned = String(rawText || "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return [];
+  if (subtitleDisplayUnits(cleaned) <= maxCueUnits) return [cleaned];
+
+  const rawParts = cleaned
+    .split(/(?<=[。！？!?；;，,])/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  if (rawParts.length <= 1) return [cleaned];
+
+  const merged = [];
+  for (const part of rawParts) {
+    const prev = merged[merged.length - 1];
+    if (prev && subtitleDisplayUnits(prev) + subtitleDisplayUnits(part) <= maxCueUnits) {
+      merged[merged.length - 1] = `${prev}${part}`;
+    } else if (prev && subtitleDisplayUnits(part) <= 4) {
+      merged[merged.length - 1] = `${prev}${part}`;
+    } else {
+      merged.push(part);
+    }
+  }
+  return merged.length ? merged : [cleaned];
+}
+
 function buildSubtitleCues(clipsMeta) {
   const cues = [];
   let cursor = 0;
@@ -69,12 +108,22 @@ function buildSubtitleCues(clipsMeta) {
     const dur = Number(item.durationSeconds || 5);
     const text = String(item.subtitleText ?? item.spokenLine ?? "").trim();
     if (text) {
-      cues.push({
-        clipId: item.clipId,
-        text,
-        startSec: Math.round(cursor * 100) / 100,
-        endSec: Math.round((cursor + dur) * 100) / 100,
-      });
+      const parts = splitSubtitleSegments(text);
+      const weights = parts.map((p) => Math.max(1, subtitleDisplayUnits(p)));
+      const totalW = weights.reduce((a, b) => a + b, 0);
+      let subCursor = cursor;
+      for (let i = 0; i < parts.length; i += 1) {
+        const isLast = i === parts.length - 1;
+        const sliceDur = isLast ? cursor + dur - subCursor : (dur * weights[i]) / totalW;
+        const endSec = isLast ? cursor + dur : subCursor + sliceDur;
+        cues.push({
+          clipId: item.clipId,
+          text: parts[i],
+          startSec: Math.round(subCursor * 100) / 100,
+          endSec: Math.round(Math.max(subCursor + 0.15, endSec) * 100) / 100,
+        });
+        subCursor = endSec;
+      }
     }
     cursor += dur;
   }

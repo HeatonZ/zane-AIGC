@@ -307,7 +307,7 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     expect(epExports[0].segments).toHaveLength(2);
     expect(epExports[0].segments[0].runId).toMatch(/^run_vid_/);
     expect(epExports[0].segments[0].files).toHaveLength(1);
-    expect(epExports[0].overlays).toHaveLength(2);
+    expect(epExports[0].overlays.length).toBeGreaterThanOrEqual(2);
 
     const otio = await pkg.run({
       action: "export_editing_plan",
@@ -469,7 +469,7 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     const epCall = exportCalls.find((c) => c.kind === "episode-video");
     expect(epCall.dubTracks).toHaveLength(1);
     expect(epCall.dubTracks[0].startSec).toBe(0);
-    expect(epCall.overlays).toHaveLength(2);
+    expect(epCall.overlays.length).toBeGreaterThanOrEqual(2);
 
     // 验证 generate_bgm 使用 music_minimax_music3 的真实字段（caption / lyrics / duration_seconds）
     sceneCalls.length = 0;
