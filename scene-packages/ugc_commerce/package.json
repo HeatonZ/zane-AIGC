@@ -394,38 +394,35 @@
       },
       {
         "key": "subtitle_size",
-        "type": "select",
-        "label": "字幕字号（768px 宽下：small≈38px / medium≈48px / large≈54px 默认，1080p 自动等比放大）",
+        "type": "text",
+        "label": "字幕字号（small≈38px / medium≈48px / large≈54px / xlarge≈64px，或直接填像素数如 58）",
         "required": false,
-        "options": [
-          "large",
-          "medium",
-          "small"
-        ],
         "defaultValue": "large"
       },
       {
         "key": "subtitle_position",
         "type": "select",
-        "label": "字幕位置（bottom=底部居中默认 / lower_third=中下部避开平台底栏 / center=居中 / top=顶部）",
+        "label": "字幕位置（bottom=底部居中默认 / lower_third=中下部 / center=居中 / top=顶部 / custom=自定义百分比）",
         "required": false,
         "options": [
           "bottom",
           "lower_third",
           "center",
-          "top"
+          "top",
+          "custom"
         ],
         "defaultValue": "bottom"
       },
       {
         "key": "subtitle_style",
         "type": "select",
-        "label": "字幕样式（bold_outline=粗体白字黑描边默认 / yellow_outline=粗体黄字黑描边 / box=粗体白字黑底条）",
+        "label": "字幕样式（bold_outline=粗体白字黑描边默认 / yellow_outline=粗体黄字黑描边 / box=粗体白字黑底条 / custom=自定义）",
         "required": false,
         "options": [
           "bold_outline",
           "yellow_outline",
-          "box"
+          "box",
+          "custom"
         ],
         "defaultValue": "bold_outline"
       },
@@ -499,11 +496,12 @@
       },
       {
         "key": "subtitle_max_lines",
-        "type": "select",
+        "type": "number",
         "label": "字幕最大行数（1=严格单行，2=最多两行推荐，3=最多三行）",
         "required": false,
-        "options": ["1", "2", "3"],
-        "defaultValue": "2"
+        "minimum": 1,
+        "maximum": 3,
+        "defaultValue": 2
       },
       {
         "key": "subtitle_max_chars",
