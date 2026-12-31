@@ -49,6 +49,20 @@ class AudioCppTtsProvider:
     # samples for the reference (≈15 s at 16 kHz), so a full 160-char design
     # anchor can overflow it; only a trimmed excerpt is used as voice_ref.
     _VOXCPM2_DESIGN_ANCHOR_REF_SECONDS = 10.0
+    # The same capacity ceiling applies to a user-supplied clone reference;
+    # 12 s keeps a safe margin under the ≈15 s hard limit.
+    _VOXCPM2_CLONE_REF_MAX_SECONDS = 12.0
+    # voxcpm2 leaves a variable amount of model silence on each segment edge
+    # (measured 0–0.29 s), so raw concatenation made the real gap between two
+    # segments drift between 0.32 s and 0.87 s. Every segment is trimmed to its
+    # first/last sample above max(0.008 full scale, 2% of that segment's peak),
+    # keeping a 20 ms guard so plosive onsets are not clipped; the configured
+    # pause is then the only silence between segments and a measured 0.32 s
+    # pause yields ≈0.36 s (20 ms × 2 + 0.32 s) end to end.
+    _VOXCPM2_TRIM_FLOOR_RATIO = 0.008
+    _VOXCPM2_TRIM_PEAK_RATIO = 0.02
+    _VOXCPM2_TRIM_MARGIN_SEC = 0.02
+    _VOXCPM2_CONCAT_EDGE_PAD_SEC = 0.06
     _VOXCPM2_SEGMENT_BOUNDARY_CHARS = frozenset("。！？!?；;…\n")
     _VOXCPM2_SOFT_BREAK_CHARS = frozenset("，,、：:")
     _VOXCPM2_SENTENCE_END_CHARS = frozenset("。！？!?…")
@@ -277,6 +291,36 @@ class AudioCppTtsProvider:
             return cls._VOXCPM2_PAUSE_AFTER_CLAUSE_SEC
         return cls._VOXCPM2_PAUSE_AFTER_OTHER_SEC
 
+    @classmethod
+    def _trim_segment_silence(
+        cls, data: bytes, *, channels: int, rate: int
+    ) -> tuple[int, int, bool]:
+        """Return the ``(start, end)`` frame bounds of ``data`` with model silence removed.
+
+        Both edges keep ``_VOXCPM2_TRIM_MARGIN_SEC`` of guard. A segment whose
+        every sample stays at or below the threshold is reported as
+        ``(0, frames, True)``: pure silence must never collapse to zero frames.
+        """
+        import array
+        import sys
+        samples = array.array("h")
+        samples.frombytes(data)
+        if sys.byteorder == "big":
+            samples.byteswap()
+        frames = len(samples) // channels
+        if frames <= 0:
+            return 0, 0, True
+        peak = max(max(samples), -min(samples))
+        threshold = max(cls._VOXCPM2_TRIM_FLOOR_RATIO * 32767.0, peak * cls._VOXCPM2_TRIM_PEAK_RATIO)
+        first = next((index for index, value in enumerate(samples) if abs(value) > threshold), None)
+        if first is None:
+            return 0, frames, True
+        last = next(index for index in range(len(samples) - 1, -1, -1) if abs(samples[index]) > threshold)
+        margin = int(round(cls._VOXCPM2_TRIM_MARGIN_SEC * rate))
+        start = max(0, first // channels - margin)
+        end = min(frames, last // channels + 1 + margin)
+        return start, end, False
+
     @staticmethod
     def _concat_segment_wavs(
         paths: list[Path], pauses: list[float], out_path: Path
@@ -284,57 +328,79 @@ class AudioCppTtsProvider:
         """Concatenate PCM16 segments with silence between them and return per-segment metadata.
 
         ``pauses`` holds one value per boundary, so it must be ``len(paths) - 1``
-        long. ``chars`` is left at 0 for the caller to fill from the source text.
+        long. Each segment has its model-generated edge silence trimmed first
+        (see ``_trim_segment_silence``), so the configured pause is the only
+        gap between segments; ``_VOXCPM2_CONCAT_EDGE_PAD_SEC`` of silence is
+        added before the first and after the last segment. ``chars`` is left at
+        0 for the caller to fill from the source text.
         """
         import wave
         if not paths:
             raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "音频分段为空，无法拼接")
         if len(pauses) != len(paths) - 1:
             raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "段间停顿数量与分段数量不匹配，无法拼接")
-        details: list[dict[str, Any]] = []
-        expected_frames = 0
         channels = rate = 0
+        for index, path in enumerate(paths):
+            try:
+                with wave.open(str(path), "rb") as audio:
+                    seg_channels = audio.getnchannels()
+                    seg_width = audio.getsampwidth()
+                    seg_rate = audio.getframerate()
+                    frames = audio.getnframes()
+                    comptype = audio.getcomptype()
+            except (OSError, EOFError, wave.Error) as err:
+                raise ApiError(
+                    502, "AUDIOCPP_TTS_INVALID_OUTPUT", f"第 {index} 段音频无法读取：{_safe_provider_message(err)}"
+                ) from err
+            if comptype != "NONE" or seg_width != 2:
+                raise ApiError(
+                    502,
+                    "AUDIOCPP_TTS_INVALID_OUTPUT",
+                    f"第 {index} 段音频不是未压缩 PCM16（channels={seg_channels}, sampleWidth={seg_width}），无法拼接",
+                )
+            if frames <= 0:
+                raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", f"第 {index} 段音频为空，无法拼接")
+            if index == 0:
+                channels, rate = seg_channels, seg_rate
+            elif (seg_channels, seg_rate) != (channels, rate):
+                raise ApiError(
+                    502,
+                    "AUDIOCPP_TTS_INVALID_OUTPUT",
+                    f"第 {index} 段音频参数（{seg_channels} 声道/{seg_rate} Hz）与第 0 段"
+                    f"（{channels} 声道/{rate} Hz）不一致，无法拼接",
+                )
+        edge_pad = int(round(AudioCppTtsProvider._VOXCPM2_CONCAT_EDGE_PAD_SEC * rate))
+        details: list[dict[str, Any]] = []
+        expected_frames = edge_pad
         with wave.open(str(out_path), "wb") as output:
+            output.setnchannels(channels)
+            output.setsampwidth(2)
+            output.setframerate(rate)
+            if edge_pad > 0:
+                output.writeframes(b"\x00\x00" * (edge_pad * channels))
             for index, path in enumerate(paths):
                 try:
                     with wave.open(str(path), "rb") as audio:
-                        seg_channels = audio.getnchannels()
-                        seg_width = audio.getsampwidth()
-                        seg_rate = audio.getframerate()
                         frames = audio.getnframes()
-                        if audio.getcomptype() != "NONE" or seg_width != 2:
-                            raise ApiError(
-                                502,
-                                "AUDIOCPP_TTS_INVALID_OUTPUT",
-                                f"第 {index} 段音频不是未压缩 PCM16（channels={seg_channels}, sampleWidth={seg_width}），无法拼接",
-                            )
-                        if frames <= 0:
-                            raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", f"第 {index} 段音频为空，无法拼接")
-                        if index == 0:
-                            channels, rate = seg_channels, seg_rate
-                            output.setnchannels(channels)
-                            output.setsampwidth(2)
-                            output.setframerate(rate)
-                        elif (seg_channels, seg_rate) != (channels, rate):
-                            raise ApiError(
-                                502,
-                                "AUDIOCPP_TTS_INVALID_OUTPUT",
-                                f"第 {index} 段音频参数（{seg_channels} 声道/{seg_rate} Hz）与第 0 段"
-                                f"（{channels} 声道/{rate} Hz）不一致，无法拼接",
-                            )
-                        while chunk := audio.readframes(65536):
-                            output.writeframes(chunk)
-                except ApiError:
-                    raise
+                        data = audio.readframes(frames)
                 except (OSError, EOFError, wave.Error) as err:
                     raise ApiError(
                         502, "AUDIOCPP_TTS_INVALID_OUTPUT", f"第 {index} 段音频无法读取：{_safe_provider_message(err)}"
                     ) from err
-                expected_frames += frames
+                if len(data) != frames * channels * 2:
+                    raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", f"第 {index} 段音频数据不完整，无法拼接")
+                start, end, silent = AudioCppTtsProvider._trim_segment_silence(
+                    data, channels=channels, rate=rate
+                )
+                output.writeframes(data[start * channels * 2:end * channels * 2])
+                expected_frames += end - start
                 details.append({
                     "index": index,
                     "chars": 0,
                     "durationSec": frames / rate,
+                    "trimLeadSec": round(start / rate, 3),
+                    "trimTailSec": round((frames - end) / rate, 3),
+                    "silent": silent,
                     "sha256": sha256(path.read_bytes()).hexdigest(),
                 })
                 if index < len(pauses):
@@ -342,6 +408,9 @@ class AudioCppTtsProvider:
                     if silence > 0:
                         output.writeframes(b"\x00\x00" * (silence * channels))
                     expected_frames += silence
+            if edge_pad > 0:
+                output.writeframes(b"\x00\x00" * (edge_pad * channels))
+                expected_frames += edge_pad
         with wave.open(str(out_path), "rb") as written:
             if written.getnframes() != expected_frames:
                 raise ApiError(502, "AUDIOCPP_TTS_INVALID_OUTPUT", "拼接后音频帧数与各段加停顿之和不一致")
@@ -634,6 +703,7 @@ class AudioCppTtsProvider:
             with tempfile.TemporaryDirectory(prefix="audiocpp-tts-", dir=str(media_dir)) as scratch:
                 scratch_dir = Path(scratch)
                 ref_path: Path | None = None
+                reference_trimmed_from_sec: float | None = None
                 if mode == "voice_clone":
                     ref_path = await resolve_or_fetch_media_file(
                         raw_reference,
@@ -652,6 +722,20 @@ class AudioCppTtsProvider:
                                 "AUDIOCPP_TTS_INVALID_INPUT",
                                 f"voice_clone 参考音频过长（{ref_duration:.1f}s），Ming3 语音克隆上限为 {int(self._MING3_MAX_VOICE_CLONE_REF_SECONDS)}s（建议 3–15 秒清晰片段），否则会超出 512 上下文上限",
                             )
+                    elif family == "voxcpm2":
+                        # VoxCPM2 encodes the reference through AudioVAE, whose
+                        # 240000-sample capacity (≈15 s at 16 kHz) a long clip
+                        # overflows; use only its first 12 s instead of failing.
+                        ref_duration = self._probe_wav_duration_seconds(ref_path)
+                        if ref_duration is not None and ref_duration > self._VOXCPM2_CLONE_REF_MAX_SECONDS:
+                            trimmed_ref = self._trim_wav_reference(
+                                ref_path,
+                                (scratch_dir / "clone_ref_trimmed.wav").resolve(),
+                                self._VOXCPM2_CLONE_REF_MAX_SECONDS,
+                            )
+                            if trimmed_ref != ref_path:
+                                ref_path = trimmed_ref
+                                reference_trimmed_from_sec = ref_duration
                 temp_output = (scratch_dir / filename).resolve()
                 task = {"voice_clone": "clon", "voice_design": "vdes", "custom_voice": "tts"}[mode]
                 # Only voxcpm2 segments. ming3 keeps its single --text request
@@ -777,6 +861,10 @@ class AudioCppTtsProvider:
                 "segmentPauseSec": segment_pauses,
                 "segments": segment_details,
             }
+            if reference_trimmed_from_sec is not None:
+                # Original duration of a clone reference that was cut to the
+                # model's encoding capacity before being passed to the CLI.
+                receipt["referenceTrimmedFromSec"] = round(reference_trimmed_from_sec, 1)
             receipt_path = final_audio.with_suffix(final_audio.suffix + ".audio-source.json")
             receipt_temp = receipt_path.with_name(f".{receipt_path.name}.{uuid4().hex}.tmp")
             try:
