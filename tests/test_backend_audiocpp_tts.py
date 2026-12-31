@@ -1138,6 +1138,222 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(media.glob("*.wav")), [])
             self.assertEqual(list(media.glob("*.audio-source.json")), [])
 
+    # --- reference audio conditioning & segment edge fade ---
+
+    @staticmethod
+    def _synth_wav_bytes(samples, rate: int = 48000, channels: int = 1) -> bytes:
+        import numpy as np
+        arr = np.asarray(samples, dtype=np.float64)
+        if channels > 1 and arr.ndim == 1:
+            arr = np.repeat(arr[:, None], channels, axis=1).reshape(-1)
+        pcm = np.clip(np.rint(arr * 32767.0), -32768, 32767).astype("<i2").tobytes()
+        return struct.pack(
+            "<4sI4s4sIHHIIHH4sI",
+            b"RIFF", 36 + len(pcm), b"WAVE", b"fmt ", 16, 1, channels,
+            rate, rate * channels * 2, channels * 2, 16, b"data", len(pcm),
+        ) + pcm
+
+    async def test_voxcpm2_conditions_underdriven_noisy_reference_audio(self):
+        import numpy as np
+        rate = 48000
+        lead = np.zeros(int(0.3 * rate))
+        tail = np.zeros(int(0.3 * rate))
+        t = np.arange(int(3.0 * rate)) / float(rate)
+        # 220 Hz voice tone (-28 dBFS active RMS) + DC offset + 40 Hz rumble
+        voice = 0.056 * np.sin(2.0 * np.pi * 220.0 * t) + 0.02 + 0.03 * np.sin(2.0 * np.pi * 40.0 * t)
+        signal = np.concatenate([lead, voice, tail])
+        ref = self.run_dir / "inputs" / "files" / "underdriven_ref.wav"
+        ref.write_bytes(self._synth_wav_bytes(signal, rate=rate))
+        captured: dict = {}
+
+        async def spawn(argv, **_kw):
+            ref_used = Path(argv[argv.index("--voice-ref") + 1])
+            captured["name"] = ref_used.name
+            with wave.open(str(ref_used), "rb") as wf:
+                captured["info"] = (wf.getnchannels(), wf.getsampwidth(), wf.getframerate(), wf.getnframes())
+                captured["data"] = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2").astype(np.float64) / 32768.0
+            Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(100))
+            return 0, b"", b""
+
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        inputs = {
+            "text": "你好。", "mode": "voice_clone",
+            "reference_audio": {"kind": "media", "mediaKind": "audio", "items": [{"kind": "audio", "locator": {"type": "path", "value": str(ref)}}]},
+        }
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(self.ctx(inputs=inputs, config={"family": "voxcpm2"}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(captured["name"], "clone_ref_conditioned.wav")
+        ch, sw, sr, frames = captured["info"]
+        self.assertEqual((ch, sw, sr), (1, 2, rate))
+        out = captured["data"]
+        dur = frames / float(rate)
+        # Leading/trailing 300ms dead silence trimmed to ~50ms guards (~3.10s vs 3.60s)
+        self.assertLess(dur, 3.25)
+        self.assertGreater(dur, 3.00)
+        # DC removed
+        self.assertLess(abs(float(np.mean(out))), 0.002)
+        # 40 Hz rumble attenuated strongly relative to 220 Hz tone
+        spec = np.abs(np.fft.rfft(out))
+        freqs = np.fft.rfftfreq(out.size, 1.0 / rate)
+        amp_40 = float(np.max(spec[(freqs >= 35) & (freqs <= 45)]))
+        amp_220 = float(np.max(spec[(freqs >= 215) & (freqs <= 225)]))
+        self.assertLess(amp_40 / amp_220, 0.05)
+        # Active RMS normalized near -20 dBFS and peak <= -2.0 dBFS
+        rms_db = 20.0 * np.log10(float(np.sqrt(np.mean(out[int(0.1 * rate):-int(0.1 * rate)] ** 2))))
+        peak_db = 20.0 * np.log10(float(np.max(np.abs(out))))
+        self.assertAlmostEqual(rms_db, -20.0, delta=1.5)
+        self.assertLessEqual(peak_db, -1.9)
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        receipt = json.loads((self.run_dir / "outputs" / "media" / filename).with_suffix(".wav.audio-source.json").read_text())
+        self.assertTrue(receipt["referenceConditioning"]["applied"])
+        self.assertGreater(receipt["referenceConditioning"]["gainDb"], 0.0)
+
+    async def test_voxcpm2_attenuates_hot_reference_below_peak_ceiling(self):
+        import numpy as np
+        rate = 48000
+        t = np.arange(int(2.0 * rate)) / float(rate)
+        # Very hot signal (-0.1 dBFS peak)
+        signal = 0.988 * np.sin(2.0 * np.pi * 240.0 * t)
+        ref = self.run_dir / "inputs" / "files" / "hot_ref.wav"
+        ref.write_bytes(self._synth_wav_bytes(signal, rate=rate))
+        captured: dict = {}
+
+        async def spawn(argv, **_kw):
+            ref_used = Path(argv[argv.index("--voice-ref") + 1])
+            with wave.open(str(ref_used), "rb") as wf:
+                captured["data"] = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2").astype(np.float64) / 32768.0
+            Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(100))
+            return 0, b"", b""
+
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        inputs = {
+            "text": "你好。", "mode": "voice_clone",
+            "reference_audio": {"kind": "media", "mediaKind": "audio", "items": [{"kind": "audio", "locator": {"type": "path", "value": str(ref)}}]},
+        }
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(self.ctx(inputs=inputs, config={"family": "voxcpm2"}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        peak_db = 20.0 * np.log10(float(np.max(np.abs(captured["data"]))))
+        self.assertLessEqual(peak_db, -1.9)
+
+    async def test_voxcpm2_pause_aware_cut_drops_mismatched_reference_text(self):
+        import numpy as np
+        rate = 48000
+        # 10.6s speech + 0.4s clear pause (10.6..11.0s) + 3.0s speech (total 14.0s)
+        t1 = np.arange(int(10.6 * rate)) / float(rate)
+        t2 = np.arange(int(3.0 * rate)) / float(rate)
+        signal = np.concatenate([
+            0.2 * np.sin(2.0 * np.pi * 220.0 * t1),
+            np.zeros(int(0.4 * rate)),
+            0.2 * np.sin(2.0 * np.pi * 260.0 * t2),
+        ])
+        ref = self.run_dir / "inputs" / "files" / "pause_long_ref.wav"
+        ref.write_bytes(self._synth_wav_bytes(signal, rate=rate))
+        captured_argv: list[str] = []
+        captured_dur = 0.0
+
+        async def spawn(argv, **_kw):
+            nonlocal captured_dur
+            captured_argv.extend(argv)
+            ref_used = Path(argv[argv.index("--voice-ref") + 1])
+            with wave.open(str(ref_used), "rb") as wf:
+                captured_dur = wf.getnframes() / float(wf.getframerate())
+            Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(100))
+            return 0, b"", b""
+
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        inputs = {
+            "text": "你好。", "mode": "voice_clone", "reference_text": "全长十四秒的参考文本",
+            "reference_audio": {"kind": "media", "mediaKind": "audio", "items": [{"kind": "audio", "locator": {"type": "path", "value": str(ref)}}]},
+        }
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(self.ctx(inputs=inputs, config={"family": "voxcpm2"}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        # Cut landed inside the natural pause (~10.6..11.0s), not mid-syllable at 12.0s
+        self.assertGreaterEqual(captured_dur, 10.5)
+        self.assertLessEqual(captured_dur, 11.1)
+        self.assertNotIn("--reference-text", captured_argv)
+        self.assertNotIn("ultimate_clone=true", captured_argv)
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        receipt = json.loads((self.run_dir / "outputs" / "media" / filename).with_suffix(".wav.audio-source.json").read_text())
+        self.assertTrue(receipt["referenceConditioning"]["cutAtPause"])
+        self.assertTrue(receipt["referenceConditioning"]["referenceTextDroppedDueToTrim"])
+        self.assertEqual(receipt["referenceTrimmedFromSec"], 14.0)
+
+    async def test_voxcpm2_downmixes_stereo_reference_to_mono(self):
+        import numpy as np
+        rate = 48000
+        t = np.arange(int(1.5 * rate)) / float(rate)
+        tone = 0.2 * np.sin(2.0 * np.pi * 220.0 * t)
+        ref = self.run_dir / "inputs" / "files" / "stereo_ref.wav"
+        ref.write_bytes(self._synth_wav_bytes(tone, rate=rate, channels=2))
+        captured: dict = {}
+
+        async def spawn(argv, **_kw):
+            ref_used = Path(argv[argv.index("--voice-ref") + 1])
+            with wave.open(str(ref_used), "rb") as wf:
+                captured["channels"] = wf.getnchannels()
+            Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(100))
+            return 0, b"", b""
+
+        repo = Repo({**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model)})
+        inputs = {
+            "text": "你好。", "mode": "voice_clone",
+            "reference_audio": {"kind": "media", "mediaKind": "audio", "items": [{"kind": "audio", "locator": {"type": "path", "value": str(ref)}}]},
+        }
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            result = await self.provider(repo).execute(self.ctx(inputs=inputs, config={"family": "voxcpm2"}))
+        self.assertEqual(result.status, "completed", result.error_message)
+        self.assertEqual(captured["channels"], 1)
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        receipt = json.loads((self.run_dir / "outputs" / "media" / filename).with_suffix(".wav.audio-source.json").read_text())
+        self.assertTrue(receipt["referenceConditioning"]["downmixedMono"])
+
+    async def test_non_pcm_reference_decodes_via_ffmpeg_and_ming3_rejects_overlong(self):
+        import numpy as np
+        rate = 48000
+        t = np.arange(int(21.0 * rate)) / float(rate)
+        decoded_wav_bytes = self._synth_wav_bytes(0.15 * np.sin(2.0 * np.pi * 220.0 * t), rate=rate)
+        fake_mp3 = self.run_dir / "inputs" / "files" / "ref.mp3"
+        fake_mp3.write_bytes(b"ID3-fake-mp3")
+
+        async def mock_ffmpeg(argv, **_kw):
+            self.assertIn("-c:a", argv)
+            self.assertIn("pcm_s16le", argv)
+            Path(argv[-1]).write_bytes(decoded_wav_bytes)
+            return 0, b"", b""
+
+        inputs = {
+            "text": "短台词", "mode": "voice_clone",
+            "reference_audio": {"kind": "media", "mediaKind": "audio", "items": [{"kind": "audio", "locator": {"type": "path", "value": str(fake_mp3)}}]},
+        }
+        with patch.object(audiocpp_tts.shutil, "which", return_value="ffmpeg"), \
+                patch.object(audiocpp_tts, "run_process", side_effect=mock_ffmpeg) as proc:
+            result = await self.provider().execute(self.ctx(inputs=inputs, config={"family": "ming3_tts"}))
+        proc.assert_awaited_once()
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.error_code, "AUDIOCPP_TTS_INVALID_INPUT")
+        self.assertIn("参考音频过长", result.error_message)
+
+    def test_concat_segment_wavs_applies_micro_fade_without_changing_frame_count(self):
+        provider = self.provider()
+        rate = 48000
+        # Full-body constant loud tone with no zero padding
+        part = self.root / "loud_seg.wav"
+        part.write_bytes(pcm_wav_with_silence(0, 4800, 0, amplitude=10000, rate=rate))
+        out = self.root / "faded_joined.wav"
+        provider._concat_segment_wavs([part, part], [0.2], out)
+        expected = 4800 * 2 + round(0.2 * rate) + 2 * round(0.06 * rate)
+        self.assertEqual(wav_info(out), (1, 2, rate, expected))
+        import numpy as np
+        with wave.open(str(out), "rb") as wf:
+            samples = np.frombuffer(wf.readframes(wf.getnframes()), dtype="<i2")
+        pad = round(0.06 * rate)
+        # Very first active sample is faded down to ~0, mid-body stays near 10000
+        self.assertLess(abs(int(samples[pad])), 50)
+        self.assertGreater(abs(int(samples[pad + 2400])), 9000)
+
 
 if __name__ == "__main__":
     unittest.main()

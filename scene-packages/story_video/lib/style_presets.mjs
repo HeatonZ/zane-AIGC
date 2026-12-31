@@ -233,6 +233,18 @@ export function resolveAudioCppVoiceInstruct({ voice = "", stylePreset = "", voi
   return [voiceDescription, styleInstruction].filter(Boolean).join("；");
 }
 
+export function resolveAudioCppCloneInstruct({ stylePreset = "", voiceInstruct = "", hasReferenceText = false } = {}) {
+  const custom = String(voiceInstruct || "").trim();
+  if (hasReferenceText) {
+    // When a transcript is provided, omit default/preset style text so VoxCPM2
+    // activates high-fidelity ultimate_clone unless the caller explicitly overrode instruct.
+    return custom && !isDefaultOrPresetVoiceInstruct(custom) ? custom : "";
+  }
+  // Never append the speaker-persona description in voice_clone mode: it conflicts
+  // with the reference audio's timbre.
+  return resolveEffectiveVoiceInstruct({ stylePreset, voiceInstruct });
+}
+
 export function resolveEffectiveNegative({ stylePreset = "", styleNegative = "" } = {}) {
   const custom = String(styleNegative || "").trim();
   const preset = resolveStylePreset(stylePreset);

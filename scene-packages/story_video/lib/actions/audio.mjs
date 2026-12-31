@@ -17,7 +17,7 @@ import {
   toRuntimeMediaRef,
   updateDoc,
 } from "../state.mjs";
-import { resolveAudioCppVoiceInstruct } from "../style_presets.mjs";
+import { resolveAudioCppCloneInstruct, resolveAudioCppVoiceInstruct } from "../style_presets.mjs";
 
 export async function synthesizeVoice({ framework, inputs = {}, log }) {
   const series = safeId(inputs.series, "系列名");
@@ -50,18 +50,27 @@ export async function synthesizeVoice({ framework, inputs = {}, log }) {
     const voiceRef = normalizeMediaList(inputs.voice_reference).length
       ? normalizeMediaList(inputs.voice_reference).map((r) => toRuntimeMediaRef(r)).filter(Boolean)
       : (ctx.voice_reference || []).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
-    const voiceInstruct = resolveAudioCppVoiceInstruct({
-      voice: ctx.voice,
-      stylePreset: ctx.style_preset,
-      voiceInstruct: ctx.voice_instruct,
-    });
+    const voiceRefText = String(ctx.voice_reference_text || "").trim();
+    const isClone = voiceRef.length > 0;
+    const voiceInstruct = isClone
+      ? resolveAudioCppCloneInstruct({
+          stylePreset: ctx.style_preset,
+          voiceInstruct: ctx.voice_instruct,
+          hasReferenceText: Boolean(voiceRefText),
+        })
+      : resolveAudioCppVoiceInstruct({
+          voice: ctx.voice,
+          stylePreset: ctx.style_preset,
+          voiceInstruct: ctx.voice_instruct,
+        });
     const res = await runBoundScene(framework, {
       scene: "tts",
       inputValues: {
         text: lines.join("\n"),
-        mode: voiceRef.length ? "voice_clone" : "voice_design",
-        instruct: voiceInstruct,
-        ...(voiceRef.length ? { reference_audio: [voiceRef[0]] } : {}),
+        mode: isClone ? "voice_clone" : "voice_design",
+        ...(voiceInstruct ? { instruct: voiceInstruct } : {}),
+        ...(isClone ? { reference_audio: [voiceRef[0]] } : {}),
+        ...(isClone && voiceRefText ? { reference_text: voiceRefText } : {}),
       },
       title: `${series} #${episodeNo} 说书人旁白`,
       expectType: "audio_list",
