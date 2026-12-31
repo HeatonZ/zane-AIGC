@@ -17,7 +17,36 @@ import {
   videoStoreKey,
 } from "../state.mjs";
 
-function buildAutoOverlays(clipsMeta) {
+const SUBTITLE_SIZE_BASE_768 = {
+  small: 38,
+  medium: 48,
+  large: 54,
+};
+
+function resolveSubtitleStyle(inputs, clipsMeta) {
+  const firstProbedWidth = clipsMeta.find((c) => Number(c.width) > 0)?.width || 768;
+  const scale = Math.max(0.7, Math.min(2.2, Number(firstProbedWidth) / 768));
+  const rawSize = String(inputs.subtitle_size ?? "large").trim().toLowerCase();
+  const numericPx = Number(rawSize);
+  let fontSize;
+  let sizePreset = "large";
+  if (Number.isFinite(numericPx) && numericPx >= 20 && numericPx <= 140) {
+    fontSize = Math.round(numericPx);
+    sizePreset = `${fontSize}px`;
+  } else {
+    sizePreset = SUBTITLE_SIZE_BASE_768[rawSize] ? rawSize : "large";
+    fontSize = Math.round(SUBTITLE_SIZE_BASE_768[sizePreset] * scale);
+  }
+  const rawPos = String(inputs.subtitle_position ?? "bottom").trim().toLowerCase();
+  const position = ["bottom", "lower_third", "center", "top"].includes(rawPos) ? rawPos : "bottom";
+  const rawStyle = String(inputs.subtitle_style ?? "bold_outline").trim().toLowerCase();
+  const style = ["bold_outline", "yellow_outline", "box"].includes(rawStyle) ? rawStyle : "bold_outline";
+  const color = style === "yellow_outline" ? "#FFE44D" : "#FFFFFF";
+  const box = style === "box";
+  return { sizePreset, fontSize, position, style, color, bold: true, borderW: 4, box };
+}
+
+function buildAutoOverlays(clipsMeta, subStyle) {
   const overlays = [];
   let cursor = 0;
   for (const item of clipsMeta) {
@@ -25,12 +54,18 @@ function buildAutoOverlays(clipsMeta) {
     const text = String(item.spokenLine || "").trim();
     if (text) {
       overlays.push({
+        type: "ugc_caption",
         text,
         segment: item.clipId,
         autoSegmentSubtitle: true,
         startSec: Math.round(cursor * 100) / 100,
         endSec: Math.round((cursor + dur) * 100) / 100,
-        position: "bottom",
+        position: subStyle.position,
+        fontSize: subStyle.fontSize,
+        color: subStyle.color,
+        bold: subStyle.bold,
+        borderW: subStyle.borderW,
+        box: subStyle.box,
       });
     }
     cursor += dur;
@@ -75,6 +110,7 @@ async function prepareExport(framework, inputs) {
     clipsMeta.push({
       clipId: cid,
       durationSeconds: dur,
+      width: Number(active.qc?.probe?.width || 0),
       spokenLine: clip.spokenLine || "",
       audioModeUsed: active.audioModeUsed || "native",
     });
@@ -96,7 +132,13 @@ async function prepareExport(framework, inputs) {
 
   const explicitOverlays = inputs.overlays !== undefined ? parseJsonArray(inputs.overlays, "overlays") : [];
   const autoSubtitles = inputs.auto_subtitles !== false;
-  const overlays = explicitOverlays.length ? explicitOverlays : (autoSubtitles ? buildAutoOverlays(clipsMeta) : []);
+  const subtitleStyle = resolveSubtitleStyle(inputs, clipsMeta);
+  const overlays = explicitOverlays.length
+    ? explicitOverlays
+    : (autoSubtitles ? buildAutoOverlays(clipsMeta, subtitleStyle) : []);
+  const rawBgmVol = Number(inputs.bgm_volume);
+  const bgmVolume = Number.isFinite(rawBgmVol) && rawBgmVol >= 0.05 && rawBgmVol <= 0.6 ? rawBgmVol : 0.20;
+  const hasBgm = Boolean(video.bgm?.audio);
 
   const plan = {
     kind: "episode-video",
@@ -104,10 +146,22 @@ async function prepareExport(framework, inputs) {
     segments,
     ...(overlays.length ? { overlays } : {}),
     ...(dubTracks.length ? { dubTracks } : {}),
-    ...(video.bgm?.audio ? { bgmAudio: video.bgm.audio, bgmVolume: 0.14 } : {}),
+    ...(hasBgm ? { bgmAudio: video.bgm.audio, bgmVolume } : {}),
   };
 
-  return { productId, videoNo, vKey, vLoaded, video, order, segments, clipsMeta, plan };
+  return {
+    productId,
+    videoNo,
+    vKey,
+    vLoaded,
+    video,
+    order,
+    segments,
+    clipsMeta,
+    subtitleStyle,
+    bgmInfo: { applied: hasBgm, audio: video.bgm?.audio || null, volume: hasBgm ? bgmVolume : 0 },
+    plan,
+  };
 }
 
 export async function assembleVideo({ framework, inputs, log }) {
@@ -159,9 +213,10 @@ export async function assembleVideo({ framework, inputs, log }) {
 
   return {
     outputs: {
-      action: "assemble_video",
-      productId: prep.productId,
-      videoNo: prep.videoNo,
+      clipCount: prep.order.length,
+      bgm: prep.bgmInfo,
+      subtitleStyle: prep.subtitleStyle,
+      qc: result.qc || null,
       file: mergedUrl,
       videos: mergedUrl ? [mergedUrl] : [],
       clipCount: prep.order.length,

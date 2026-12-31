@@ -253,6 +253,8 @@ export function summarizeVideo(video, { productName = "", creatorName = "" } = {
     clipCount: order.length,
     keyframeCount,
     completedClipCount,
+    hasBgm: Boolean(video.bgm?.audio),
+    bgmUrl: mediaUrlOf(video.bgm?.audio),
     mergedFile: video.mergedFile || null,
     mergedAt: video.mergedAt || null,
     updatedAt: video.updatedAt || null,

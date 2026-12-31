@@ -392,8 +392,23 @@ function renderMatrixView() {
           ${voiceBadge}
         </div>
         <div class="item-sub" style="margin-top:6px">${esc(costText)}</div>
-      </div>
       <div class="clip-actions">
+        <select id="ugc-sub-size" class="select-sm" title="字幕字号">
+          <option value="large" selected>字幕：大 (54px)</option>
+          <option value="medium">字幕：中 (48px)</option>
+          <option value="small">字幕：小 (38px)</option>
+        </select>
+        <select id="ugc-sub-pos" class="select-sm" title="字幕位置">
+          <option value="bottom" selected>位置：底部居中</option>
+          <option value="lower_third">位置：中下部防遮挡</option>
+          <option value="center">位置：画面居中</option>
+          <option value="top">位置：顶部居中</option>
+        </select>
+        <select id="ugc-sub-style" class="select-sm" title="字幕样式">
+          <option value="bold_outline" selected>样式：粗体白字黑描边</option>
+          <option value="yellow_outline">样式：粗体黄字黑描边</option>
+          <option value="box">样式：粗体白字黑底条</option>
+        </select>
         <button type="button" class="btn btn-sm" data-bgm="${esc(video.productId)}|${esc(video.videoNo)}">生成配乐 BGM</button>
         <button type="button" class="btn btn-sm" data-assemble="${esc(video.productId)}|${esc(video.videoNo)}">合成 30 秒成片</button>
         <button type="button" class="btn btn-sm" data-export-otio="${esc(video.productId)}|${esc(video.videoNo)}">导出 .otio 工程</button>
@@ -611,7 +626,14 @@ document.addEventListener("click", async (ev) => {
   const assembleBtn = ev.target.closest("[data-assemble]");
   if (assembleBtn) {
     const [product_id, video_no] = assembleBtn.getAttribute("data-assemble").split("|");
-    await triggerAction("assemble_video", { product_id, video_no }, `合成 ${product_id} ${video_no}`);
+    const subtitle_size = document.getElementById("ugc-sub-size")?.value || "large";
+    const subtitle_position = document.getElementById("ugc-sub-pos")?.value || "bottom";
+    const subtitle_style = document.getElementById("ugc-sub-style")?.value || "bold_outline";
+    await triggerAction(
+      "assemble_video",
+      { product_id, video_no, subtitle_size, subtitle_position, subtitle_style },
+      `合成 ${product_id} ${video_no}`
+    );
     return;
   }
   const bgmBtn = ev.target.closest("[data-bgm]");
@@ -621,7 +643,6 @@ document.addEventListener("click", async (ev) => {
     return;
   }
 
-  const assembleBtn = ev.target.closest("[data-assemble]");
   const otioBtn = ev.target.closest("[data-export-otio]");
   if (otioBtn) {
     const [product_id, video_no] = otioBtn.getAttribute("data-export-otio").split("|");
