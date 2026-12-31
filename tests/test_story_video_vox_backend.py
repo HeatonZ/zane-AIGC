@@ -537,6 +537,36 @@ class StoryVideoVoxBackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(b"ftyp", out.read_bytes()[:64])
             self.assertIsInstance(stats["blackFrameCount"], int)
 
+    def test_kinetic_story_caption_zindex_above_all_transitions(self) -> None:
+        """Caption overlay must stay above every transition overlay so cuts never slice subtitles."""
+        import re
+
+        vox_kit_path = Path(__file__).resolve().parents[1] / "backend/domains/packages/vox_templates/VoxKit.tsx"
+        source = vox_kit_path.read_text(encoding="utf-8")
+
+        def extract_zindex(component_name: str) -> int:
+            marker = f"export const {component_name}:"
+            start = source.index(marker)
+            next_export = source.find("\nexport ", start + len(marker))
+            body = source[start:next_export if next_export != -1 else len(source)]
+            m = re.search(r"\bzIndex\s*:\s*(\d+)\b", body)
+            self.assertIsNotNone(m, f"zIndex missing for {component_name}")
+            return int(m.group(1))
+
+        caption_z = extract_zindex("KineticStoryCaption")
+        for transition in (
+            "FlashCut",
+            "TearWipeTransition",
+            "WhipTransition",
+            "PaperSlideTransition",
+            "PaperMaskWipe",
+        ):
+            self.assertGreater(
+                caption_z,
+                extract_zindex(transition),
+                f"KineticStoryCaption zIndex ({caption_z}) must exceed {transition}",
+            )
+
     async def test_render_vox_video_offloads_auto_preprocessing_off_event_loop(self) -> None:
         """Auto-mode asset/audio preprocessing must run in worker threads so run lease heartbeats keep ticking."""
         with tempfile.TemporaryDirectory() as tmp:
