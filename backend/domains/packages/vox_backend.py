@@ -8,6 +8,7 @@ Owns:
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import hashlib
 import json
@@ -512,17 +513,17 @@ async def render_vox_video(
     remotion_bin = _remotion_bin(remotion_dir)
     if remotion_bin is None:
         raise ApiError(503, "VOX_BACKEND_UNAVAILABLE", "Remotion 可执行文件缺失")
-
-    sync_vox_templates(remotion_dir)
+    def _stage_static_assets() -> None:
+        sync_vox_templates(remotion_dir)
+        active_dir.mkdir(parents=True, exist_ok=True)
+        _ensure_font_in_public(public_dir, remotion_dir)
+        # 1. Grain tile + 12 Foley SFX pack
+        make_grain_tile(active_dir / "grain_tile.png")
+        generate_vox_sfx_pack(active_dir / "sfx")
 
     public_dir = work_dir / "vox_public"
     active_dir = public_dir / "active_story"
-    active_dir.mkdir(parents=True, exist_ok=True)
-    _ensure_font_in_public(public_dir, remotion_dir)
-
-    # 1. Grain tile + 12 Foley SFX pack
-    make_grain_tile(active_dir / "grain_tile.png")
-    generate_vox_sfx_pack(active_dir / "sfx")
+    await asyncio.to_thread(_stage_static_assets)
 
     # 2. Narration preparation (merge multiple narrations if needed, optional pacing)
     narr_src = narration_paths[0]
@@ -541,10 +542,9 @@ async def render_vox_video(
         if code != 0 or not merged_wav.is_file():
             raise ApiError(502, "PACKAGE_COMPOSITION_FAILED", f"合并旁白失败：{err.decode('utf-8', 'replace')[-300:]}")
         narr_src = merged_wav
-
     narr_out = active_dir / "narration.wav"
     if vox_narration_pacing:
-        timings = prepare_vox_narration(ffmpeg, narr_src, narr_out, fps=fps)
+        timings = await asyncio.to_thread(prepare_vox_narration, ffmpeg, narr_src, narr_out, fps=fps)
     else:
         code, _o, err = await run_process(
             [ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(narr_src), "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", str(narr_out)],
@@ -560,7 +560,7 @@ async def render_vox_video(
     if bgm_path is not None and bgm_path.is_file():
         suffix = bgm_path.suffix or ".wav"
         staged_bgm = active_dir / f"bgm{suffix}"
-        shutil.copy2(bgm_path, staged_bgm)
+        await asyncio.to_thread(shutil.copy2, bgm_path, staged_bgm)
 
     # 4. Prepare frame map & prop map
     norm_frame_ids = [
@@ -571,7 +571,8 @@ async def render_vox_video(
 
     # 5. Build or resolve spec
     if vox_spec and isinstance(vox_spec, dict) and vox_spec.get("shots"):
-        spec = resolve_spec_assets(
+        spec = await asyncio.to_thread(
+            resolve_spec_assets,
             vox_spec,
             frame_map=frame_map,
             prop_map=prop_paths,
@@ -601,18 +602,22 @@ async def render_vox_video(
         spec.setdefault("sfx", [])
     else:
         # Auto-prepare full/depth/prop assets used by build_auto_vox_spec
-        prop_slugs: list[str] = []
-        for idx, (fid, path) in enumerate(zip(norm_frame_ids, image_paths)):
-            prepare_full_frame(path, active_dir / f"full/{fid}.png", width, height, seed=20261230 + idx)
-        if norm_frame_ids:
-            make_depth_pair(frame_map[norm_frame_ids[0]], active_dir / f"depth/{norm_frame_ids[0]}_fg.png", active_dir / f"depth/{norm_frame_ids[0]}_bg.png", width, height)
-        if len(norm_frame_ids) >= 3:
-            cid = norm_frame_ids[len(norm_frame_ids) // 2]
-            make_depth_pair(frame_map[cid], active_dir / f"depth/{cid}_fg.png", active_dir / f"depth/{cid}_bg.png", width, height)
-        for pname, ppath in prop_paths.items():
-            slug = _safe_slug(pname, f"prop_{len(prop_slugs) + 1}")
-            extract_alpha_cutout(ppath, active_dir / f"props/{slug}.png", target_h=460)
-            prop_slugs.append(slug)
+        def _stage_auto_assets() -> list[str]:
+            slugs: list[str] = []
+            for idx, (fid, path) in enumerate(zip(norm_frame_ids, image_paths)):
+                prepare_full_frame(path, active_dir / f"full/{fid}.png", width, height, seed=20261230 + idx)
+            if norm_frame_ids:
+                make_depth_pair(frame_map[norm_frame_ids[0]], active_dir / f"depth/{norm_frame_ids[0]}_fg.png", active_dir / f"depth/{norm_frame_ids[0]}_bg.png", width, height)
+            if len(norm_frame_ids) >= 3:
+                cid = norm_frame_ids[len(norm_frame_ids) // 2]
+                make_depth_pair(frame_map[cid], active_dir / f"depth/{cid}_fg.png", active_dir / f"depth/{cid}_bg.png", width, height)
+            for pname, ppath in prop_paths.items():
+                slug = _safe_slug(pname, f"prop_{len(slugs) + 1}")
+                extract_alpha_cutout(ppath, active_dir / f"props/{slug}.png", target_h=460)
+                slugs.append(slug)
+            return slugs
+
+        prop_slugs = await asyncio.to_thread(_stage_auto_assets)
 
         total_frames = int((timings or {}).get("totalFrames") or max(75, len(norm_frame_ids) * 75))
         spec = build_auto_vox_spec(
