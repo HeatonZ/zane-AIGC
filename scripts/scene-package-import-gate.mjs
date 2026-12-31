@@ -51,12 +51,12 @@ export const FORBIDDEN_PACKAGES = new Set([
   "axios", "node-fetch", "got", "undici", "ky", "superagent", "request",
   "ws", "socket.io-client", "cross-fetch", "isomorphic-fetch",
 ]);
-
 const GLOBAL_OBJECTS = new Set(["globalThis", "window", "self", "global"]);
 const ADMIN_FETCH_FILES = new Set([
   "drama_studio/admin-ui/app.mjs",
   "drama_studio/admin-ui/owner-episodes.mjs",
   "story_video/admin-ui/app.mjs",
+  "ugc_commerce/admin-ui/app.mjs",
 ]);
 const LEGACY_FILE = "legacy/story_video/index-v2.mjs";
 
@@ -228,7 +228,7 @@ export async function scanRoot(root) {
     await walk(root, "", files, report.diagnostics);
     const adminPackages = new Set();
     // Manifests only validate these fixed exceptions, NEVER determine scan scope.
-    for (const packageId of ["drama_studio", "story_video"]) {
+    for (const packageId of ["drama_studio", "story_video", "ugc_commerce"]) {
       if (await adminContext(root, packageId)) adminPackages.add(packageId);
     }
     const archived = !(await exists(path.join(root, "legacy", "package.json"))) &&

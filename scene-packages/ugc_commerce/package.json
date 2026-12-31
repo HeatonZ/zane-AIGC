@@ -1,0 +1,445 @@
+{
+  "zaneScenePackage": {
+    "title": "AI 真人 UGC 带货",
+    "version": "1.0.0",
+    "summary": "面向 Agent 与运营的 30 秒内 AI 真人 UGC 带货工坊：包内全局人物库（锚点图+音色锁）、商品多角度资产库、一商品多条 30 秒视频矩阵、默认首帧+参考 I2V 出片、口播声音跟随人物音色（无音色默认 H3 原生）、多版选片、轻量合片与 .otio 剪辑工程导出。",
+    "description": "纯工具化 AI 真人 UGC 带货生产工坊（不代写带货脚本，所有能力均可单步或组合调用）：\n1. 包内全局人物库（upsert_creator / generate_creator_anchor / select_creator_anchor / list_creators / delete_creator）：人物资产在场景包内全局通用，不绑定单个商品或视频；沉淀真人手机实拍锚点图与固定参考音色。\n2. 商品库与多视频矩阵（upsert_product / inspect_product / list_products / create_video / update_video / inspect_video）：一个商品建一次档（多角度商品实拍图 + 外观硬约束），其下可挂任意多条 30 秒内带货视频（v01/v02/v03...），每条视频自由切换全局人物与镜头表。\n3. 首帧 + 参考 I2V 主路线（generate_keyframe / generate_keyframes / select_keyframe_take / produce_clip / render_video / select_take）：先融合「人物锚点图 + 商品实拍图 + 居家/手持实拍场景」生成 9:16 首帧并支持单镜重抽选版；出片阶段将首帧硬锁为 first_frame，同时挂人物锚点图与商品参考图进 Tela Ref2VA。\n4. 声音规则（跟随人物）：口播镜默认跟随所选人物——人物已绑定参考音色时走 H3 原生对白 + 人物参考音色（<Audio 1>）；人物未绑定音色时默认走 H3 原生默认声音；也支持单镜显式切换 forced（audio.cpp 外轨驱动）或 silent（B-roll 商品特写静音 + 画外音）。\n5. 合片与交接（synthesize_voice / generate_bgm / assemble_video / export_editing_plan）：30 秒内短片直出 MP4（含字幕压屏与轻 BGM），或零渲染导出 zane.editing_plan/v1 与 .otio 工程交剪映/DaVinci 精剪。",
+    "adminRuns": {
+      "enabled": true,
+      "label": "AI 真人 UGC 带货",
+      "description": "AI 真人 UGC 带货独立管理端看板：管理包内全局人物库（锚点图与音色锁）、按商品浏览多条 30 秒视频矩阵、逐镜查看首帧与多版出片选片、预览成片与排障流水。",
+      "uiEntry": "admin-ui/index.html"
+    },
+    "executors": [
+      {
+        "key": "image",
+        "sceneId": "image_generation",
+        "versionId": "latest"
+      },
+      {
+        "key": "video",
+        "sceneId": "scene_3a95a9cb-ed5e-468f-aac9-59b670b1f979",
+        "versionId": "latest"
+      },
+      {
+        "key": "voice",
+        "sceneId": "voice_audiocpp_tts",
+        "versionId": "latest"
+      },
+      {
+        "key": "music",
+        "sceneId": "music_audiocpp",
+        "versionId": "latest"
+      },
+      {
+        "key": "postproc",
+        "sceneId": "video_postproc",
+        "versionId": "latest"
+      }
+    ],
+    "inputs": [
+      {
+        "key": "action",
+        "type": "select",
+        "label": "操作动作",
+        "required": false,
+        "options": [
+          "upsert_creator",
+          "generate_creator_anchor",
+          "select_creator_anchor",
+          "delete_creator",
+          "list_creators",
+          "upsert_product",
+          "delete_product",
+          "list_products",
+          "inspect_product",
+          "create_video",
+          "update_video",
+          "delete_video",
+          "inspect_video",
+          "generate_keyframe",
+          "generate_keyframes",
+          "select_keyframe_take",
+          "produce_clip",
+          "render_video",
+          "select_take",
+          "upscale_clip",
+          "synthesize_voice",
+          "generate_bgm",
+          "assemble_video",
+          "export_editing_plan"
+        ],
+        "defaultValue": "produce_clip"
+      },
+      {
+        "key": "creator_id",
+        "type": "text",
+        "label": "人物 ID / 名称（包内全局通用，例如 小美、阿杰）",
+        "required": false,
+        "maximum": 64
+      },
+      {
+        "key": "creator_name",
+        "type": "text",
+        "label": "人物显示名（可选，默认同 creator_id）",
+        "required": false,
+        "maximum": 64
+      },
+      {
+        "key": "appearance",
+        "type": "textarea",
+        "label": "人物固定外观与气质（年龄、发型、肤质、日常穿搭风格）",
+        "required": false
+      },
+      {
+        "key": "persona_note",
+        "type": "textarea",
+        "label": "人物口吻与人设备注（可选）",
+        "required": false
+      },
+      {
+        "key": "anchor_images",
+        "type": "image_list",
+        "label": "人物真人锚点参考图（上传生活照/自拍，最多 4 张）",
+        "required": false,
+        "maximum": 4
+      },
+      {
+        "key": "voice_audio",
+        "type": "audio_list",
+        "label": "人物固定参考音色（音频；留空时口播默认走 H3 原生声音）",
+        "required": false,
+        "maximum": 1
+      },
+      {
+        "key": "voice_design",
+        "type": "textarea",
+        "label": "人物音色描述（用于 audio.cpp 生成人物锁定音色样音，例如：25岁女生，自然亲切口语感，语速偏快带笑意）",
+        "required": false
+      },
+      {
+        "key": "voice_sample_text",
+        "type": "textarea",
+        "label": "人物音色样音台词（可选，生成参考音色时使用）",
+        "required": false
+      },
+      {
+        "key": "product_id",
+        "type": "text",
+        "label": "商品 ID / 名称（例如 轻透防晒乳、迷你筋膜枪）",
+        "required": false,
+        "maximum": 64
+      },
+      {
+        "key": "product_name",
+        "type": "text",
+        "label": "商品显示名（可选，默认同 product_id）",
+        "required": false,
+        "maximum": 80
+      },
+      {
+        "key": "brand",
+        "type": "text",
+        "label": "品牌名（可选）",
+        "required": false,
+        "maximum": 64
+      },
+      {
+        "key": "category",
+        "type": "text",
+        "label": "商品类目（例如 美妆护肤、家居小家电、零食饮品）",
+        "required": false,
+        "maximum": 64
+      },
+      {
+        "key": "appearance_lock",
+        "type": "textarea",
+        "label": "商品外观硬约束（瓶身颜色、形状、材质、尺寸比例与防变形要点）",
+        "required": false
+      },
+      {
+        "key": "selling_points",
+        "type": "json",
+        "label": "商品核心卖点数组（可选 JSON 字符串数组）",
+        "required": false
+      },
+      {
+        "key": "product_images",
+        "type": "image_list",
+        "label": "商品多角度实拍参考图（白底/实拍/细节，最多 6 张）",
+        "required": false,
+        "maximum": 6
+      },
+      {
+        "key": "video_no",
+        "type": "text",
+        "label": "视频编号（同一商品下多条视频区分，例如 v01、v02、v03）",
+        "required": false,
+        "maximum": 32
+      },
+      {
+        "key": "title",
+        "type": "text",
+        "label": "本条带货视频标题 / 测流角度（可选）",
+        "required": false,
+        "maximum": 80
+      },
+      {
+        "key": "hook_angle",
+        "type": "text",
+        "label": "前 3 秒 Hook 切入点（可选，例如 痛点吐槽 / 真实开箱 / 对比实测）",
+        "required": false,
+        "maximum": 120
+      },
+      {
+        "key": "setting",
+        "type": "textarea",
+        "label": "本条视频拍摄环境（默认居家自然窗光、手机手持实拍感）",
+        "required": false
+      },
+      {
+        "key": "outfit_override",
+        "type": "text",
+        "label": "本条视频临时穿搭覆盖（可选，不修改全局人物档案）",
+        "required": false,
+        "maximum": 120
+      },
+      {
+        "key": "ratio",
+        "type": "select",
+        "label": "画幅比例（UGC 默认 9:16 竖屏）",
+        "required": false,
+        "options": [
+          "9:16",
+          "3:4",
+          "1:1",
+          "16:9"
+        ],
+        "defaultValue": "9:16"
+      },
+      {
+        "key": "target_seconds",
+        "type": "number",
+        "label": "目标总时长（秒，建议 15–30 秒）",
+        "required": false,
+        "minimum": 5,
+        "maximum": 35,
+        "defaultValue": 24
+      },
+      {
+        "key": "clips",
+        "type": "json",
+        "label": "镜头表 JSON 数组（每项：{clip_id, role?, duration_seconds?, visual_brief, spoken_line?, camera_style?, product_in_frame?, creator_in_frame?, audio_mode?}）",
+        "required": false
+      },
+      {
+        "key": "clip_id",
+        "type": "text",
+        "label": "镜头 ID（例如 c01、c02）",
+        "required": false,
+        "maximum": 32
+      },
+      {
+        "key": "clip_ids",
+        "type": "json",
+        "label": "批量指定镜头 ID 数组（可选）",
+        "required": false
+      },
+      {
+        "key": "visual_brief",
+        "type": "textarea",
+        "label": "单镜画面描述（可选，覆盖镜头表内本镜 visual_brief）",
+        "required": false
+      },
+      {
+        "key": "spoken_line",
+        "type": "textarea",
+        "label": "单镜口播/画外音台词（可选，覆盖镜头表内本镜 spoken_line）",
+        "required": false
+      },
+      {
+        "key": "duration_seconds",
+        "type": "number",
+        "label": "单镜时长（秒，2–15 秒）",
+        "required": false,
+        "minimum": 2,
+        "maximum": 15
+      },
+      {
+        "key": "audio_mode",
+        "type": "select",
+        "label": "单镜声音模式（auto=口播跟随人物音色/无音色默认H3，商品特写B-roll静音；native=强制H3原生；forced=强制audio.cpp驱动；silent=静音）",
+        "required": false,
+        "options": [
+          "auto",
+          "native",
+          "forced",
+          "silent"
+        ],
+        "defaultValue": "auto"
+      },
+      {
+        "key": "keyframe_image",
+        "type": "image_list",
+        "label": "外部指定单镜首帧图（可选，覆盖已生成首帧）",
+        "required": false,
+        "maximum": 1
+      },
+      {
+        "key": "take_id",
+        "type": "text",
+        "label": "选版 ID（select_take / select_keyframe_take / select_creator_anchor 使用）",
+        "required": false,
+        "maximum": 80
+      },
+      {
+        "key": "only_missing",
+        "type": "boolean",
+        "label": "批量执行时仅补齐缺失镜头（默认 true）",
+        "required": false,
+        "defaultValue": true
+      },
+      {
+        "key": "dry_run",
+        "type": "boolean",
+        "label": "预检模式（不调用 GPU 模型，仅返回编译后的提示词、参考图与声音路由）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
+        "key": "image_mp",
+        "type": "select",
+        "label": "首帧生图分辨率档位（默认 1MP 自动路由）",
+        "required": false,
+        "options": [
+          "1",
+          "2"
+        ],
+        "defaultValue": "1"
+      },
+      {
+        "key": "video_mp",
+        "type": "select",
+        "label": "视频分辨率档位（默认 1MP）",
+        "required": false,
+        "options": [
+          "0.5",
+          "1",
+          "2"
+        ],
+        "defaultValue": "1"
+      },
+      {
+        "key": "bgm_prompt",
+        "type": "textarea",
+        "label": "BGM 风格描述（可选，默认轻快生活化 UGC 背景音乐）",
+        "required": false
+      },
+      {
+        "key": "auto_subtitles",
+        "type": "boolean",
+        "label": "合片时自动压屏字幕（默认 true）",
+        "required": false,
+        "defaultValue": true
+      },
+      {
+        "key": "overlays",
+        "type": "json",
+        "label": "自定义压屏字幕/花字 JSON 数组（可选）",
+        "required": false
+      },
+      {
+        "key": "export_backend",
+        "type": "select",
+        "label": "合片后端（默认 concat）",
+        "required": false,
+        "options": [
+          "concat",
+          "ffmpeg"
+        ],
+        "defaultValue": "concat"
+      },
+      {
+        "key": "emit_editing_plan",
+        "type": "boolean",
+        "label": "合片时同步输出 zane.editing_plan/v1（默认 false）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
+        "key": "emit_otio",
+        "type": "boolean",
+        "label": "同步输出 OpenTimelineIO (.otio) 剪辑工程（默认 true）",
+        "required": false,
+        "defaultValue": true
+      },
+      {
+        "key": "director_notes",
+        "type": "textarea",
+        "label": "单镜返工/微调指令（可选，优先级最高）",
+        "required": false
+      },
+      {
+        "key": "delete_videos",
+        "type": "boolean",
+        "label": "删除商品时是否同时删除其下全部视频（默认 false）",
+        "required": false,
+        "defaultValue": false
+      }
+    ],
+    "entry": "index.mjs",
+    "pricing": {
+      "version": 1,
+      "base": 0,
+      "items": {
+        "image": {
+          "unit": "per_call",
+          "credits": 0.05
+        },
+        "video": {
+          "unit": "per_call",
+          "credits": 0.35
+        },
+        "voice": {
+          "unit": "per_call",
+          "credits": 0.02
+        },
+        "music": {
+          "unit": "per_call",
+          "credits": 0.05
+        }
+      }
+    },
+    "presentation": {
+      "layout": "workspace",
+      "theme": {
+        "surface": "dark",
+        "accent": "#f97316",
+        "accentSoft": "#3b1d0a",
+        "heroFrom": "#140c08",
+        "heroTo": "#2b160a",
+        "dark": true
+      },
+      "workspace": {
+        "title": "AI 真人 UGC 带货",
+        "subtitle": "全局人物库（锚点图+音色锁）· 一商品多条 30 秒视频 · 首帧+参考 I2V 出片",
+        "resultTitle": "执行回执与产物",
+        "emptyHint": "先建全局人物和商品，再在商品下创建 30 秒带货视频并逐镜出首帧、出片与合片。",
+        "history": true,
+        "historyPlacement": "rail",
+        "historyTitle": "任务历史",
+        "showQuickStarts": false
+      },
+      "resultLabels": {
+        "sectionTitle": "执行结果",
+        "emptyHint": "提交后将在此展示首帧、视频片段或 30 秒成片",
+        "cta": "执行操作"
+      }
+    },
+    "mcp": {
+      "enabled": true,
+      "toolName": "ugc_commerce",
+      "description": "AI 真人 UGC 带货工坊（30秒内视频、一商品多视频、包内全局人物库+音色锁、首帧+参考 I2V 出片、轻量合片与 .otio 导出）。"
+    }
+  }
+}

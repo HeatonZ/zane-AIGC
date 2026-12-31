@@ -1,0 +1,279 @@
+/**
+ * AI 真人 UGC 带货（ugc_commerce）包内状态存储与摘要同步。
+ *
+ * 三层存储结构（全部位于 ugc_commerce 场景包私有 KV store）：
+ * - summary                          全包索引（人物库、商品库、商品下多条视频）
+ * - creator:<token>                  包内全局人物档案（锚点图 + 固定音色锁）
+ * - product:<token>                  商品档案（多角度参考图 + 外观硬约束 + 下属视频列表）
+ * - video:<productToken>:<videoNo>   商品下的单条 30 秒带货视频（镜头表、首帧、多版出片、成片）
+ */
+import { mediaUrlOf } from "./sdk.mjs";
+
+export const SUMMARY_KEY = "summary";
+export const MAX_RECOMMENDED_VIDEO_SECONDS = 30;
+export const MAX_HARD_VIDEO_SECONDS = 35;
+
+export function normalizeId(raw, fieldName = "ID") {
+  const text = String(raw ?? "").trim();
+  if (!text) {
+    throw new Error(`缺少必填参数：${fieldName}`);
+  }
+  return text;
+}
+
+export function hashStoreToken(raw) {
+  const text = String(raw ?? "").trim();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= code;
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0;
+  }
+  const slug = text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 24);
+  const hash = `${h1.toString(16).padStart(8, "0")}${h2.toString(16).padStart(8, "0")}`;
+  return slug ? `${slug}-${hash.slice(0, 8)}` : hash;
+}
+
+export function creatorStoreKey(creatorId) {
+  return `creator:${hashStoreToken(normalizeId(creatorId, "creator_id"))}`;
+}
+
+export function productStoreKey(productId) {
+  return `product:${hashStoreToken(normalizeId(productId, "product_id"))}`;
+}
+
+export function normalizeVideoNo(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return "v01";
+  if (/^\d+$/.test(text)) {
+    return `v${text.padStart(2, "0")}`;
+  }
+  return text;
+}
+
+export function videoStoreKey(productId, videoNo) {
+  return `video:${hashStoreToken(normalizeId(productId, "product_id"))}:${hashStoreToken(normalizeVideoNo(videoNo))}`;
+}
+
+export function createEmptySummary() {
+  return {
+    schemaVersion: 1,
+    creators: {},
+    products: {},
+    videos: {},
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export function createEmptyCreator(creatorId) {
+  const id = normalizeId(creatorId, "creator_id");
+  const now = new Date().toISOString();
+  return {
+    creatorId: id,
+    name: id,
+    appearance: "",
+    personaNote: "",
+    anchorTakes: [],
+    activeAnchorId: null,
+    voice: {
+      referenceAudio: null,
+      voiceDesign: "",
+      sampleText: "",
+      generatedAt: null,
+    },
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function createEmptyProduct(productId) {
+  const id = normalizeId(productId, "product_id");
+  const now = new Date().toISOString();
+  return {
+    productId: id,
+    name: id,
+    brand: "",
+    category: "",
+    appearanceLock: "",
+    sellingPoints: [],
+    referenceImages: [],
+    videoNos: [],
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function createEmptyVideo(productId, videoNo) {
+  const pid = normalizeId(productId, "product_id");
+  const vno = normalizeVideoNo(videoNo);
+  const now = new Date().toISOString();
+  return {
+    productId: pid,
+    videoNo: vno,
+    title: `${pid} ${vno}`,
+    creatorId: "",
+    hookAngle: "",
+    setting: "居家自然窗光环境，手机前置或手持近景实拍，真实生活感背景",
+    outfitOverride: "",
+    ratio: "9:16",
+    targetSeconds: 24,
+    clipOrder: [],
+    clips: {},
+    bgm: null,
+    mergedFile: null,
+    mergedAt: null,
+    mergedClips: [],
+    mergedQc: null,
+    lastEditingPlan: null,
+    lastEditingPlanAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export async function loadDoc(framework, key, factory) {
+  const row = await framework.store.get(key);
+  if (!row || row.value === undefined || row.value === null) {
+    return {
+      exists: false,
+      revision: 0,
+      value: factory ? factory() : null,
+    };
+  }
+  return {
+    exists: true,
+    revision: Number(row.revision || 0),
+    value: row.value,
+  };
+}
+
+export async function saveDocCas(framework, key, doc, expectedRevision) {
+  doc.updatedAt = new Date().toISOString();
+  const options = expectedRevision > 0 ? { expectedRevision } : undefined;
+  return framework.store.set(key, doc, options);
+}
+
+export function resolveActiveCreatorAnchor(creator) {
+  if (!creator || !Array.isArray(creator.anchorTakes) || !creator.anchorTakes.length) {
+    return null;
+  }
+  const active = creator.activeAnchorId
+    ? creator.anchorTakes.find((t) => t && t.takeId === creator.activeAnchorId)
+    : null;
+  return active || creator.anchorTakes[creator.anchorTakes.length - 1] || null;
+}
+
+export function resolveActiveClipKeyframe(clip) {
+  if (!clip || !Array.isArray(clip.keyframeTakes) || !clip.keyframeTakes.length) {
+    return null;
+  }
+  const active = clip.activeKeyframeTakeId
+    ? clip.keyframeTakes.find((t) => t && t.takeId === clip.activeKeyframeTakeId)
+    : null;
+  return active || clip.keyframeTakes[clip.keyframeTakes.length - 1] || null;
+}
+
+export function resolveActiveClipTake(clip) {
+  if (!clip || !Array.isArray(clip.takes) || !clip.takes.length) {
+    return null;
+  }
+  const active = clip.activeTakeId
+    ? clip.takes.find((t) => t && t.takeId === clip.activeTakeId)
+    : null;
+  return active || clip.takes[clip.takes.length - 1] || null;
+}
+
+export function summarizeCreator(creator) {
+  const anchor = resolveActiveCreatorAnchor(creator);
+  const hasVoice = Boolean(creator?.voice?.referenceAudio);
+  return {
+    creatorId: creator.creatorId,
+    name: creator.name || creator.creatorId,
+    appearance: creator.appearance || "",
+    personaNote: creator.personaNote || "",
+    anchorCount: Array.isArray(creator.anchorTakes) ? creator.anchorTakes.length : 0,
+    activeAnchorId: anchor?.takeId || null,
+    activeAnchorPreview: mediaUrlOf(anchor?.image),
+    hasVoice,
+    voiceMode: hasVoice ? "creator_voice_ref" : "h3_default",
+    voiceDesign: creator?.voice?.voiceDesign || "",
+    voicePreview: mediaUrlOf(creator?.voice?.referenceAudio),
+    updatedAt: creator.updatedAt || null,
+  };
+}
+
+export function summarizeProduct(product) {
+  const refs = Array.isArray(product.referenceImages) ? product.referenceImages : [];
+  return {
+    productId: product.productId,
+    name: product.name || product.productId,
+    brand: product.brand || "",
+    category: product.category || "",
+    appearanceLock: product.appearanceLock || "",
+    sellingPoints: Array.isArray(product.sellingPoints) ? product.sellingPoints : [],
+    refCount: refs.length,
+    primaryImagePreview: mediaUrlOf(refs[0]),
+    videoNos: Array.isArray(product.videoNos) ? product.videoNos : [],
+    videoCount: Array.isArray(product.videoNos) ? product.videoNos.length : 0,
+    updatedAt: product.updatedAt || null,
+  };
+}
+
+export function summarizeVideo(video, { productName = "", creatorName = "" } = {}) {
+  const order = Array.isArray(video.clipOrder) ? video.clipOrder : Object.keys(video.clips || {});
+  let plannedSeconds = 0;
+  let keyframeCount = 0;
+  let completedClipCount = 0;
+  for (const cid of order) {
+    const clip = video.clips?.[cid];
+    if (!clip) continue;
+    plannedSeconds += Number(clip.durationSeconds || 0);
+    if (resolveActiveClipKeyframe(clip)) keyframeCount += 1;
+    if (resolveActiveClipTake(clip)) completedClipCount += 1;
+  }
+  return {
+    videoKey: videoStoreKey(video.productId, video.videoNo),
+    productId: video.productId,
+    productName: productName || video.productId,
+    videoNo: video.videoNo,
+    title: video.title || `${video.productId} ${video.videoNo}`,
+    creatorId: video.creatorId || "",
+    creatorName: creatorName || video.creatorId || "",
+    hookAngle: video.hookAngle || "",
+    ratio: video.ratio || "9:16",
+    targetSeconds: Number(video.targetSeconds || 24),
+    plannedSeconds: Math.round(plannedSeconds * 10) / 10,
+    clipCount: order.length,
+    keyframeCount,
+    completedClipCount,
+    mergedFile: video.mergedFile || null,
+    mergedAt: video.mergedAt || null,
+    updatedAt: video.updatedAt || null,
+  };
+}
+
+export async function updateSummary(framework, mutator) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const loaded = await loadDoc(framework, SUMMARY_KEY, createEmptySummary);
+    const summary = loaded.value || createEmptySummary();
+    if (!summary.creators || typeof summary.creators !== "object") summary.creators = {};
+    if (!summary.products || typeof summary.products !== "object") summary.products = {};
+    if (!summary.videos || typeof summary.videos !== "object") summary.videos = {};
+    mutator(summary);
+    summary.updatedAt = new Date().toISOString();
+    try {
+      await saveDocCas(framework, SUMMARY_KEY, summary, loaded.revision);
+      return summary;
+    } catch (err) {
+      if (attempt === 3) throw err;
+    }
+  }
+  return createEmptySummary();
+}

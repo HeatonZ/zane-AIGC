@@ -16,7 +16,7 @@ from backend.domains.packages.models import StartPackageRunRequest
 from backend.domains.packages.repo import MemoryPackageRepo, StoredPackageConfig, StoredPackageRun
 from backend.domains.packages.service import CodePackageService, LoadedPackageManifest, PackageExecution
 
-BUSINESS_PACKAGE_IDS = {"drama_studio", "drama_episode", "story_video"}
+BUSINESS_PACKAGE_IDS = {"drama_studio", "drama_episode", "story_video", "ugc_commerce"}
 
 
 class ExtensionContractTests(unittest.TestCase):
@@ -122,7 +122,7 @@ class ExtensionDiscoveryTests(unittest.TestCase):
             ext_pkg.__path__[:] = old_path
             for name in list(sys.modules):
                 prefix = "backend.domains.packages.extensions."
-                if name.startswith(prefix) and name[len(prefix):] not in {"contract", "drama", "story_video"}:
+                if name.startswith(prefix) and name[len(prefix):] not in {"contract", "drama", "story_video", "ugc_commerce"}:
                     created.add(name)
                     del sys.modules[name]
 
@@ -259,7 +259,7 @@ class ExtensionDiscoveryTests(unittest.TestCase):
         discover_extensions, get_default = self._load_discovery_api()
         reg = discover_extensions()
         self.assertEqual(reg.package_ids(), BUSINESS_PACKAGE_IDS)
-        self.assertEqual(len(reg.contracts()), 3)
+        self.assertEqual(len(reg.contracts()), 4)
         self.assertIs(get_default(), get_default())
         self.assertIsNotNone(reg.for_package("drama_studio").presentation_repair)
         self.assertIsNone(reg.for_package("drama_episode").presentation_repair)

@@ -1,0 +1,351 @@
+import { describe, expect, test } from "bun:test";
+import createPackage from "../index.mjs";
+
+function createMockFramework() {
+  const storeMap = new Map();
+  const sceneCalls = [];
+  const exportCalls = [];
+  let seq = 0;
+
+  const framework = {
+    log: () => {},
+    store: {
+      async get(key) {
+        const entry = storeMap.get(key);
+        if (!entry) return null;
+        return {
+          key,
+          revision: entry.revision,
+          value: structuredClone(entry.value),
+        };
+      },
+      async set(key, value, options = {}) {
+        const prev = storeMap.get(key);
+        const prevRev = prev ? prev.revision : 0;
+        if (options && options.expectedRevision !== undefined && options.expectedRevision !== prevRev) {
+          throw new Error(`REVISION_MISMATCH for ${key}: expected ${options.expectedRevision}, got ${prevRev}`);
+        }
+        const nextRev = prevRev + 1;
+        storeMap.set(key, { revision: nextRev, value: structuredClone(value) });
+        return { key, revision: nextRev };
+      },
+      async delete(key) {
+        storeMap.delete(key);
+      },
+    },
+    scenes: {
+      list() {
+        return [
+          { key: "image" },
+          { key: "video" },
+          { key: "voice" },
+          { key: "music" },
+          { key: "postproc" },
+        ];
+      },
+      async run({ scene, inputValues, title }) {
+        seq += 1;
+        sceneCalls.push({ scene, inputValues: structuredClone(inputValues), title });
+        if (scene === "image") {
+          return {
+            runId: `run_img_${seq}`,
+            status: "completed",
+            outputs: [{ key: "images", type: "image_list", value: [{ assetId: `img_${seq}`, assetVersion: 1, previewUrl: `/img/${seq}.png` }] }],
+          };
+        }
+        if (scene === "video") {
+          return {
+            runId: `run_vid_${seq}`,
+            status: "completed",
+            outputs: [{ key: "videos", type: "video_list", value: [{ assetId: `vid_${seq}`, assetVersion: 1, previewUrl: `/vid/${seq}.mp4` }] }],
+          };
+        }
+        if (scene === "voice") {
+          return {
+            runId: `run_vox_${seq}`,
+            status: "completed",
+            outputs: [{ key: "audios", type: "audio_list", value: [{ assetId: `vox_${seq}`, assetVersion: 1, previewUrl: `/vox/${seq}.wav` }] }],
+          };
+        }
+        if (scene === "music") {
+          return {
+            runId: `run_bgm_${seq}`,
+            status: "completed",
+            outputs: [{ key: "audios", type: "audio_list", value: [{ assetId: `bgm_${seq}`, assetVersion: 1, previewUrl: `/bgm/${seq}.wav` }] }],
+          };
+        }
+        return {
+          runId: `run_post_${seq}`,
+          status: "completed",
+          outputs: [{ key: "videos", type: "video_list", value: [{ assetId: `post_${seq}`, assetVersion: 1, previewUrl: `/post/${seq}.mp4` }] }],
+        };
+      },
+    },
+    localExport: {
+      async writePlan(plan) {
+        exportCalls.push(structuredClone(plan));
+        if (plan.planOnly) {
+          return {
+            editingPlan: { schema: "zane.editing_plan/v1", clipCount: plan.files.length },
+            otio: { filename: "episode.otio" },
+          };
+        }
+        return {
+          url: `/export/${plan.episodeKey}.mp4`,
+          mode: plan.exportBackend || "concat",
+          qc: { passed: true },
+        };
+      },
+    },
+  };
+
+  return { framework, sceneCalls, exportCalls, storeMap };
+}
+
+describe("ugc_commerce 场景包端到端闭环", () => {
+  test("包内全局人物复用 + 一商品多条30秒视频 + 首帧参考I2V + 口播声音跟随人物（无音色默认H3）", async () => {
+    const { framework, sceneCalls, exportCalls } = createMockFramework();
+    const pkg = createPackage(framework);
+
+    // 1. 创建两位包内全局人物：小美（带参考音色）、阿杰（不带参考音色）
+    const c1 = await pkg.run({
+      action: "upsert_creator",
+      inputs: {
+        creator_id: "xiaomei",
+        creator_name: "小美",
+        appearance: "25岁女生，齐肩黑发，淡妆，米色居家针织衫",
+        anchor_images: [{ assetId: "anc_xiaomei", assetVersion: 1, previewUrl: "/anc/xiaomei.png" }],
+        voice_audio: [{ assetId: "voice_xiaomei", assetVersion: 1, previewUrl: "/vox/xiaomei.wav" }],
+      },
+    });
+    expect(c1.outputs.creator.hasVoice).toBe(true);
+    expect(c1.outputs.creator.voiceMode).toBe("creator_voice_ref");
+
+    const c2 = await pkg.run({
+      action: "upsert_creator",
+      inputs: {
+        creator_id: "ajie",
+        creator_name: "阿杰",
+        appearance: "28岁男生，清爽短发，灰色纯棉T恤",
+        anchor_images: [{ assetId: "anc_ajie", assetVersion: 1, previewUrl: "/anc/ajie.png" }],
+      },
+    });
+    expect(c2.outputs.creator.hasVoice).toBe(false);
+    expect(c2.outputs.creator.voiceMode).toBe("h3_default");
+
+    const creatorsList = await pkg.run({ action: "list_creators", inputs: {} });
+    expect(creatorsList.outputs.count).toBe(2);
+
+    // 2. 创建商品（多角度参考图 + 外观锁）
+    await pkg.run({
+      action: "upsert_product",
+      inputs: {
+        product_id: "sunscreen_pro",
+        product_name: "轻透水感防晒乳",
+        category: "美妆护肤",
+        appearance_lock: "白色圆柱按压瓶身，顶部淡橙色瓶盖，正面简洁无杂字",
+        selling_points: ["成膜快不搓泥", "SPF50+高倍防晒"],
+        product_images: [
+          { assetId: "prod_front", assetVersion: 1, previewUrl: "/prod/front.png" },
+          { assetId: "prod_side", assetVersion: 1, previewUrl: "/prod/side.png" },
+        ],
+      },
+    });
+
+    // 3. 同一商品下创建 2 条 30 秒内视频：v01 用小美（有音色），v02 自动编号用阿杰（无音色）
+    const v1 = await pkg.run({
+      action: "create_video",
+      inputs: {
+        product_id: "sunscreen_pro",
+        video_no: "v01",
+        title: "痛点吐槽版",
+        creator_id: "xiaomei",
+        hook_angle: "夏天防晒搓泥吐槽",
+        clips: [
+          {
+            clip_id: "c01",
+            role: "hook",
+            duration_seconds: 5,
+            visual_brief: "小美对镜手持防晒瓶皱眉展示，随后轻松微笑",
+            spoken_line: "夏天涂防晒老搓泥的姐妹，真别再乱买厚重款了！",
+          },
+          {
+            clip_id: "c02",
+            role: "product_demo",
+            duration_seconds: 6,
+            visual_brief: "手背挤出一泵乳液轻轻推开，质地水润秒吸收",
+            spoken_line: "你看这质地像水一样，三秒就成膜完全不泛白。",
+          },
+        ],
+      },
+    });
+    expect(v1.outputs.video.videoNo).toBe("v01");
+    expect(v1.outputs.video.plannedSeconds).toBe(11);
+
+    const v2 = await pkg.run({
+      action: "create_video",
+      inputs: {
+        product_id: "sunscreen_pro",
+        title: "男生通勤版",
+        creator_id: "ajie",
+        clips: [
+          {
+            clip_id: "c01",
+            role: "talking_head",
+            duration_seconds: 6,
+            visual_brief: "阿杰在窗边自然拿起防晒霜面向手机镜头说话",
+            spoken_line: "男生通勤不想油光满面，这一瓶出门抹两下就够了。",
+          },
+        ],
+      },
+    });
+    expect(v2.outputs.video.videoNo).toBe("v02");
+
+    const prodInspect = await pkg.run({
+      action: "inspect_product",
+      inputs: { product_id: "sunscreen_pro" },
+    });
+    expect(prodInspect.outputs.videoCount).toBe(2);
+
+    // 4. 批量生成 v01 首帧（9:16，融合人物+商品参考图）
+    const kfBatch = await pkg.run({
+      action: "generate_keyframes",
+      inputs: { product_id: "sunscreen_pro", video_no: "v01" },
+    });
+    expect(kfBatch.outputs.generatedCount).toBe(2);
+    const firstKfCall = sceneCalls.find((c) => c.scene === "image");
+    expect(firstKfCall.inputValues.ratio).toBe("9:16");
+    expect(firstKfCall.inputValues.images).toHaveLength(3); // 1 人物锚点 + 2 商品参考图
+
+    // 5. v01 整条出片：c01（小美口播）必须走首帧+参考+人物音色(<Audio 1>)；c02（商品特写）静音出片
+    sceneCalls.length = 0;
+    const renderV1 = await pkg.run({
+      action: "render_video",
+      inputs: { product_id: "sunscreen_pro", video_no: "v01" },
+    });
+    expect(renderV1.outputs.renderedCount).toBe(2);
+    const vidCallsV1 = sceneCalls.filter((c) => c.scene === "video");
+    expect(vidCallsV1).toHaveLength(2);
+
+    // c01: 首帧硬锁 + 人物/商品参考图 + 跟随人物音色
+    expect(vidCallsV1[0].inputValues.first_frame).toHaveLength(1);
+    expect(vidCallsV1[0].inputValues.references).toHaveLength(3);
+    expect(vidCallsV1[0].inputValues.audio).toBe("generate");
+    expect(vidCallsV1[0].inputValues.audio_reference).toEqual([
+      { assetId: "voice_xiaomei", assetVersion: 1, previewUrl: "/vox/xiaomei.wav" },
+    ]);
+    expect(vidCallsV1[0].inputValues.prompt).toContain("<Audio 1>");
+
+    // c02: B-roll 商品实测，静音出片，只带商品参考图（creator_in_frame 默认 false）
+    expect(vidCallsV1[1].inputValues.first_frame).toHaveLength(1);
+    expect(vidCallsV1[1].inputValues.references).toHaveLength(2);
+    expect(vidCallsV1[1].inputValues.audio).toBe("none");
+    expect(vidCallsV1[1].inputValues.audio_reference).toBeUndefined();
+
+    // 6. v02（阿杰无音色）：自动先补首帧再出片，口播走 H3 原生默认声音（无 audio_reference、无 <Audio 1>）
+    sceneCalls.length = 0;
+    const prodV2 = await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "sunscreen_pro", video_no: "v02", clip_id: "c01" },
+    });
+    expect(prodV2.outputs.receipt.autoGeneratedKeyframe).toBe(true);
+    expect(prodV2.outputs.receipt.voiceSource).toBe("h3_default");
+    const vidCallV2 = sceneCalls.find((c) => c.scene === "video");
+    expect(vidCallV2.inputValues.first_frame).toHaveLength(1);
+    expect(vidCallV2.inputValues.audio).toBe("generate");
+    expect(vidCallV2.inputValues.audio_reference).toBeUndefined();
+    expect(vidCallV2.inputValues.prompt).not.toContain("<Audio 1>");
+
+    // 7. v01 合成 30 秒成片 + 导出 .otio 工程
+    const assembled = await pkg.run({
+      action: "assemble_video",
+      inputs: { product_id: "sunscreen_pro", video_no: "v01" },
+    });
+    expect(assembled.outputs.file).toBe("/export/sunscreen_pro_v01.mp4");
+    expect(exportCalls[0].kind).toBe("episode-video");
+    expect(exportCalls[0].width).toBe(720);
+    expect(exportCalls[0].height).toBe(1280);
+    expect(exportCalls[0].overlays).toHaveLength(2);
+
+    const otio = await pkg.run({
+      action: "export_editing_plan",
+      inputs: { product_id: "sunscreen_pro", video_no: "v01" },
+    });
+    expect(otio.outputs.otio.filename).toBe("episode.otio");
+    expect(exportCalls[1].planOnly).toBe(true);
+  });
+
+  test("超 35 秒镜头表拦截、forced 模式触发 audio.cpp 外轨驱动与 adminRuns 投影", async () => {
+    const { framework, sceneCalls } = createMockFramework();
+    const pkg = createPackage(framework);
+
+    await pkg.run({
+      action: "upsert_creator",
+      inputs: {
+        creator_id: "momo",
+        voice_design: "24岁女生，元气自然口语感",
+        anchor_images: [{ assetId: "anc_momo", assetVersion: 1, previewUrl: "/anc/momo.png" }],
+      },
+    });
+
+    // 超 35 秒拦截
+    await expect(
+      pkg.run({
+        action: "create_video",
+        inputs: {
+          product_id: "mug_01",
+          creator_id: "momo",
+          clips: [
+            { clip_id: "c01", duration_seconds: 15, visual_brief: "镜头1" },
+            { clip_id: "c02", duration_seconds: 15, visual_brief: "镜头2" },
+            { clip_id: "c03", duration_seconds: 10, visual_brief: "镜头3" },
+          ],
+        },
+      }),
+    ).rejects.toThrow("超过上限 35 秒");
+
+    // 正常 20 秒 + forced 模式测试
+    await pkg.run({
+      action: "create_video",
+      inputs: {
+        product_id: "mug_01",
+        video_no: "v01",
+        creator_id: "momo",
+        clips: [
+          {
+            clip_id: "c01",
+            role: "hook",
+            duration_seconds: 5,
+            visual_brief: "展示保温杯倒置不漏水",
+            spoken_line: "放包里倒着摇都不漏一滴水！",
+            audio_mode: "forced",
+          },
+        ],
+      },
+    });
+
+    sceneCalls.length = 0;
+    const forcedRes = await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "mug_01", video_no: "v01", clip_id: "c01" },
+    });
+    expect(forcedRes.outputs.receipt.audioModeUsed).toBe("forced");
+    const voiceCall = sceneCalls.find((c) => c.scene === "voice");
+    expect(voiceCall.inputValues.voice_design).toBe("24岁女生，元气自然口语感");
+    const videoCall = sceneCalls.find((c) => c.scene === "video");
+    expect(videoCall.inputValues.audio).toBe("forced");
+    expect(videoCall.inputValues.audio_input).toHaveLength(1);
+
+    // adminRuns 投影
+    const presented = pkg.adminRuns.presentRun({
+      run: {
+        snapshot: {
+          inputs: { action: "produce_clip", product_id: "mug_01", video_no: "v01", clip_id: "c01", creator_id: "momo" },
+          result: forcedRes,
+        },
+      },
+    });
+    expect(presented.title).toContain("mug_01");
+    expect(presented.stage).toBe("首帧+参考 I2V");
+  });
+});

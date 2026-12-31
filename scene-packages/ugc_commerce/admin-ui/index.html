@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AI 真人 UGC 带货 · 管理看板</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="studio-shell">
+      <header class="studio-header">
+        <div class="studio-header-top">
+          <div class="studio-title-group">
+            <h1 class="studio-title">AI 真人 UGC 带货 · 制作与审片看板</h1>
+            <div id="kpi-strip" class="kpi-strip"></div>
+          </div>
+          <div class="studio-header-actions">
+            <div class="view-tabs" role="tablist" aria-label="视图切换">
+              <button type="button" class="view-tab active" data-view="matrix">商品与视频矩阵</button>
+              <button type="button" class="view-tab" data-view="creators">全局人物库</button>
+              <button type="button" class="view-tab" data-view="timeline">运行流水</button>
+            </div>
+            <button id="refresh-btn" type="button" class="btn btn-secondary">刷新</button>
+          </div>
+        </div>
+        <div class="studio-toolbar">
+          <div class="toolbar-filters">
+            <input id="search-input" class="search-input" type="search" placeholder="搜索商品 / 视频编号 / 人物 / 镜头 / Run ID..." />
+            <select id="status-select" class="status-select" aria-label="运行状态筛选">
+              <option value="all">全部状态</option>
+              <option value="running">运行中</option>
+              <option value="completed">已完成</option>
+              <option value="failed">失败</option>
+            </select>
+          </div>
+          <div id="action-status" class="action-status hidden"></div>
+        </div>
+      </header>
+
+      <div id="error-banner" class="error-banner hidden"></div>
+      <main id="main-content" class="studio-main"></main>
+
+      <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+      <aside id="detail-drawer" class="detail-drawer hidden" aria-label="运行详情"></aside>
+
+      <div id="lightbox" class="lightbox hidden" role="dialog" aria-modal="true">
+        <button id="lightbox-close" type="button" class="lightbox-close" aria-label="关闭预览">×</button>
+        <img id="lightbox-img" alt="图片预览" />
+        <div id="lightbox-caption" class="lightbox-caption"></div>
+      </div>
+    </div>
+    <script type="module" src="./app.mjs"></script>
+  </body>
+</html>

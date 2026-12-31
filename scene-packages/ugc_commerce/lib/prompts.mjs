@@ -1,0 +1,209 @@
+/**
+ * AI 真人 UGC 带货（ugc_commerce）提示词与声音路由编译器。
+ *
+ * 核心纪律：
+ * 1. 去 AI 感：默认手机原生实拍质感（自然窗光、手持轻晃、真实皮肤纹理与居家生活背景），避免电影棚拍塑料感。
+ * 2. 首帧 + 参考 I2V：first_frame 硬锁第 0 帧构图，references 传入人物锚点图 + 商品实拍多角度图防漂移。
+ * 3. 口播声音跟随人物：人物带参考音色时走 H3 原生对白 + <Audio 1>；无音色时走 H3 原生默认声音；B-roll 默认静音。
+ */
+
+export const UGC_REALISM_DIRECTIVE =
+  "真实手机原生实拍 UGC 质感，自然窗光与居家环境光，真实皮肤毛孔与轻微自然瑕疵，生活化日常背景，无影棚硬打光、无过度美颜、无塑料 CGI 质感。";
+
+export const A_ROLL_ROLES = new Set(["hook", "talking_head", "cta"]);
+export const B_ROLL_ROLES = new Set(["product_demo", "comparison"]);
+
+export function isSpokenARollClip(clip) {
+  const role = String(clip?.role || "talking_head").trim().toLowerCase();
+  const hasLine = Boolean(String(clip?.spokenLine || "").trim());
+  const creatorInFrame = clip?.creatorInFrame !== false;
+  if (!hasLine) return false;
+  if (!creatorInFrame) return false;
+  if (B_ROLL_ROLES.has(role)) return false;
+  return true;
+}
+
+/**
+ * 解析单镜声音执行策略：
+ * - 口播默认跟随人物：人物有 referenceAudio -> H3 原生对白 + <Audio 1>；人物无 referenceAudio -> H3 默认原生声音。
+ * - B-roll（商品特写/对比/无人物出镜）在 auto 下默认静音出片（audio: "none"），避免口型穿帮并专注商品还原。
+ */
+export function resolveClipAudioPlan({ clip, creator, audioModeOverride }) {
+  const requested = String(audioModeOverride || clip?.audioMode || "auto").trim().toLowerCase();
+  const creatorVoiceRef = creator?.voice?.referenceAudio || null;
+  const spokenLine = String(clip?.spokenLine || "").trim();
+
+  if (requested === "silent" || requested === "none") {
+    return {
+      effectiveMode: "silent",
+      h3Audio: "none",
+      audioReference: null,
+      usesAudioTag: false,
+      needsExternalTts: false,
+      voiceSource: "none",
+    };
+  }
+
+  if (requested === "forced") {
+    return {
+      effectiveMode: "forced",
+      h3Audio: "forced",
+      audioReference: creatorVoiceRef,
+      usesAudioTag: false,
+      needsExternalTts: true,
+      voiceSource: creatorVoiceRef ? "creator_voice_clone_tts" : (creator?.voice?.voiceDesign ? "creator_voice_design_tts" : "default_tts"),
+    };
+  }
+
+  const wantsNative = requested === "native" || (requested === "auto" && isSpokenARollClip(clip));
+  if (wantsNative) {
+    if (creatorVoiceRef) {
+      return {
+        effectiveMode: "native",
+        h3Audio: "generate",
+        audioReference: creatorVoiceRef,
+        usesAudioTag: true,
+        needsExternalTts: false,
+        voiceSource: "creator_voice_ref",
+      };
+    }
+    return {
+      effectiveMode: "native",
+      h3Audio: "generate",
+      audioReference: null,
+      usesAudioTag: false,
+      needsExternalTts: false,
+      voiceSource: "h3_default",
+    };
+  }
+
+  return {
+    effectiveMode: "silent",
+    h3Audio: "none",
+    audioReference: null,
+    usesAudioTag: false,
+    needsExternalTts: false,
+    voiceSource: spokenLine ? "voiceover_external_optional" : "none",
+  };
+}
+
+export function buildCreatorAnchorPrompt({ creator, extraPrompt = "" }) {
+  const parts = [
+    `手机前置自然自拍半身人像：${creator.name || creator.creatorId}。`,
+    creator.appearance ? `人物外貌与日常穿搭：${creator.appearance}` : "自然亲切的中国年轻达人，日常休闲穿搭，居家客厅自然采光。",
+    creator.personaNote ? `气质与状态：${creator.personaNote}` : "表情自然放松，直视镜头略带真实笑意，适合生活化种草口播。",
+    UGC_REALISM_DIRECTIVE,
+    "画面主体居中、肩部以上至胸口半身构图，五官清晰无遮挡，严禁出现任何文字、水印、字幕条或拼图分格。",
+  ];
+  if (extraPrompt) parts.push(`补充要求：${extraPrompt}`);
+  return parts.join("\n");
+}
+
+export function buildKeyframePrompt({
+  creator,
+  product,
+  video,
+  clip,
+  creatorRefIndex,
+  productRefIndices,
+  directorNotes = "",
+}) {
+  const parts = [];
+  if (directorNotes) {
+    parts.push(`【最高优先返工指令】${directorNotes}`);
+  }
+  const refLegend = [];
+  if (creatorRefIndex) {
+    refLegend.push(`图${creatorRefIndex} 是出镜达人「${creator.name || creator.creatorId}」的真人外貌锚点`);
+  }
+  if (productRefIndices.length) {
+    const tags = productRefIndices.map((idx) => `图${idx}`).join("、");
+    refLegend.push(`${tags} 是带货商品「${product.name || product.productId}」的真实外观参考`);
+  }
+  if (refLegend.length) {
+    parts.push(`【参考图对应关系】${refLegend.join("；")}。严格保持人物五官一致与商品包装外形、配色、比例还原。`);
+  }
+
+  parts.push(`【单镜静态首帧（0.00s 起势画面）】镜头 ${clip.clipId}（${clip.role || "talking_head"}）`);
+  if (clip.visualBrief) {
+    parts.push(`画面内容：${clip.visualBrief}`);
+  }
+  if (clip.cameraStyle) {
+    parts.push(`机位与构图：${clip.cameraStyle}`);
+  }
+  if (video.setting) {
+    parts.push(`拍摄环境：${video.setting}`);
+  }
+  if (creator && clip.creatorInFrame !== false) {
+    const outfit = video.outfitOverride || creator.appearance;
+    if (outfit) parts.push(`人物状态与穿搭：${outfit}`);
+  }
+  if (product && clip.productInFrame !== false) {
+    if (product.appearanceLock) {
+      parts.push(`商品外观硬约束：${product.appearanceLock}`);
+    }
+    parts.push("手部持握商品自然真实（五指结构正常），商品主体清晰完整、无多余文字乱码。");
+  }
+  parts.push(UGC_REALISM_DIRECTIVE);
+  parts.push("单张完整竖屏实拍画面，严禁拼格、严禁字幕条、严禁贴纸或水印。");
+  return parts.join("\n");
+}
+
+export function buildI2vRefPrompt({
+  creator,
+  product,
+  video,
+  clip,
+  audioPlan,
+  creatorRefIndex,
+  productRefIndices,
+  directorNotes = "",
+}) {
+  const parts = [];
+  if (directorNotes) {
+    parts.push(`【返工指令】${directorNotes}`);
+  }
+
+  const refHints = [];
+  if (creatorRefIndex) {
+    refHints.push(`出镜人物外貌严格锚定 <Picture ${creatorRefIndex}>（${creator.name || creator.creatorId}）`);
+  }
+  if (productRefIndices.length) {
+    const tags = productRefIndices.map((idx) => `<Picture ${idx}>`).join("、");
+    refHints.push(`商品外观、配色与造型严格锚定 ${tags}（${product.name || product.productId}）`);
+  }
+
+  parts.push(
+    "【首帧硬锁 + 参考图 I2V（真人 UGC 实拍）】本镜 0.00s 起帧已硬锁为 first_frame，请 100% 顺应首帧构图、光线、人物姿态与商品位置自然起势动作，严禁开场跳切或变形。",
+  );
+  if (refHints.length) {
+    parts.push(`【身份与商品一致性】${refHints.join("；")}。`);
+  }
+
+  const dur = Number(clip.durationSeconds || 5);
+  parts.push(`【本镜动作与表演（约 ${dur} 秒）】${clip.visualBrief || "达人自然面向镜头展示并讲解商品。"}`);
+  if (clip.cameraStyle) {
+    parts.push(`【镜头运动】${clip.cameraStyle}`);
+  } else {
+    parts.push("【镜头运动】手机手持轻微自然呼吸晃动，单镜连续实拍，不切机位。");
+  }
+
+  if (product && clip.productInFrame !== false && product.appearanceLock) {
+    parts.push(`【商品细节保护】${product.appearanceLock}`);
+  }
+
+  const spokenLine = String(clip.spokenLine || "").trim();
+  if (audioPlan.effectiveMode === "native" && spokenLine) {
+    const voiceTag = audioPlan.usesAudioTag
+      ? `说话人音色严格跟随 <Audio 1>（${creator?.name || creator?.creatorId || "达人"}）`
+      : "使用自然亲切的真人生活化中文口播原声";
+    parts.push(`【真人原声口播】${voiceTag}，口型、呼吸停顿与自然微表情同步说出：“${spokenLine}”。无背景音乐，保留轻微真实室内环境底噪。`);
+  } else if (audioPlan.effectiveMode === "forced") {
+    parts.push("【外部音频驱动口型】人物面向镜头自然口播，口型节奏与手势贴合输入音轨，表情自然松弛。");
+  } else {
+    parts.push("【静音画面】本镜仅专注画面动作与商品细节呈现，人物不开口说话（或无人物口播特写），动作连贯自然。");
+  }
+
+  parts.push(UGC_REALISM_DIRECTIVE);
+  return parts.join("\n\n");
+}
