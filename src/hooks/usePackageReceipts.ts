@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { AccessApiError } from "../lib/accessApi";
 import {
   postPackage, readPackageReceipt, rejectedPackagePost,
   type PackageIntent, type PackageOperation, type PackageReceipt, type PackageReceiptStore,
@@ -45,7 +46,7 @@ export function usePackageReceipts<T extends PackageReceipt>(store: PackageRecei
     } finally { if (active.current === session) refresh(); }
   }, [store, refresh]);
 
-  const reconcile = useCallback(async (intent: PackageIntent) => {
+  const reconcile = useCallback(async (intent: PackageIntent, options?: { releaseIfMissing?: boolean }) => {
     const session = active.current;
     if (session?.actor !== actor || inFlight.current.has(intent.runId)) return;
     inFlight.current.add(intent.runId);
@@ -56,8 +57,12 @@ export function usePackageReceipts<T extends PackageReceipt>(store: PackageRecei
       if (!await finish(intent, session) || active.current !== session) return;
       setRecovered(current => [...current.filter(item => item.packageRunId !== intent.runId), result]);
       return result;
-    } catch {
-      // Not found, forbidden, unreadable and mismatched are all inconclusive.
+    } catch (error) {
+      // A mount-time or user-confirmed 404 OBJECT_NOT_FOUND proves the run was never admitted,
+      // so release the orphaned slot instead of permanently locking subsequent submissions.
+      if (options?.releaseIfMissing && error instanceof AccessApiError && error.status === 404 && error.code === "OBJECT_NOT_FOUND") {
+        await finish(intent, session);
+      }
     } finally {
       if (active.current === session) {
         inFlight.current.delete(intent.runId);
@@ -66,8 +71,14 @@ export function usePackageReceipts<T extends PackageReceipt>(store: PackageRecei
     }
   }, [actor, store, finish, refresh]);
 
+  const release = useCallback(async (intent: PackageIntent) => {
+    const session = active.current;
+    if (session?.actor !== actor) return false;
+    return finish(intent, session);
+  }, [actor, finish]);
+
   useEffect(() => {
-    for (const intent of refresh()) void reconcile(intent);
+    for (const intent of refresh()) void reconcile(intent, { releaseIfMissing: true });
     const sync = (event: StorageEvent) => { if (store.includesKey(event.key)) refresh(); };
     window.addEventListener("storage", sync);
     return () => window.removeEventListener("storage", sync);
@@ -122,6 +133,6 @@ export function usePackageReceipts<T extends PackageReceipt>(store: PackageRecei
   function readKnown(packageId: string, runId: string) {
     return readPackageReceipt<T>(actor, { packageId, runId }, accountSignal());
   }
-  return { isActive, accountSignal, readKnown, pending, checking, recovered, storageWarning, check, submit, reconcile,
+  return { isActive, accountSignal, readKnown, pending, checking, recovered, storageWarning, check, submit, reconcile, release,
     dismiss: (id: string) => setRecovered(items => items.filter(item => item.packageRunId !== id)) };
 }

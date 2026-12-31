@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { usePackageReceipts } from "../hooks/usePackageReceipts";
-import { packageReceiptStore, receiptStatus } from "../lib/packageSubmission";
+import { operationLabels, packageReceiptStore, receiptStatus } from "../lib/packageSubmission";
 import { LogOut, Settings2 } from "lucide-react";
 import { AccessApiError, accessApi, jsonBody, type Account } from "../lib/accessApi";
 import { mediaKindByType, mediaKindLabel, type ServiceDirectoryPage, uploadedBatchNotice, uploadedInput, uploadFailureMessage } from "../lib/userPortal";
@@ -130,7 +130,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     setPageAction(undefined);
     // 工程账：读不到就当没有（新包/没出过片），不阻断打开服务。
     setPackageState(null);
-    const stateKey = detail.presentation?.workspace?.multiTurn?.stateKey ?? detail.presentation?.workspace?.stateSummary?.stateKey;
+    const stateKey = detail.presentation?.workspace?.multiTurn?.stateKey
+      ?? detail.presentation?.workspace?.stateSummary?.stateKey
+      ?? detail.presentation?.workspace?.ugcStudio?.stateKey;
     const openToken = ++openSequence.current;
     setSelectedSeries("");
     setSeriesFormMode("none");
@@ -902,6 +904,30 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
 
   return <div className="zclient" data-surface={isDarkSurface ? "dark" : "light"}>
     <main className="zclient-main">
+      {receipts.pending.length > 0 && <section className="zclient-card zclient-receipt-bar" aria-label="待核验提交">
+        {receipts.pending.map(item => (
+          <div key={`${item.packageId}:${item.operation}:${item.runId}`} className="zclient-row">
+            <span>上一次「{operationLabels[item.operation]}」状态未确认（编号 {item.runId.slice(0, 8)}）。</span>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className="zclient-btn zclient-btn-ghost"
+                disabled={receipts.checking.includes(item.runId)}
+                onClick={() => void receipts.reconcile(item, { releaseIfMissing: true })}
+              >
+                {receipts.checking.includes(item.runId) ? "核对中…" : "核对状态"}
+              </button>
+              <button
+                type="button"
+                className="zclient-btn zclient-btn-ghost"
+                onClick={() => void receipts.release(item)}
+              >
+                解除锁定
+              </button>
+            </div>
+          </div>
+        ))}
+      </section>}
       {uploadUnknown.length > 0 && <section className="zclient-card zclient-receipt-bar" aria-label="待核验上传">
         <div className="zclient-row">
           <span>有 {uploadUnknown.length} 个上传待核验。</span>
@@ -925,7 +951,9 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               }
               runAction={async (action, inputValues, label) => {
                 const accepted = await receipts.submit(activePackage.packageId, "run_stage", { action, inputValues });
-                if (!accepted) return false;
+                if (!accepted) {
+                  throw new Error((label || action) + "提交状态未确认，请点击顶部「核对状态」或「解除锁定」后重试。");
+                }
                 void loadPackageRuns();
                 for (let attempt = 0; attempt < 150; attempt += 1) {
                   await new Promise(resolve => setTimeout(resolve, 1200));
