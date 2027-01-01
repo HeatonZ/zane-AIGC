@@ -577,6 +577,20 @@
         "required": false
       },
       {
+        "key": "postproc_interpolate",
+        "type": "boolean",
+        "label": "成片 60fps 补帧（RIFE 算法后处理，默认关闭）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
+        "key": "postproc_upscale",
+        "type": "boolean",
+        "label": "成片 2K AI 超分（RelayVSR 算法后处理，默认关闭）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
         "key": "lock_mode",
         "type": "select",
         "label": "商品图锁定方式（append=保存并设为首张主图 / replace=仅锁定该图 / set_primary=设为主图 / remove=移除）",
@@ -813,12 +827,12 @@
             "actions": [
               {
                 "action": "assemble_video",
-                "label": "合成 30 秒成片 MP4",
-                "hint": "把所有镜头、配音、BGM 与粗体大字幕合成为可交付的 MP4 成片。",
+                "label": "合成成片 MP4",
+                "hint": "把所有镜头、配音、BGM 与粗体大字幕合成为可交付的 MP4 成片，可选 60fps 补帧或 2K AI 超分（算法后处理）。",
+                "costHint": "0 积分（后处理另计）",
+                "cta": "合成成片 MP4",
                 "fields": ["product_id", "video_no", "video_resolution", "auto_subtitles", "subtitle_size", "subtitle_position", "subtitle_style", "use_bgm", "bgm_volume"],
-                "cta": "合成 30 秒成片 MP4",
-                "fields": ["product_id", "video_no", "auto_subtitles", "subtitle_size", "subtitle_position", "subtitle_style", "use_bgm", "bgm_volume"],
-                "advancedFields": ["overlays", "export_backend", "emit_editing_plan", "emit_otio"]
+                "advancedFields": ["postproc_interpolate", "postproc_upscale", "overlays", "export_backend", "emit_editing_plan", "emit_otio"]
               },
               {
                 "action": "generate_bgm",

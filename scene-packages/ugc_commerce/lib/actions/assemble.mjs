@@ -3,7 +3,7 @@
  *
  * 复用宿主 episode-video Concat 导出器（支持压屏字幕、B-roll 外轨画外音、轻 BGM、.otio 工程导出）。
  */
-import { parseJsonArray, resolveStandardResolution } from "../sdk.mjs";
+import { parseJsonArray, resolveStandardResolution, runBoundScene } from "../sdk.mjs";
 import {
   creatorStoreKey,
   loadDoc,
@@ -322,23 +322,71 @@ export async function assembleVideo({ framework, inputs, log }) {
     ...(inputs.emit_otio === true ? { emitOtio: true } : {}),
   };
 
+  const wantInterpolate = inputs.postproc_interpolate === true;
+  const wantUpscale = inputs.postproc_upscale === true;
+
   const result = await framework.localExport.writePlan(exportPlan);
+  let mergedUrl = result.url || result.file || null;
+  let effectiveResolution = prep.resolutionSpec;
+  const postprocApplied = {
+    interpolate60fps: false,
+    upscale2k: false,
+  };
+
+  if (mergedUrl && wantInterpolate) {
+    const interpRes = await runBoundScene(framework, {
+      scene: "interpolate",
+      inputValues: {
+        video: [mergedUrl],
+        target_fps: 60,
+        trim_frames: 0,
+        keep_audio: true,
+      },
+      expectType: "video_list",
+      log,
+    });
+    if (interpRes.media?.[0]) {
+      mergedUrl = interpRes.media[0];
+      postprocApplied.interpolate60fps = true;
+    }
+  }
+
+  if (mergedUrl && wantUpscale) {
+    const target2k = resolveStandardResolution("2k", prep.video.ratio || "9:16");
+    const upRes = await runBoundScene(framework, {
+      scene: "upscale",
+      inputValues: {
+        video: [mergedUrl],
+        target_width: target2k.width,
+        target_height: target2k.height,
+        keep_audio: true,
+      },
+      expectType: "video_list",
+      log,
+    });
+    if (upRes.media?.[0]) {
+      mergedUrl = upRes.media[0];
+      effectiveResolution = target2k;
+      postprocApplied.upscale2k = true;
+    }
+  }
+
   const current = await loadDoc(framework, prep.vKey);
   if (current.revision !== prep.vLoaded.revision) {
     throw new Error("合片期间视频账本发生变化，请按当前选片重新合片");
   }
 
-  const mergedUrl = result.url || result.file || null;
   current.value.mergedFile = mergedUrl;
   current.value.mergedAt = new Date().toISOString();
   current.value.mergedClips = prep.order;
-  current.value.outputResolution = prep.resolutionSpec.resolution;
+  current.value.outputResolution = effectiveResolution.resolution;
   current.value.mergedResolution = {
-    resolution: prep.resolutionSpec.resolution,
-    label: prep.resolutionSpec.label,
-    width: prep.resolutionSpec.width,
-    height: prep.resolutionSpec.height,
+    resolution: effectiveResolution.resolution,
+    label: effectiveResolution.label,
+    width: effectiveResolution.width,
+    height: effectiveResolution.height,
   };
+  current.value.mergedPostproc = postprocApplied;
   if (result.qc) current.value.mergedQc = result.qc;
   if (result.editingPlan) {
     current.value.lastEditingPlan = result.editingPlan;
@@ -363,6 +411,7 @@ export async function assembleVideo({ framework, inputs, log }) {
     videoNo: prep.videoNo,
     clips: prep.order,
     mode: result.mode || exportBackend,
+    postproc: postprocApplied,
   });
 
   return {
@@ -372,7 +421,8 @@ export async function assembleVideo({ framework, inputs, log }) {
       file: mergedUrl,
       videos: mergedUrl ? [mergedUrl] : [],
       clipCount: prep.order.length,
-      resolution: prep.resolutionSpec,
+      resolution: effectiveResolution,
+      postproc: postprocApplied,
       bgm: prep.bgmInfo,
       subtitleStyle: prep.subtitleStyle,
       srt: prep.srt,
