@@ -41,7 +41,7 @@ test("retired Qwen capability is absent and audio.cpp has optional reference and
   assert.equal(ports.get("text")?.required, true);
   assert.notEqual(ports.get("reference_audio")?.required, true);
   const familyField = audio.config?.find((field) => field.key === "family");
-  assert.deepEqual(familyField?.options, ["auto", "voxcpm2", "ming3_tts"]);
+  assert.deepEqual(familyField?.options, ["auto", "voxcpm2", "ming3_tts", "qwen3_tts"]);
   assert.equal(familyField?.defaultValue, "auto");
 
   const tela = builtinCapabilities.find((cap) => cap.id === "core.tela");
