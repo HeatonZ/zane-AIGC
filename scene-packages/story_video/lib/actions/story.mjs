@@ -9,6 +9,7 @@ import {
   resolveStoryTrack,
 } from "../narrative.mjs";
 import { normalizeMediaList } from "../sdk.mjs";
+import { assertNarratorExists } from "./narrators.mjs";
 import packageJson from "../../package.json";
 import {
   createEmptySeries,
@@ -90,6 +91,13 @@ function applyStoryFields(doc, seriesDoc, inputs) {
   if (inputs.image_provider !== undefined && String(inputs.image_provider).trim()) {
     doc.image_provider = normalizeImageProvider(inputs.image_provider);
   }
+  if (inputs.narrator_id !== undefined) {
+    const nextNarratorId = String(inputs.narrator_id ?? "").trim();
+    if (doc.narrator_id !== nextNarratorId && doc.narration?.source === "tts") {
+      doc.narration.stale = true;
+    }
+    doc.narrator_id = nextNarratorId;
+  }
   if (inputs.voice !== undefined && String(inputs.voice).trim()) doc.voice = String(inputs.voice).trim();
   if (inputs.voice_instruct !== undefined && String(inputs.voice_instruct).trim()) {
     doc.voice_instruct = String(inputs.voice_instruct).trim();
@@ -148,6 +156,13 @@ function applyStoryFields(doc, seriesDoc, inputs) {
     .filter(Boolean);
   if (uploadedProps.length) {
     doc.prop_assets = mergeAssetList(doc.prop_assets, uploadedProps);
+  }
+
+  const uploadedVoiceRef = normalizeMediaList(inputs.voice_reference)
+    .map((item) => toCompactAssetRef(item, "说书人参考音色"))
+    .filter(Boolean);
+  if (uploadedVoiceRef.length) {
+    doc.voice_reference = mergeAssetList(doc.voice_reference, uploadedVoiceRef);
   }
 
   const uploadedVoice = normalizeMediaList(inputs.voice_audio);
@@ -243,6 +258,9 @@ export async function createStory({ framework, inputs = {}, log }) {
   const series = safeId(inputs.series, "系列名");
   const episodeNo = safeId(inputs.episode_no ?? "1", "篇号/集号");
   requireCallerStory(inputs);
+  if (inputs.narrator_id !== undefined && String(inputs.narrator_id ?? "").trim()) {
+    await assertNarratorExists(framework, inputs.narrator_id);
+  }
   const { doc: existingSeries, value: seriesDoc } = await loadDoc(
     framework,
     seriesStoreKey(series),
@@ -281,6 +299,7 @@ export async function createStory({ framework, inputs = {}, log }) {
       episodeNo,
       storyId: storyKey(series, episodeNo),
       title: storyDoc.title || label,
+      narratorId: storyDoc.narrator_id || seriesDoc.narrator_id || "",
       storyTrack: audit?.track?.id || storyDoc.story_track || "freeform",
       narrativeAudit: audit,
       logicReview: storyDoc.logicReview || null,
@@ -312,6 +331,9 @@ export async function createStory({ framework, inputs = {}, log }) {
 export async function updateStory({ framework, inputs = {}, log }) {
   const series = safeId(inputs.series, "系列名");
   const episodeNo = safeId(inputs.episode_no ?? "1", "篇号/集号");
+  if (inputs.narrator_id !== undefined && String(inputs.narrator_id ?? "").trim()) {
+    await assertNarratorExists(framework, inputs.narrator_id);
+  }
   const { value: seriesDoc } = await loadDoc(
     framework,
     seriesStoreKey(series),
@@ -343,6 +365,7 @@ export async function updateStory({ framework, inputs = {}, log }) {
       series,
       episodeNo,
       storyId: storyKey(series, episodeNo),
+      narratorId: storyDoc.narrator_id || seriesDoc.narrator_id || "",
       storyTrack: audit?.track?.id || storyDoc.story_track || "freeform",
       narrativeAudit: audit,
       logicReview: storyDoc.logicReview || null,

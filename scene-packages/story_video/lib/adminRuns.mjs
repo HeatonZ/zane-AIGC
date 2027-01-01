@@ -16,8 +16,10 @@ const ACTION_META = {
   delete_story: { label: "删除故事", stage: "文案与设定" },
   generate_assets: { label: "资产定妆", stage: "资产库" },
   manage_assets: { label: "资产库管理", stage: "资产库" },
+  upsert_narrator: { label: "保存说书人", stage: "说书人库" },
+  list_narrators: { label: "查询说书人", stage: "说书人库" },
+  delete_narrator: { label: "删除说书人", stage: "说书人库" },
   synthesize_voice: { label: "旁白配音", stage: "配音与配乐" },
-  generate_bgm: { label: "配套纯音乐", stage: "配音与配乐" },
   produce_frame: { label: "分镜出图", stage: "分镜出图" },
   select_frame_take: { label: "分镜选片", stage: "分镜出图" },
   generate_cover: { label: "封面出图", stage: "封面制作" },
@@ -86,8 +88,8 @@ export function presentStoryAdminRun({ run, childRuns = [] } = {}) {
   }
 
   const summaryFields = [];
-  pushField(summaryFields, "动作", `${meta.label} (${rawAction})`);
   pushField(summaryFields, "系列", series);
+  pushField(summaryFields, "说书人", outputs.narratorName || outputs.narrator?.name || inputs.narrator_id || outputs.narratorId);
   pushField(summaryFields, "叙事赛道", narrativeAudit?.track?.label || outputs.storyTrackLabel || inputs.story_track);
   pushField(summaryFields, "风格预设", inputs.style_preset || outputs.stylePreset);
   pushField(summaryFields, "画幅", inputs.cover_ratio || outputs.ratio || inputs.ratio);

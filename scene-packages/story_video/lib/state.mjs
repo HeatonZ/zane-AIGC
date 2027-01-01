@@ -127,6 +127,9 @@ export function seriesStoreKey(series) {
   return "series_" + hashStoreToken(series);
 }
 
+export function narratorStoreKey(narratorId) {
+  return "narrator_" + hashStoreToken(narratorId);
+}
 export function storyStoreKey(series, episodeNo) {
   return "story_" + hashStoreToken(series + "\0" + episodeNo);
 }
@@ -210,9 +213,52 @@ export async function updateDoc(framework, key, fallbackFactory, mutate, log) {
 }
 
 export function createEmptySummary() {
-  return { schemaVersion: 3, seriesList: [], series: {}, stories: {} };
+  return { schemaVersion: 3, seriesList: [], series: {}, stories: {}, narrators: {} };
 }
 
+export function createEmptyNarrator(narratorId) {
+  const now = new Date().toISOString();
+  return {
+    narratorId,
+    name: narratorId,
+    description: "",
+    tags: [],
+    voice: "",
+    voice_instruct: "",
+    voice_reference: [],
+    voice_reference_text: "",
+    deleted: false,
+    deletedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
+export function summarizeNarrator(doc) {
+  const refs = Array.isArray(doc?.voice_reference) ? doc.voice_reference.filter(Boolean) : [];
+  const primary = refs[0] || null;
+  const primaryUrl = primary
+    ? (typeof primary === "string"
+        ? primary
+        : (primary.url || (primary.assetId && Number(primary.assetVersion) > 0
+            ? `/api/v1/assets/${encodeURIComponent(primary.assetId)}/versions/${primary.assetVersion}/media`
+            : "")))
+    : "";
+  return {
+    narratorId: doc.narratorId,
+    name: doc.name || doc.narratorId,
+    description: doc.description || "",
+    tags: Array.isArray(doc.tags) ? doc.tags : [],
+    voice: doc.voice || "",
+    voiceInstruct: doc.voice_instruct || "",
+    voiceReferenceText: doc.voice_reference_text || "",
+    hasVoiceReference: refs.length > 0,
+    voiceReferenceCount: refs.length,
+    voiceReferenceUrl: primaryUrl || null,
+    voiceReference: primary ? structuredClone(primary) : null,
+    updatedAt: doc.updatedAt || null,
+  };
+}
 export function createEmptySeries(series) {
   return {
     series,
@@ -227,6 +273,7 @@ export function createEmptySeries(series) {
     ratio: "9:16 (Portrait Widescreen)",
     image_mp: "1",
     image_provider: "gpt",
+    narrator_id: "",
     voice: DEFAULT_AUDIOCPP_VOICE_DESCRIPTION,
     voice_instruct: DEFAULT_VOICE_INSTRUCT,
     voice_reference: [],
@@ -265,9 +312,9 @@ export function createEmptyStory(series, episodeNo) {
   return {
     series,
     episode_no: episodeNo,
-    storyId: storyKey(series, episodeNo),
     title: "",
     story_track: "",
+    storyId: storyKey(series, episodeNo),
     narrative_gate: "",
     hook_line: "",
     twist_or_insight: "",
@@ -282,9 +329,10 @@ export function createEmptyStory(series, episodeNo) {
     style_lock: "",
     style_negative: "",
     symbolic_prop_mode: null,
-    ratio: "",
     image_mp: "",
     image_provider: "",
+    narrator_id: "",
+    voice: "",
     voice: "",
     voice_instruct: "",
     voice_reference: [],
@@ -588,6 +636,7 @@ export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
     ratio: normalizeRatioOption(pickStr("ratio", "9:16 (Portrait Widescreen)")),
     image_mp: normalizeMpOption(pickStr("image_mp", "1")),
     image_provider: normalizeImageProvider(pickStr("image_provider", "gpt"), "gpt"),
+    narrator_id: pickStr("narrator_id", ""),
     voice: pickStr("voice", DEFAULT_AUDIOCPP_VOICE_DESCRIPTION),
     voice_instruct: pickStr("voice_instruct", DEFAULT_VOICE_INSTRUCT),
     voice_reference: voiceReference,
@@ -610,6 +659,118 @@ export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
     scene_assets: sceneAssets,
     prop_assets: propAssets,
   };
+}
+
+export async function resolveNarratorVoiceContext(framework, { seriesDoc = null, storyDoc = null, inputs = {}, log } = {}) {
+  const inputNarratorId = inputs.narrator_id !== undefined && inputs.narrator_id !== null
+    ? String(inputs.narrator_id).trim()
+    : "";
+  const storyNarratorId = storyDoc?.narrator_id ? String(storyDoc.narrator_id).trim() : "";
+  const seriesNarratorId = seriesDoc?.narrator_id ? String(seriesDoc.narrator_id).trim() : "";
+  const effectiveNarratorId = inputNarratorId || storyNarratorId || seriesNarratorId;
+
+  let narrator = null;
+  if (effectiveNarratorId) {
+    const safeNarratorId = safeId(effectiveNarratorId, "说书人 ID");
+    const { doc, value } = await loadDoc(framework, narratorStoreKey(safeNarratorId), () => null);
+    const exists = Boolean(doc && value && !value.deleted);
+    if (!exists) {
+      if (inputNarratorId) {
+        const err = new Error(`未找到说书人「${safeNarratorId}」，请先通过 upsert_narrator 创建或用 list_narrators 查看可用说书人。`);
+        err.code = "NARRATOR_NOT_FOUND";
+        throw err;
+      }
+      log?.("warn", "绑定的说书人不存在或已删除，已回退到默认音色配置", { narratorId: safeNarratorId });
+    } else {
+      narrator = value;
+    }
+  }
+
+  const pickAudioRefs = (raw) => {
+    if (!raw) return [];
+    const list = Array.isArray(raw) ? raw : [raw];
+    return list.map((r) => toRuntimeMediaRef(r)).filter(Boolean);
+  };
+
+  const inputRefs = pickAudioRefs(inputs.voice_reference);
+  const narratorRefs = narrator ? pickAudioRefs(narrator.voice_reference) : [];
+  const storyRefs = pickAudioRefs(storyDoc?.voice_reference);
+  const seriesRefs = pickAudioRefs(seriesDoc?.voice_reference);
+
+  let voiceReference = [];
+  if (inputRefs.length) {
+    voiceReference = inputRefs;
+  } else if (inputNarratorId && narratorRefs.length) {
+    voiceReference = narratorRefs;
+  } else if (storyRefs.length) {
+    voiceReference = storyRefs;
+  } else if (storyNarratorId && narratorRefs.length) {
+    voiceReference = narratorRefs;
+  } else if (seriesRefs.length) {
+    voiceReference = seriesRefs;
+  } else if (seriesNarratorId && narratorRefs.length) {
+    voiceReference = narratorRefs;
+  }
+
+  const pickTieredStr = (inputVal, storyVal, seriesVal, narratorVal, fallback = "") => {
+    const sInput = inputVal !== undefined && inputVal !== null ? String(inputVal).trim() : "";
+    if (sInput) return sInput;
+    const sNarrator = narratorVal !== undefined && narratorVal !== null ? String(narratorVal).trim() : "";
+    if (inputNarratorId && sNarrator) return sNarrator;
+    const sStory = storyVal !== undefined && storyVal !== null ? String(storyVal).trim() : "";
+    if (sStory) return sStory;
+    if (storyNarratorId && sNarrator) return sNarrator;
+    const sSeries = seriesVal !== undefined && seriesVal !== null ? String(seriesVal).trim() : "";
+    if (sSeries) return sSeries;
+    if (seriesNarratorId && sNarrator) return sNarrator;
+    return fallback;
+  };
+
+  const voiceReferenceText = pickTieredStr(
+    inputs.voice_reference_text,
+    storyDoc?.voice_reference_text,
+    seriesDoc?.voice_reference_text,
+    narrator?.voice_reference_text,
+    "",
+  );
+  const voice = pickTieredStr(
+    inputs.voice,
+    storyDoc?.voice,
+    seriesDoc?.voice,
+    narrator?.voice,
+    DEFAULT_AUDIOCPP_VOICE_DESCRIPTION,
+  );
+  // For voice_instruct, narrator's explicit instruct should take precedence over series's auto-filled default instruct
+  const rawSeriesInstruct = seriesDoc?.voice_instruct ? String(seriesDoc.voice_instruct).trim() : "";
+  const seriesCustomInstruct = rawSeriesInstruct && rawSeriesInstruct !== DEFAULT_VOICE_INSTRUCT ? rawSeriesInstruct : "";
+  const voiceInstruct = pickTieredStr(
+    inputs.voice_instruct,
+    storyDoc?.voice_instruct,
+    seriesCustomInstruct,
+    narrator?.voice_instruct,
+    rawSeriesInstruct || DEFAULT_VOICE_INSTRUCT,
+  );
+
+  return {
+    narratorId: narrator?.narratorId || "",
+    narrator,
+    voiceReference,
+    voiceReferenceText,
+    voice,
+    voiceInstruct,
+  };
+}
+
+export async function syncNarratorSummary(framework, narratorDoc, log) {
+  if (!hasStore(framework)) return;
+  await updateDoc(framework, SUMMARY_KEY, createEmptySummary, (summary) => {
+    if (!summary.narrators || typeof summary.narrators !== "object") summary.narrators = {};
+    if (narratorDoc.deleted) {
+      delete summary.narrators[narratorDoc.narratorId];
+      return;
+    }
+    summary.narrators[narratorDoc.narratorId] = summarizeNarrator(narratorDoc);
+  }, log);
 }
 
 export function appendFrameTake(frame, take) {
@@ -671,6 +832,7 @@ export async function syncSeriesSummary(framework, seriesDoc, log) {
       image_style: seriesDoc.image_style,
       ratio: seriesDoc.ratio,
       image_provider: normalizeImageProvider(seriesDoc.image_provider, "gpt"),
+      narrator_id: seriesDoc.narrator_id || "",
       voice: seriesDoc.voice,
       symbolic_prop_mode: Boolean(seriesDoc.symbolic_prop_mode),
       inherit_prev_frame: Boolean(seriesDoc.inherit_prev_frame),
@@ -707,6 +869,7 @@ export async function syncStorySummary(framework, storyDoc, log) {
       coverUrl: getSelectedCoverImage(storyDoc) || null,
       coverTakeCount: Array.isArray(storyDoc.cover?.takes) ? storyDoc.cover.takes.length : 0,
       coverSelectedTakeId: storyDoc.cover?.selectedTakeId || null,
+      narratorId: storyDoc.narrator_id || storyDoc.narration?.narratorId || "",
       hasNarration: Boolean(storyDoc.narration?.audio),
       hasBgm: Boolean(storyDoc.bgm?.audio),
       hasFinalVideo: Boolean(storyDoc.finalVideo?.url),

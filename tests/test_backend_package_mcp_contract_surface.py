@@ -106,10 +106,13 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # bgm_sidechain, vox_narration_pacing, and vox_spec; refresh projected_actions/projected_resources/combined.
     # story_video v3.12.1 adds optional voice_reference_text for VoxCPM2 ultimate_clone;
     # refresh projected_actions/combined only.
-    "combined": "752326b7355249c8a351e19698bc14246e15fdac824c311cabbdd429164bf2c1",
+    # story_video v3.13.0 adds narrator (说书人) library actions (upsert_narrator / list_narrators /
+    # delete_narrator), narrator_id binding across series/story/voice/compose, and story-state resource copy;
+    # refresh projected_actions/projected_resources/combined.
+    "combined": "a6c1450165a97cfe7bfe964c47571454b37de51af7a5e34f0151ec33c88e3920",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "61225c340b364c14239f4ee0b1c8c416825e6b9eeb025e738e9cb28767b512c2",
-    "projected_resources": "e30b75e3351bea60a2ff58fd6fedd29eaceaac2f2d1a83e296829648968be9aa",
+    "projected_actions": "e22e890e9bed07d88111af2be630167f1b052d2cad9736d0ac6bb8760c800f19",
+    "projected_resources": "9c7674285c3e7c0222db2a35f0d03132838982ad7f4163c947da44041d020a9c",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }
 BASELINE_HTTP_DIGESTS: dict[str, str] = {

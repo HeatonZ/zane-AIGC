@@ -1,8 +1,8 @@
 {
   "zaneScenePackage": {
     "title": "故事分镜工坊",
-    "version": "3.12.2",
-    "summary": "纯工具化故事分镜与 Vox 动效工坊：支持结构化镜头卡、角色/场景/道具资产库、跨镜连续性锚定、Vox 原生报刊/纪实拼贴预设与 Remotion 动态图形渲染后端（export_backend=\"vox\"），支持 BGM 侧链闪避、断拍、12 件套拟音与多版本选片。",
+    "version": "3.13.0",
+    "summary": "纯工具化故事分镜与 Vox 动效工坊：支持说书人（常用语音）管理与克隆配音、结构化镜头卡、角色/场景/道具资产库、跨镜连续性锚定、Vox 原生报刊/纪实拼贴预设与 Remotion 动态图形渲染后端（export_backend=\"vox\"），支持 BGM 侧链闪避、断拍、12 件套拟音与多版本选片。",
     "description": "面向 Agent 与创作者的纯工具化故事分镜与 Vox 动效工坊（纯 Bun + ESM）：\n\n1. 剧情与创作完全由调用方主导：create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED），工坊不做剧情代写、不做赛道写作规范强制校验、也不再设置叙事硬门禁。\n2. 一键直出（create_story_video）：传入文案（或配音）、分镜图/提示词或结构化分镜镜头卡（storyboard_frames）与可选配乐，支持 export_backend=\"ffmpeg\"（默认分镜推拉）或 \"vox\"（原生 Remotion 2.5D 景深/信息图/放大镜/手绘圈/剪贴簿/机制动画/12 件套拟音 + sidechaincompress 侧链混音）合成 MP4，仅返回非阻断的口播与节奏工程提示。\n3. 系列与故事账本（create_series / update_series / create_story / update_story / inspect_story / review_story）：系列级画风锁、Vox 预设（Vox报刊拼贴 / Vox纪实摄影拼贴 / Vox档案拆局）、音色、角色/场景/道具参考图、跨镜连续性与 export_backend 配置一次全系列自动继承；inspect_story 提供单次只读全景进度、vox_spec 摘要与素材清单查询。\n4. 角色/场景/道具资产与版本回滚（generate_assets / manage_assets）：沉淀主角（支持 turnaround 三视图设定页）、场景与关键道具（prop_assets，Vox 模式下自动约束纯净浅暖棚拍底便于透明抠像）基准图，支持按镜精准绑定、防误绑与历史版本回滚。\n5. 逐镜分镜抽卡、运镜与音轨复用（produce_frame / select_frame_take / generate_cover / select_cover_take / synthesize_voice / generate_bgm / assemble_story）：每镜支持景别/机位/光影/纵深/微表情动作、上一镜连续性锁与独立运镜，单张分镜图与封面均可独立重抽多版选片，旁白与配乐缓存复用；assemble_story 支持直接消费 vox_spec 并返回 LUFS/真峰值/黑帧数/timings 质检回执。\n6. 默认参数与提示：默认 image_provider=\"gpt\"（全片锁定同一生图通道，严禁静默回退到本地 Tela 造成画风/人物割裂；可选 local 全程本地或 auto 允许回退）；默认 image_mp=1；默认 style_preset 为「电影级叙事分镜」；默认 export_backend 为 ffmpeg（显式传 vox 启用原生 Remotion 渲染）；默认 motion 为 cinematic；默认 audio.cpp voice_design 中文声音描述；招牌/信件/金额/印章等文字道具易乱码，建议开启 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
     "adminRuns": {
       "enabled": true,
@@ -35,6 +35,9 @@
         "required": false,
         "options": [
           "create_story_video",
+          "upsert_narrator",
+          "list_narrators",
+          "delete_narrator",
           "create_series",
           "update_series",
           "delete_series",
@@ -326,6 +329,62 @@
           "cut"
         ],
         "defaultValue": "crossfade"
+      },
+      {
+        "key": "narrator_id",
+        "type": "text",
+        "label": "说书人 ID（常用语音；绑定后自动用该说书人参考音色克隆配音，支持系列/故事/单次调用级覆盖）",
+        "required": false,
+        "placeholder": "例如 laozhang / 深夜说书人（先通过 upsert_narrator 创建或 list_narrators 查看）",
+        "maximum": 48
+      },
+      {
+        "key": "narrator_name",
+        "type": "text",
+        "label": "说书人显示名（upsert_narrator 用，可选，默认同 narrator_id）",
+        "required": false,
+        "maximum": 48
+      },
+      {
+        "key": "narrator_description",
+        "type": "textarea",
+        "label": "说书人声音特点与适用题材备注（upsert_narrator 用）",
+        "required": false,
+        "placeholder": "例如：45岁沉稳低沉男声，语速从容，适合悬疑/年代纪实/历史故事"
+      },
+      {
+        "key": "narrator_tags",
+        "type": "text",
+        "label": "说书人风格标签（upsert_narrator / list_narrators 筛选用，逗号分隔）",
+        "required": false,
+        "placeholder": "例如：男声, 悬疑, 沉稳"
+      },
+      {
+        "key": "generate_voice_sample",
+        "type": "boolean",
+        "label": "自动用 voice 声音描述生成试听样音并锁定为克隆参考音色（upsert_narrator 且未上传 voice_reference 时生效）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
+        "key": "narrator_sample_text",
+        "type": "textarea",
+        "label": "生成说书人样音的参考台词（可选，留空使用内置旁白试听句）",
+        "required": false
+      },
+      {
+        "key": "clear_voice_reference",
+        "type": "boolean",
+        "label": "清空该说书人已绑定的参考音色音频（upsert_narrator 用）",
+        "required": false,
+        "defaultValue": false
+      },
+      {
+        "key": "search",
+        "type": "text",
+        "label": "搜索关键词（list_narrators 用）",
+        "required": false,
+        "maximum": 80
       },
       {
         "key": "voice",
@@ -791,12 +850,12 @@
     },
     "mcp": {
       "enabled": true,
-      "description": "故事分镜工坊（v3.12.2）：面向 Agent 的纯工具化分镜图、资产库与 Vox 动态图形渲染底座。支持电影分镜与 3 套原生 Vox 预设（Vox报刊拼贴 / Vox纪实摄影拼贴 / Vox档案拆局，自动切换单幅护栏并释放平涂拼贴限制），系列/故事账本、角色/场景/道具资产库（prop_assets）、按镜防误绑与上一镜连续性锚定、逐镜出图/选片、配音/配乐缓存、封面制作、export_backend=\"vox\" 原生 Remotion 动效引擎（14 种模板 + 放大镜/手绘/翻牌/撕角/局部虚焦/砸章 + BGM 侧链闪避/断拍 + 12 件套拟音）与合片。create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED）；异常口播体检只写 warnings 绝不阻断出片。默认 image_provider=\"gpt\"（单通道锁，禁止静默混用本地 Tela）、image_mp=1、style_preset=电影级叙事分镜、export_backend=ffmpeg；文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
+      "description": "故事分镜工坊（v3.13.0）：面向 Agent 的纯工具化分镜图、说书人（常用语音）库、资产库与 Vox 动态图形渲染底座。支持包内全局说书人管理（upsert_narrator / list_narrators / delete_narrator，保存参考音色音频与台词文本并在系列/故事/配音阶段按 narrator_id 一键克隆配音），电影分镜与 3 套原生 Vox 预设（Vox报刊拼贴 / Vox纪实摄影拼贴 / Vox档案拆局），系列/故事账本、角色/场景/道具资产库（prop_assets）、按镜防误绑与上一镜连续性锚定、逐镜出图/选片、配音/配乐缓存、封面制作、export_backend=\"vox\" 原生 Remotion 动效引擎与合片。create_story 的 story 必填（缺失或全空白返回 STORY_REQUIRED）；异常口播体检只写 warnings 绝不阻断出片。默认 image_provider=\"gpt\"（单通道锁）、image_mp=1、style_preset=电影级叙事分镜、export_backend=ffmpeg；文字道具易乱码请开 symbolic_prop_mode；回执 visualVerified=false 需看图/看片验收。",
       "resources": [
         {
           "key": "story-state",
-          "name": "故事分镜工坊系列与分篇进度状态",
-          "description": "读取当前账号在故事分镜工坊中的系列全局设定、角色/场景/道具资产数量、各篇分镜 takes 进度、旁白/配乐缓存与成片记录。"
+          "name": "故事分镜工坊说书人、系列与分篇进度状态",
+          "description": "读取当前账号在故事分镜工坊中的全局说书人（常用语音）列表、系列全局设定、角色/场景/道具资产数量、各篇分镜 takes 进度、旁白/配乐缓存与成片记录。"
         }
       ],
       "actions": [
@@ -829,6 +888,7 @@
             "vox_spec",
             "motion",
             "transition",
+            "narrator_id",
             "voice",
             "voice_instruct",
             "voice_reference",
@@ -855,6 +915,52 @@
           "billable": true
         },
         {
+          "action": "upsert_narrator",
+          "toolName": "upsert_narrator",
+          "description": "新增或更新包内全局说书人（常用语音）档案：保存参考音色音频（voice_reference）、参考台词文本（voice_reference_text，开启 VoxCPM2 高保真克隆）、默认语气指令与标签；未上传音频时可设 generate_voice_sample=true 用声音描述生成一段锁定样音。",
+          "inputFields": [
+            "narrator_id",
+            "narrator_name",
+            "narrator_description",
+            "narrator_tags",
+            "voice_reference",
+            "voice_reference_text",
+            "voice",
+            "voice_instruct",
+            "generate_voice_sample",
+            "narrator_sample_text",
+            "clear_voice_reference"
+          ],
+          "requiredFields": [
+            "narrator_id"
+          ],
+          "billable": false
+        },
+        {
+          "action": "list_narrators",
+          "toolName": "list_narrators",
+          "description": "列出包内全局说书人（常用语音）库，支持按 narrator_id 查询单人详情或按 search / narrator_tags 筛选。",
+          "inputFields": [
+            "narrator_id",
+            "search",
+            "narrator_tags"
+          ],
+          "requiredFields": [],
+          "billable": false
+        },
+        {
+          "action": "delete_narrator",
+          "toolName": "delete_narrator",
+          "description": "软删除指定说书人（常用语音）档案。",
+          "inputFields": [
+            "narrator_id"
+          ],
+          "requiredFields": [
+            "narrator_id"
+          ],
+          "billable": false
+        },
+        {
           "action": "create_series",
           "toolName": "create_series",
           "description": "新建故事系列并保存全局设定（画风预设、画风锁、负向词、旁白音色、字幕、画幅、symbolic_prop_mode 与参考资产），后续故事自动继承。",
@@ -871,8 +977,9 @@
             "ratio",
             "image_mp",
             "image_provider",
-            "voice",
+            "narrator_id",
             "voice_instruct",
+            "voice",
             "voice_reference",
             "voice_reference_text",
             "subtitle_position",
@@ -914,6 +1021,7 @@
             "ratio",
             "image_mp",
             "image_provider",
+            "narrator_id",
             "voice",
             "voice_instruct",
             "voice_reference",
@@ -980,8 +1088,10 @@
             "ratio",
             "image_mp",
             "image_provider",
+            "narrator_id",
             "voice",
             "voice_instruct",
+            "voice_reference",
             "voice_reference_text",
             "subtitle_position",
             "subtitle_size",
@@ -1031,8 +1141,10 @@
             "ratio",
             "image_mp",
             "image_provider",
+            "narrator_id",
             "voice",
             "voice_instruct",
+            "voice_reference",
             "voice_reference_text",
             "subtitle_position",
             "subtitle_size",
@@ -1257,6 +1369,7 @@
           "inputFields": [
             "series",
             "episode_no",
+            "narrator_id",
             "voice",
             "voice_instruct",
             "voice_reference",
@@ -1293,6 +1406,7 @@
           "inputFields": [
             "series",
             "episode_no",
+            "narrator_id",
             "ratio",
             "image_provider",
             "subtitle_position",

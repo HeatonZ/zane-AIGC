@@ -32,6 +32,7 @@ import {
   resolveEffectiveVoiceInstruct,
 } from "../style_presets.mjs";
 import { normalizeNarrativeGate, resolveStoryTrack } from "../narrative.mjs";
+import { assertNarratorExists } from "./narrators.mjs";
 
 function applySeriesFields(doc, inputs) {
   const now = new Date().toISOString();
@@ -68,6 +69,9 @@ function applySeriesFields(doc, inputs) {
   }
   if (inputs.image_provider !== undefined && String(inputs.image_provider).trim()) {
     doc.image_provider = normalizeImageProvider(inputs.image_provider);
+  }
+  if (inputs.narrator_id !== undefined) {
+    doc.narrator_id = String(inputs.narrator_id ?? "").trim();
   }
   if (inputs.voice !== undefined && String(inputs.voice).trim()) {
     doc.voice = String(inputs.voice).trim();
@@ -157,6 +161,9 @@ function applySeriesFields(doc, inputs) {
 
 export async function createSeries({ framework, inputs = {}, log }) {
   const series = safeId(inputs.series, "系列名");
+  if (inputs.narrator_id !== undefined && String(inputs.narrator_id ?? "").trim()) {
+    await assertNarratorExists(framework, inputs.narrator_id);
+  }
   const key = seriesStoreKey(series);
   const { value: doc } = await updateDoc(
     framework,
@@ -181,6 +188,7 @@ export async function createSeries({ framework, inputs = {}, log }) {
       imageStyle: doc.image_style,
       ratio: doc.ratio,
       imageProvider: normalizeImageProvider(doc.image_provider, "gpt"),
+      narratorId: doc.narrator_id || "",
       voice: doc.voice,
       symbolicPropMode: Boolean(doc.symbolic_prop_mode),
       inheritPrevFrame: Boolean(doc.inherit_prev_frame),
@@ -194,6 +202,9 @@ export async function createSeries({ framework, inputs = {}, log }) {
 
 export async function updateSeries({ framework, inputs = {}, log }) {
   const series = safeId(inputs.series, "系列名");
+  if (inputs.narrator_id !== undefined && String(inputs.narrator_id ?? "").trim()) {
+    await assertNarratorExists(framework, inputs.narrator_id);
+  }
   const key = seriesStoreKey(series);
   const { value: doc } = await updateDoc(
     framework,
@@ -217,6 +228,7 @@ export async function updateSeries({ framework, inputs = {}, log }) {
       imageStyle: doc.image_style,
       ratio: doc.ratio,
       imageProvider: normalizeImageProvider(doc.image_provider, "gpt"),
+      narratorId: doc.narrator_id || "",
       voice: doc.voice,
       symbolicPropMode: Boolean(doc.symbolic_prop_mode),
       inheritPrevFrame: Boolean(doc.inherit_prev_frame),

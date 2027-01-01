@@ -24,6 +24,7 @@ import {
   normalizeImageProvider,
   normalizeRatioOption,
   normalizeVoxSpec,
+  resolveNarratorVoiceContext,
   toRuntimeMediaRef,
 } from "./state.mjs";
 import {
@@ -64,8 +65,9 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const uploadedReferenceImages = normalizeMediaList(inputs.reference_images).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const uploadedPropAssets = normalizeMediaList(inputs.prop_assets).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const uploadedVoice = normalizeMediaList(inputs.voice_audio).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
-  const voiceRef = normalizeMediaList(inputs.voice_reference).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
-  const voiceRefText = String(inputs.voice_reference_text ?? "").trim();
+  const voiceCtx = await resolveNarratorVoiceContext(framework, { inputs, log });
+  const voiceRef = voiceCtx.voiceReference;
+  const voiceRefText = voiceCtx.voiceReferenceText;
   const uploadedBgm = normalizeMediaList(inputs.bgm_audio).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
   const characterPrompt = String(inputs.character_prompt ?? "").trim();
   const stylePreset = String(inputs.style_preset ?? "").trim();
@@ -116,13 +118,13 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const voiceInstruct = isClone
     ? resolveAudioCppCloneInstruct({
         stylePreset,
-        voiceInstruct: inputs.voice_instruct,
+        voiceInstruct: voiceCtx.voiceInstruct,
         hasReferenceText: Boolean(voiceRefText),
       })
     : resolveAudioCppVoiceInstruct({
-        voice: inputs.voice,
+        voice: voiceCtx.voice,
         stylePreset,
-        voiceInstruct: inputs.voice_instruct,
+        voiceInstruct: voiceCtx.voiceInstruct,
       });
 
   if (!uploadedVoice.length && !storyLines.length) {
@@ -432,7 +434,6 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       },
       imageStyle,
       ...(narrativeAudit ? { narrativeAudit } : {}),
-      ...(narrativeAudit ? { narrativeAudit } : {}),
       ...(warnings.length ? { warnings } : {}),
       ...(characterReferenceRunId ? { characterReferenceRunId } : {}),
       ...(characterReferenceImage ? { characterReferenceImage } : {}),
@@ -440,6 +441,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       ...(coverRunId ? { coverRunId } : {}),
       ...(ttsRunIds.length ? { ttsRunIds } : {}),
       ...(imageRunIds.length ? { imageRunIds } : {}),
+      ...(voiceCtx.narratorId ? { narratorId: voiceCtx.narratorId, narratorName: voiceCtx.narrator?.name || voiceCtx.narratorId } : {}),
       ...(bgmRunId ? { bgmRunId } : {}),
       ...(bgmFallbackReason ? { bgmFallbackReason } : {}),
       receipt: {
