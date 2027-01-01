@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import createPackage from "../index.mjs";
+import { videoStoreKey } from "../lib/state.mjs";
 
 const KV_KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/;
 
@@ -811,5 +812,141 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     expect(asm.outputs.postproc).toEqual({ interpolate60fps: true, upscale2k: true });
     expect(asm.outputs.resolution.resolution).toBe("2k");
     expect(asm.outputs.file.previewUrl).toContain("/upscale/");
+  });
+
+  test("独立超分补帧（upscale_clip / upscale_video）：对齐 video_upscale / video_interpolate 且绝不重新出视频", async () => {
+    const { framework, sceneCalls } = createMockFramework();
+    const pkg = createPackage(framework);
+
+    await pkg.run({
+      action: "upsert_creator",
+      inputs: { creator_id: "小美", appearance: "25岁女生，自然妆" },
+    });
+    await pkg.run({
+      action: "upsert_product",
+      inputs: { product_id: "serum_up", product_name: "精华液", appearance_lock: "琥珀滴管瓶" },
+    });
+    await pkg.run({
+      action: "create_video",
+      inputs: {
+        product_id: "serum_up",
+        video_no: "v01",
+        creator_id: "小美",
+        title: "超分测试",
+        clips: [
+          { clip_id: "c01", duration_seconds: 5, visual_brief: "开场口播", spoken_line: "大家好" },
+          { clip_id: "c02", duration_seconds: 5, visual_brief: "商品展示", spoken_line: "看质地" },
+          { clip_id: "c03", duration_seconds: 5, visual_brief: "未出片镜头", spoken_line: "收尾" },
+        ],
+      },
+    });
+
+    // 先仅出 c01 和 c02 两镜（c03 保持未出片）
+    const p1 = await pkg.run({ action: "produce_clip", inputs: { product_id: "serum_up", video_no: "v01", clip_id: "c01" } });
+    const p2 = await pkg.run({ action: "produce_clip", inputs: { product_id: "serum_up", video_no: "v01", clip_id: "c02" } });
+    const origTake1 = p1.outputs.takeId;
+    const origTake2 = p2.outputs.takeId;
+
+    // 1. 单镜超分+补帧 c01（传 target_fps=60, trim_frames=2）：按序调 interpolate -> upscale，绝不调 video
+    sceneCalls.length = 0;
+    const up1 = await pkg.run({
+      action: "upscale_clip",
+      inputs: { product_id: "serum_up", video_no: "v01", clip_id: "c01", target_fps: 60, trim_frames: 2 },
+    });
+    expect(sceneCalls.map((c) => c.scene)).toEqual(["interpolate", "upscale"]);
+    expect(sceneCalls[0].inputValues).toEqual({
+      video: [p1.outputs.video],
+      target_fps: 60,
+      trim_frames: 2,
+    });
+    expect(sceneCalls[1].inputValues).toEqual({
+      video: [up1.outputs.interpolatedVideo],
+    });
+    expect(up1.outputs.postprocMode).toBe("both");
+    expect(up1.outputs.previewUrl).toContain("/upscale/");
+    expect(up1.outputs.upscaledFrom).toBe(origTake1);
+    expect(up1.outputs.targetFps).toBe(60);
+
+    // 2. 单镜仅超分（不传 target_fps）：只调 upscale，不触发 interpolate 或 video
+    sceneCalls.length = 0;
+    const upOnly = await pkg.run({
+      action: "upscale_clip",
+      inputs: { product_id: "serum_up", video_no: "v01", clip_id: "c02" },
+    });
+    expect(sceneCalls.map((c) => c.scene)).toEqual(["upscale"]);
+    expect(sceneCalls[0].inputValues).toEqual({ video: [p2.outputs.video] });
+    expect(upOnly.outputs.postprocMode).toBe("upscale");
+    expect(upOnly.outputs.previewUrl).toContain("/upscale/");
+
+    // 3. 单镜仅补帧（postproc_mode=interpolate）：只调 interpolate，不触发 upscale 或 video
+    sceneCalls.length = 0;
+    const interpOnly = await pkg.run({
+      action: "upscale_clip",
+      inputs: { product_id: "serum_up", video_no: "v01", clip_id: "c02", postproc_mode: "interpolate", target_fps: 30 },
+    });
+    expect(sceneCalls.map((c) => c.scene)).toEqual(["interpolate"]);
+    expect(sceneCalls[0].inputValues).toEqual({ video: [upOnly.outputs.video], target_fps: 30, trim_frames: 0 });
+    expect(interpOnly.outputs.postprocMode).toBe("interpolate");
+    expect(interpOnly.outputs.previewUrl).toContain("/interpolate/");
+
+    // 4. 整条批量超分补帧（clips 模式，60fps）：跳过已 60fps 超分补帧的 c01 与未出片的 c03，仅处理 c02（零调用 video）
+    sceneCalls.length = 0;
+    const upBatch = await pkg.run({
+      action: "upscale_video",
+      inputs: { product_id: "serum_up", video_no: "v01", upscale_scope: "clips", postproc_mode: "both", target_fps: 60 },
+    });
+    expect(sceneCalls.map((c) => c.scene)).toEqual(["interpolate", "upscale"]);
+    expect(sceneCalls[0].inputValues.video).toEqual([interpOnly.outputs.video]);
+    expect(sceneCalls[0].inputValues.target_fps).toBe(60);
+    expect(upBatch.outputs.upscaledCount).toBe(1);
+    expect(upBatch.outputs.skippedClipIds).toEqual(["c01"]);
+    expect(upBatch.outputs.missingClipIds).toEqual(["c03"]);
+    expect(upBatch.outputs.results[0].clipId).toBe("c02");
+    expect(upBatch.outputs.results[0].upscaledFrom).toBe(interpOnly.outputs.takeId);
+    expect(origTake2).toBeTruthy();
+
+    // 5. 未出片镜头调用 upscale_clip 明确报错且不触发任何场景
+    sceneCalls.length = 0;
+    await expect(
+      pkg.run({ action: "upscale_clip", inputs: { product_id: "serum_up", video_no: "v01", clip_id: "c03" } }),
+    ).rejects.toThrow("尚未出片");
+    expect(sceneCalls.length).toBe(0);
+
+    // 6. 非法 target_fps / postproc_mode 报错且不触发任何场景
+    await expect(
+      pkg.run({ action: "upscale_clip", inputs: { product_id: "serum_up", video_no: "v01", clip_id: "c01", target_fps: 240 } }),
+    ).rejects.toThrow("target_fps");
+    await expect(
+      pkg.run({ action: "upscale_clip", inputs: { product_id: "serum_up", video_no: "v01", clip_id: "c01", postproc_mode: "magic" } }),
+    ).rejects.toThrow("postproc_mode");
+    expect(sceneCalls.length).toBe(0);
+
+    // 7. 未合片时 merged 模式报错
+    await expect(
+      pkg.run({ action: "upscale_video", inputs: { product_id: "serum_up", video_no: "v01", upscale_scope: "merged" } }),
+    ).rejects.toThrow("尚未合成成片");
+
+    // 8. 补齐 c03 并合片后，执行成片超分补帧（merged 模式）：按序调 interpolate -> upscale，零调用 video，更新 mergedFile 与 mergedUpscaled
+    await pkg.run({ action: "produce_clip", inputs: { product_id: "serum_up", video_no: "v01", clip_id: "c03" } });
+    const asm = await pkg.run({ action: "assemble_video", inputs: { product_id: "serum_up", video_no: "v01" } });
+    sceneCalls.length = 0;
+    const upMerged = await pkg.run({
+      action: "upscale_video",
+      inputs: { product_id: "serum_up", video_no: "v01", upscale_scope: "merged", postproc_mode: "both", target_fps: 60 },
+    });
+    expect(sceneCalls.map((c) => c.scene)).toEqual(["interpolate", "upscale"]);
+    expect(sceneCalls[0].inputValues.video).toEqual([asm.outputs.file]);
+    expect(sceneCalls[0].inputValues.target_fps).toBe(60);
+    expect(sceneCalls[1].inputValues.video).toEqual([upMerged.outputs.interpolatedVideo]);
+    expect(upMerged.outputs.scope).toBe("merged");
+    expect(upMerged.outputs.previewUrl).toContain("/upscale/");
+
+    const stored = await framework.store.get(videoStoreKey("serum_up", "v01"));
+    expect(stored.value.mergedUpscaled.mode).toBe("both");
+    expect(stored.value.mergedUpscaled.targetFps).toBe(60);
+    expect(stored.value.mergedUpscaled.isUpscaled).toBe(true);
+    expect(stored.value.mergedUpscaled.isInterpolated).toBe(true);
+    expect(stored.value.clips.c01.takes.find((t) => t.takeId === up1.outputs.takeId).isUpscaled).toBe(true);
+    expect(stored.value.clips.c01.takes.find((t) => t.takeId === up1.outputs.takeId).isInterpolated).toBe(true);
   });
 });
