@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Download, Film, History, Lock, Music, Plus, RefreshCw, Sparkles, Subtitles, Trash2, Upload, User, Package } from "lucide-react";
 import type { ServiceRunSummary } from "../features/user-portal/types";
 import { serviceStageLabel } from "../features/user-portal/types";
@@ -423,7 +423,8 @@ export function UgcCommerceWorkspace({
   // History filter & expanded run
   const [historyFilter, setHistoryFilter] = useState<"all" | "running" | "completed" | "failed">("all");
   const [expandedRunId, setExpandedRunId] = useState("");
-
+  const batchRunningRef = useRef(false);
+  const batchInitialCountsRef = useRef<Record<string, number>>({});
   const creatorsList = useMemo(() => {
     const entries = Object.entries(summary.creators || {});
     entries.sort((a, b) => String(b[1]?.updatedAt || "").localeCompare(String(a[1]?.updatedAt || "")));
@@ -609,9 +610,36 @@ export function UgcCommerceWorkspace({
             2,
           ),
         );
+        // 服务端状态回写同步：若某镜已落地新成片（或非批量运行期已有成片），自动把残留的「失败」状态纠正为「已完成」并清理过时报错。
+        setBatchClipStates(prev => {
+          const keys = Object.keys(prev);
+          if (!keys.length) return prev;
+          let changed = false;
+          const next = { ...prev };
+          for (const cid of keys) {
+            const st = prev[cid];
+            const takeCount = doc.clips?.[cid]?.takes?.length || 0;
+            const prevCount = batchInitialCountsRef.current[cid] ?? 0;
+            const landedNewTake = takeCount > prevCount;
+            if (st.status === "failed" && (landedNewTake || (!batchRunningRef.current && takeCount > 0))) {
+              next[cid] = { status: "done" };
+              changed = true;
+            }
+          }
+          if (!changed) return prev;
+          if (Object.values(next).every(item => item.status === "done")) {
+            setLocalError(err => (err.includes("批量出片") || err.includes("还没有确认") ? "" : err));
+          }
+          return next;
+        });
       }
     } catch { /* ignore */ }
   }, [readState]);
+
+  useEffect(() => {
+    setBatchClipStates({});
+    batchInitialCountsRef.current = {};
+  }, [selectedVideoKey]);
 
   useEffect(() => {
     if (selectedVideoKey && !creatingVideo) {
@@ -630,6 +658,10 @@ export function UgcCommerceWorkspace({
     try {
       const ok = await runAction(action, inputValues, label);
       if (ok) {
+        if (action === "produce_clip" && typeof inputValues.clip_id === "string" && inputValues.clip_id) {
+          const doneCid = inputValues.clip_id;
+          setBatchClipStates(prev => (prev[doneCid] ? { ...prev, [doneCid]: { status: "done" } } : prev));
+        }
         setLocalNotice(`${label}已完成`);
         await refreshSummary();
         if (selectedCreatorKey && !creatingCreator) {
@@ -712,13 +744,14 @@ export function UgcCommerceWorkspace({
     }
     setLocalError("");
     setLocalNotice("");
-
     const initialCounts: Record<string, number> = {};
     const initialStates: Record<string, { status: "queued" | "running" | "retrying" | "done" | "failed"; error?: string }> = {};
     for (const cid of targets) {
       initialCounts[cid] = videoDoc.clips?.[cid]?.takes?.length || 0;
       initialStates[cid] = { status: "queued" };
     }
+    batchRunningRef.current = true;
+    batchInitialCountsRef.current = initialCounts;
     setBatchClipStates(initialStates);
 
     const productId = videoDoc.productId;
@@ -728,16 +761,6 @@ export function UgcCommerceWorkspace({
     const failed = new Map<string, string>();
     const CONCURRENCY = Math.min(3, targets.length);
     let cursor = 0;
-
-    // 错峰串行提交 POST，避免单槽位 run_stage 锁冲突，服务端仍并行执行多个镜头。
-    let submitGate: Promise<void> = Promise.resolve();
-    function enqueueSubmit<T>(fn: () => Promise<T>): Promise<T> {
-      const run = submitGate.then(async () => {
-        await new Promise(r => setTimeout(r, 150));
-      });
-      submitGate = run.catch(() => undefined);
-      return run.then(fn);
-    }
 
     async function checkClipLandedOnServer(cid: string): Promise<boolean> {
       if (!vKey) return false;
@@ -760,18 +783,19 @@ export function UgcCommerceWorkspace({
           updateBusyLabel();
         }
         try {
-          const ok = await enqueueSubmit(() => runAction("produce_clip", {
+          // UserPortal.runAction 内置 POST /runs 严格互斥锁：自动等待上一镜提交释放槽位后立即并行轮询。
+          const ok = await runAction("produce_clip", {
             product_id: productId,
             video_no: videoNo,
             clip_id: cid,
             video_resolution: vResolution,
             ref_weight: vRefWeight,
-          }, `出片 ${cid}${attempt === 1 ? "（自动重试）" : ""}`));
+          }, `出片 ${cid}${attempt === 1 ? "（自动重试）" : ""}`);
           if (ok) {
             done.add(cid);
             setBatchClipStates(prev => ({ ...prev, [cid]: { status: "done" } }));
             updateBusyLabel();
-            if (vKey) void reloadVideoDoc(vKey);
+            if (vKey) await reloadVideoDoc(vKey);
             return;
           }
           throw new Error("未确认完成");
@@ -781,7 +805,7 @@ export function UgcCommerceWorkspace({
             done.add(cid);
             setBatchClipStates(prev => ({ ...prev, [cid]: { status: "done" } }));
             updateBusyLabel();
-            if (vKey) void reloadVideoDoc(vKey);
+            if (vKey) await reloadVideoDoc(vKey);
             return;
           }
           const msg = (err as Error).message || "失败";
@@ -804,6 +828,19 @@ export function UgcCommerceWorkspace({
         }
       });
       await Promise.all(workers);
+      // 最终核对：若仍有标记失败的镜头，再查一次服务端状态，防止晚到落地导致「成功了还显示失败」。
+      if (vKey && failed.size > 0) {
+        const finalState = await readState<VideoDoc>(vKey).catch(() => null);
+        const finalClips = finalState?.value?.clips || {};
+        for (const cid of Array.from(failed.keys())) {
+          const count = finalClips[cid]?.takes?.length || 0;
+          if (count > (initialCounts[cid] || 0)) {
+            failed.delete(cid);
+            done.add(cid);
+            setBatchClipStates(prev => ({ ...prev, [cid]: { status: "done" } }));
+          }
+        }
+      }
       await refreshSummary();
       if (vKey) {
         await reloadVideoDoc(vKey);
@@ -815,6 +852,7 @@ export function UgcCommerceWorkspace({
         setLocalNotice(`整条并行批量出片全部完成（共 ${done.size}/${targets.length} 镜）`);
       }
     } finally {
+      batchRunningRef.current = false;
       setActionBusy("");
     }
   }
@@ -2142,18 +2180,24 @@ export function UgcCommerceWorkspace({
                                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                                         <strong>{cid} · {clip.durationSeconds || 5}s</strong>
                                         <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
-                                          {batchClipStates[cid] && (
-                                            <span
-                                              className={"ugc-tag" + (batchClipStates[cid].status === "done" ? " is-accent" : "")}
-                                              title={batchClipStates[cid].error || ""}
-                                            >
-                                              {batchClipStates[cid].status === "queued" ? "排队中"
-                                                : batchClipStates[cid].status === "running" ? "生成中…"
-                                                : batchClipStates[cid].status === "retrying" ? "重试中…"
-                                                : batchClipStates[cid].status === "done" ? "已完成"
-                                                : "失败"}
-                                            </span>
-                                          )}
+                                          {batchClipStates[cid] && (() => {
+                                            const rawStatus = batchClipStates[cid].status;
+                                            const effectiveStatus = rawStatus === "failed" && !actionBusy && Boolean(activeTake)
+                                              ? "done"
+                                              : rawStatus;
+                                            return (
+                                              <span
+                                                className={"ugc-tag" + (effectiveStatus === "done" ? " is-accent" : "")}
+                                                title={effectiveStatus === "failed" ? (batchClipStates[cid].error || "") : ""}
+                                              >
+                                                {effectiveStatus === "queued" ? "排队中"
+                                                  : effectiveStatus === "running" ? "生成中…"
+                                                  : effectiveStatus === "retrying" ? "重试中…"
+                                                  : effectiveStatus === "done" ? "已完成"
+                                                  : "失败"}
+                                              </span>
+                                            );
+                                          })()}
                                           {(activeTake?.isUpscaled || activeTake?.isInterpolated || activeTake?.upscaledFrom) && (
                                             <span className="ugc-tag is-accent">
                                               {activeTake.isUpscaled && activeTake.isInterpolated
