@@ -6,7 +6,7 @@
  * 口播声音规则：默认跟随所选全局人物（人物带参考音色 -> audio="generate" + audio_reference；
  * 无参考音色 -> audio="generate" H3 原生默认声音；B-roll 默认 audio="none" 静音出片）。
  */
-import { buildI2vRefPrompt, resolveClipAudioPlan } from "../prompts.mjs";
+import { buildI2vRefPrompt, normalizeRefWeight, resolveClipAudioPlan } from "../prompts.mjs";
 import {
   makeTakeId,
   mediaUrlOf,
@@ -154,6 +154,7 @@ export async function produceClip({ framework, inputs, log }) {
 
   // 3. 拼装首帧 + 参考图 + 提示词
   const { refs, creatorRefIndex, productRefIndices } = collectI2vReferences(bundle.creator, bundle.product, clip);
+  const refWeight = normalizeRefWeight(inputs.ref_weight || bundle.video.refWeight || "high");
   const prompt = buildI2vRefPrompt({
     creator: bundle.creator,
     product: bundle.product,
@@ -162,6 +163,7 @@ export async function produceClip({ framework, inputs, log }) {
     audioPlan,
     creatorRefIndex,
     productRefIndices,
+    refWeight,
     directorNotes: String(inputs.director_notes || "").trim(),
   });
   const dims = ratioToDimensions(inputs.ratio || bundle.video.ratio || "9:16");
@@ -245,21 +247,35 @@ export async function produceClip({ framework, inputs, log }) {
     productionRoute: "first_frame_refs",
     audioModeUsed: audioPlan.effectiveMode,
     voiceSource: audioPlan.voiceSource,
-    firstFrameUsed: firstFrame,
-    refCount: refs.length,
     prompt,
+    refWeight,
     sceneRunId: vidRes.runId,
-    ...(previewFrames ? { previewFrames } : {}),
+    generationInput: {
+      model: "video_ref2va",
+      prompt,
+      firstFrame: mediaUrlOf(firstFrame),
+      refImages: refs.map(mediaUrlOf).filter(Boolean),
+      params: {
+        ratio: dims.ratio,
+        resolution: resSpec.label,
+        mp: resSpec.mp,
+        durationSeconds: seconds,
+        audioMode: audioPlan.effectiveMode,
+        refWeight,
+      },
+    },
     ...(lastFrame ? { lastFrame } : {}),
     ...(contactSheet ? { contactSheet } : {}),
     ...(openingSheet ? { openingSheet } : {}),
     ...(qcReport ? { qc: qcReport } : {}),
     createdAt: new Date().toISOString(),
-    createdAt: new Date().toISOString(),
   });
   clip.activeTakeId = takeId;
   if (inputs.video_resolution) {
     bundle.video.outputResolution = resSpec.resolution;
+  }
+  if (inputs.ref_weight) {
+    bundle.video.refWeight = refWeight;
   }
   await saveDocCas(framework, bundle.vKey, bundle.video, bundle.vLoaded.revision);
   const videoSummary = summarizeVideo(bundle.video, {
@@ -313,37 +329,46 @@ export async function renderVideoBatch({ framework, inputs, log }) {
   }
 
   const results = [];
+  const failedClips = [];
   const skipped = [];
   const videos = [];
   for (const cid of targetIds) {
-    const clip = bundle.video.clips?.[cid];
+    const freshBundle = await loadVideoBundle(framework, inputs);
+    const clip = freshBundle.video.clips?.[cid];
     if (!clip) {
-      throw new Error(`视频 ${bundle.productId}/${bundle.videoNo} 不存在镜头：${cid}`);
+      failedClips.push({ clipId: cid, error: `视频 ${freshBundle.productId}/${freshBundle.videoNo} 不存在镜头：${cid}` });
+      continue;
     }
     if (onlyMissing && resolveActiveClipTake(clip)) {
       skipped.push(cid);
       continue;
     }
-    const res = await produceClip({
-      framework,
-      inputs: {
-        ...inputs,
-        clip_id: cid,
-        visual_brief: undefined,
-        spoken_line: undefined,
-        duration_seconds: undefined,
-      },
-      log,
-    });
-    results.push({
-      clipId: cid,
-      takeId: res.outputs.takeId || null,
-      dryRun: Boolean(res.outputs.dryRun),
-      audioModeUsed: res.outputs.receipt?.audioModeUsed || res.outputs.audioPlan?.effectiveMode || null,
-      voiceSource: res.outputs.receipt?.voiceSource || res.outputs.audioPlan?.voiceSource || null,
-      previewUrl: res.outputs.previewUrl || "",
-    });
-    if (res.outputs.video) videos.push(res.outputs.video);
+    try {
+      const res = await produceClip({
+        framework,
+        inputs: {
+          ...inputs,
+          clip_id: cid,
+          visual_brief: undefined,
+          spoken_line: undefined,
+          duration_seconds: undefined,
+        },
+        log,
+      });
+      results.push({
+        clipId: cid,
+        takeId: res.outputs.takeId || null,
+        dryRun: Boolean(res.outputs.dryRun),
+        audioModeUsed: res.outputs.receipt?.audioModeUsed || res.outputs.audioPlan?.effectiveMode || null,
+        voiceSource: res.outputs.receipt?.voiceSource || res.outputs.audioPlan?.voiceSource || null,
+        previewUrl: res.outputs.previewUrl || "",
+      });
+      if (res.outputs.video) videos.push(res.outputs.video);
+    } catch (clipErr) {
+      const msg = String(clipErr?.message ?? clipErr);
+      log?.("warn", `批量出片镜头 ${cid} 失败，继续处理剩余镜头`, { clipId: cid, error: msg });
+      failedClips.push({ clipId: cid, error: msg });
+    }
   }
 
   return {
@@ -352,8 +377,10 @@ export async function renderVideoBatch({ framework, inputs, log }) {
       productId: bundle.productId,
       videoNo: bundle.videoNo,
       renderedCount: results.length,
+      failedCount: failedClips.length,
       skippedClipIds: skipped,
       results,
+      failedClips,
       videos,
     },
   };

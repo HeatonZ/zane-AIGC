@@ -3,7 +3,7 @@
  *
  * 一个商品建一次档，沉淀多角度实拍参考图与外观硬约束，下面可挂任意多条 30 秒带货视频。
  */
-import { buildProductAnchorPrompt } from "../prompts.mjs";
+import { buildProductAnchorPrompt, PRODUCT_ANGLE_PRESETS } from "../prompts.mjs";
 import {
   makeTakeId,
   mediaUrlOf,
@@ -167,55 +167,98 @@ export async function generateProductAnchor({ framework, inputs, log }) {
     product.appearanceLock = String(inputs.appearance_lock).trim();
   }
 
-  const prompt = buildProductAnchorPrompt({
-    product,
-    extraPrompt: String(inputs.director_notes || inputs.visual_brief || "").trim(),
-  });
+  const rawAngles = inputs.angles !== undefined
+    ? (Array.isArray(inputs.angles)
+      ? inputs.angles
+      : String(inputs.angles || "").trim().startsWith("[")
+        ? parseJsonArray(inputs.angles, "angles")
+        : String(inputs.angles || "").split(",").map((s) => s.trim()).filter(Boolean))
+    : [];
+  const validAngles = rawAngles
+    .map((a) => String(a || "").trim().toLowerCase())
+    .filter((a) => Boolean(PRODUCT_ANGLE_PRESETS[a]));
+  const angleQueue = validAngles.length ? validAngles : [""];
+
   const dims = ratioToDimensions(inputs.ratio || "3:4");
   const uploadedRefs = normalizeMediaList(inputs.product_images);
   const existingRefs = uploadedRefs.length ? uploadedRefs : product.referenceImages.slice(0, 2);
-  const imageInputs = {
-    prompt,
-    ratio: dims.ratio,
-    mp: String(inputs.image_mp || "1"),
-    ...(existingRefs.length ? { images: existingRefs } : {}),
-  };
+  const extraPrompt = String(inputs.director_notes || inputs.visual_brief || "").trim();
+  const imageMp = String(inputs.image_mp || "1");
 
   if (inputs.dry_run === true) {
+    const previews = angleQueue.map((angle) => {
+      const prompt = buildProductAnchorPrompt({ product, angle, extraPrompt });
+      return {
+        angle: angle || "default",
+        angleLabel: PRODUCT_ANGLE_PRESETS[angle]?.label || "标准视角",
+        prompt,
+        imageInputsPreview: {
+          prompt,
+          ratio: dims.ratio,
+          mp: imageMp,
+          ...(existingRefs.length ? { images: existingRefs } : {}),
+        },
+      };
+    });
     return {
       outputs: {
         action: "generate_product_anchor",
         dryRun: true,
         productId: product.productId,
-        prompt,
-        imageInputsPreview: imageInputs,
+        prompt: previews[0].prompt,
+        imageInputsPreview: previews[0].imageInputsPreview,
+        previews,
       },
     };
   }
 
-  const imgRes = await runImageScene(framework, {
-    inputValues: imageInputs,
-    title: `商品锚点 · ${product.name || product.productId}`,
-    log,
-  });
-  const generatedImage = imgRes.media[0];
-  const takeId = makeTakeId("panc");
-  const take = {
-    takeId,
-    image: generatedImage,
-    source: "generated",
-    prompt,
-    sceneRunId: imgRes.runId,
-    createdAt: new Date().toISOString(),
-  };
-  product.anchorTakes.push(take);
+  const createdTakes = [];
+  for (const angle of angleQueue) {
+    const anglePreset = PRODUCT_ANGLE_PRESETS[angle] || null;
+    const prompt = buildProductAnchorPrompt({ product, angle, extraPrompt });
+    const imageInputs = {
+      prompt,
+      ratio: dims.ratio,
+      mp: imageMp,
+      ...(existingRefs.length ? { images: existingRefs } : {}),
+    };
+    const imgRes = await runImageScene(framework, {
+      inputValues: imageInputs,
+      title: `商品锚点${anglePreset ? `(${anglePreset.label})` : ""} · ${product.name || product.productId}`,
+      log,
+    });
+    const generatedImage = imgRes.media[0];
+    const takeId = makeTakeId("panc");
+    const take = {
+      takeId,
+      image: generatedImage,
+      angle: angle || "default",
+      angleLabel: anglePreset?.label || "标准视角",
+      source: "generated",
+      prompt,
+      sceneRunId: imgRes.runId,
+      generationInput: {
+        model: "image_generation",
+        prompt,
+        refImages: existingRefs.map(mediaUrlOf).filter(Boolean),
+        params: {
+          ratio: dims.ratio,
+          mp: imageMp,
+          angle: angle || "default",
+        },
+      },
+      createdAt: new Date().toISOString(),
+    };
+    product.anchorTakes.push(take);
+    createdTakes.push(take);
 
-  if (inputs.auto_lock === true) {
-    const id = mediaIdentity(generatedImage);
-    product.referenceImages = [
-      generatedImage,
-      ...product.referenceImages.filter((r) => mediaIdentity(r) !== id),
-    ];
+    if (inputs.auto_lock === true) {
+      const id = mediaIdentity(generatedImage);
+      product.referenceImages = [
+        generatedImage,
+        ...product.referenceImages.filter((r) => mediaIdentity(r) !== id),
+      ];
+    }
   }
 
   await saveDocCas(framework, key, product, loaded.revision);
@@ -225,7 +268,8 @@ export async function generateProductAnchor({ framework, inputs, log }) {
 
   log?.("info", "已生成商品锚点图", {
     productId: product.productId,
-    takeId,
+    count: createdTakes.length,
+    takeIds: createdTakes.map((t) => t.takeId),
     anchorTakeCount: product.anchorTakes.length,
     refCount: product.referenceImages.length,
   });
@@ -234,8 +278,10 @@ export async function generateProductAnchor({ framework, inputs, log }) {
     outputs: {
       action: "generate_product_anchor",
       productId: product.productId,
-      takeId,
-      anchorImage: generatedImage,
+      takeId: createdTakes[0]?.takeId || null,
+      anchorImage: createdTakes[0]?.image || null,
+      anchorImages: createdTakes.map((t) => t.image),
+      takes: createdTakes,
       product: summarizeProduct(product),
       productDoc: product,
     },
@@ -277,7 +323,20 @@ export async function lockProductImage({ framework, inputs, log }) {
     product.referenceImages.unshift(picked);
   } else {
     let targetImages = [];
-    if (inputs.take_id) {
+    const batchTakeIds = inputs.take_ids !== undefined
+      ? (Array.isArray(inputs.take_ids) ? inputs.take_ids : parseJsonArray(inputs.take_ids, "take_ids"))
+          .map((x) => String(x || "").trim())
+          .filter(Boolean)
+      : [];
+    if (batchTakeIds.length) {
+      for (const tid of batchTakeIds) {
+        const hit = product.anchorTakes.find((t) => t.takeId === tid);
+        if (hit?.image) targetImages.push(hit.image);
+      }
+      if (!targetImages.length) {
+        throw new Error("未找到任何匹配的商品锚点图 take_ids");
+      }
+    } else if (inputs.take_id) {
       const takeId = String(inputs.take_id).trim();
       const hit = product.anchorTakes.find((t) => t.takeId === takeId);
       if (!hit || !hit.image) {
@@ -288,7 +347,7 @@ export async function lockProductImage({ framework, inputs, log }) {
       targetImages = normalizeMediaList(inputs.product_images);
     }
     if (!targetImages.length) {
-      throw new Error("锁定商品图需要提供 take_id 或 product_images");
+      throw new Error("锁定商品图需要提供 take_id / take_ids 或 product_images");
     }
 
     if (mode === "replace") {

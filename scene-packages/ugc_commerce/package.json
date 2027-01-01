@@ -339,6 +339,30 @@
         "defaultValue": "1080p"
       },
       {
+        "key": "ref_weight",
+        "type": "select",
+        "label": "商品参考图权重（high=强锁定防漂移 / medium=平衡 / low=自然动作优先）",
+        "required": false,
+        "options": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "defaultValue": "high"
+      },
+      {
+        "key": "angles",
+        "type": "json",
+        "label": "商品多角度生成列表（可选 front / side / angle45 / handheld）",
+        "required": false
+      },
+      {
+        "key": "take_ids",
+        "type": "json",
+        "label": "批量锁定的商品锚点 takeId 列表",
+        "required": false
+      },
+      {
         "key": "video_mp",
         "type": "select",
         "label": "底层模型采样档位（兼容旧参数；优先使用 video_resolution）",
