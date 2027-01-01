@@ -44,17 +44,35 @@ export async function upscaleSegment({ framework, inputs, log, runId }) {
     throw new Error("请先完成该分段的视频生成，再执行后处理超分：" + segment);
   }
 
-  log("info", "开始分段视频补帧超分", { episode: label, segment });
+  let sourceVideo = record.files[0];
+  let interpolatedRunId = null;
+  if (inputs.target_fps) {
+    log("info", "开始分段视频补帧", { episode: label, segment, target_fps: Number(inputs.target_fps) });
+    const interpRes = await runBoundScene(framework, {
+      scene: "interpolate",
+      inputValues: {
+        video: [sourceVideo],
+        target_fps: Number(inputs.target_fps),
+      },
+      title: label + " " + segment + " 补帧",
+    });
+    const interpMedia = interpRes.get("result") || interpRes.get("interpolated") || interpRes.videos;
+    const interpList = Array.isArray(interpMedia) ? interpMedia : interpMedia ? [interpMedia] : [];
+    if (!interpList.length) throw new Error("视频补帧完成但未返回补帧视频");
+    sourceVideo = interpList[0];
+    interpolatedRunId = interpRes.runId;
+  }
+
+  log("info", "开始分段视频超分", { episode: label, segment });
   const res = await runBoundScene(framework, {
-    scene: "postproc",
+    scene: "upscale",
     inputValues: {
-      video: [record.files[0]],
-      ...(inputs.target_fps ? { target_fps: Number(inputs.target_fps) } : {}),
+      video: [sourceVideo],
     },
-    title: label + " " + segment + " 超分补帧",
+    title: label + " " + segment + (interpolatedRunId ? " 超分补帧" : " 超分"),
   });
 
-  const upscaled = res.get("upscaled") || res.videos;
+  const upscaled = res.get("result") || res.get("upscaled") || res.videos;
   const upscaledList = Array.isArray(upscaled) ? upscaled : upscaled ? [upscaled] : [];
   if (!upscaledList.length) throw new Error("视频后处理完成但未返回超分视频");
 

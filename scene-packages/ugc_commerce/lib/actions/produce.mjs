@@ -399,10 +399,9 @@ export async function upscaleClip({ framework, inputs, log }) {
   }
 
   const res = await runBoundScene(framework, {
-    scene: "postproc",
+    scene: "upscale",
     inputValues: {
       video: [active.video],
-      upscale: true,
     },
     title: `UGC 超分 · ${bundle.product.name} ${bundle.videoNo} ${clipId}`,
     expectType: "video_list",

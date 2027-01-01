@@ -32,8 +32,13 @@
         "versionId": "latest"
       },
       {
-        "key": "postproc",
-        "sceneId": "video_postproc",
+        "key": "upscale",
+        "sceneId": "video_upscale",
+        "versionId": "latest"
+      },
+      {
+        "key": "interpolate",
+        "sceneId": "video_interpolate",
         "versionId": "latest"
       }
     ],
