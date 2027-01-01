@@ -86,6 +86,12 @@ def spawn_detached(command: Sequence[str], *, cwd: Path) -> int:
             subprocess.CREATE_NEW_PROCESS_GROUP
             | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
+        # The launcher stub re-execs with the STARTUPINFO it inherited, so SW_HIDE also
+        # hides a console/window created further down the chain.
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = subprocess.SW_HIDE
+        kwargs["startupinfo"] = startupinfo
     else:
         kwargs["start_new_session"] = True
     proc = subprocess.Popen(list(command), **kwargs)  # type: ignore[arg-type]

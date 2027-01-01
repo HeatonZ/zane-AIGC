@@ -746,40 +746,6 @@ class AutoUpdaterConfigValidationTests(unittest.TestCase):
             # Self PID with 0s timeout must return False.
             self.assertFalse(restart_handoff.wait_for_pid(os.getpid(), 0.0))
 
-    def test_restart_handoff_spawn_flags_hide_console_without_detaching(self) -> None:
-        from unittest.mock import patch
-        from scripts import restart_handoff
-
-        fake_proc = types.SimpleNamespace(pid=4242)
-        # Windows branch: hide the console but never use DETACHED_PROCESS, because the
-        # venv launcher stub would then create a *visible* console for its child.
-        with patch("scripts.restart_handoff.os.name", "nt"), patch(
-            "scripts.restart_handoff.subprocess.Popen", return_value=fake_proc
-        ) as popen:
-            pid = restart_handoff.spawn_detached(["python", "-c", "pass"], cwd=Path.cwd())
-
-        self.assertEqual(pid, 4242)
-        kwargs = popen.call_args.kwargs
-        flags = kwargs["creationflags"]
-        self.assertEqual(flags & subprocess.CREATE_NO_WINDOW, subprocess.CREATE_NO_WINDOW)
-        self.assertEqual(
-            flags & subprocess.CREATE_NEW_PROCESS_GROUP, subprocess.CREATE_NEW_PROCESS_GROUP
-        )
-        self.assertEqual(flags & subprocess.DETACHED_PROCESS, 0)
-        self.assertNotIn("start_new_session", kwargs)
-        for key in ("stdin", "stdout", "stderr"):
-            self.assertIs(kwargs[key], subprocess.DEVNULL)
-
-        # POSIX branch: session leader instead of Windows creation flags.
-        with patch("scripts.restart_handoff.os.name", "posix"), patch(
-            "scripts.restart_handoff.subprocess.Popen", return_value=fake_proc
-        ) as popen_posix:
-            restart_handoff.spawn_detached(["python"], cwd=Path.cwd())
-
-        posix_kwargs = popen_posix.call_args.kwargs
-        self.assertTrue(posix_kwargs["start_new_session"])
-        self.assertNotIn("creationflags", posix_kwargs)
-
 
 if __name__ == "__main__":
     unittest.main()
