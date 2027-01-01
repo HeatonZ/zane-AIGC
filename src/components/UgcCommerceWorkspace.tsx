@@ -54,6 +54,14 @@ interface ProductSummary {
   updatedAt?: string;
 }
 
+interface GenerationInputMeta {
+  model?: string;
+  prompt?: string;
+  firstFrame?: string;
+  refImages?: string[];
+  params?: Record<string, unknown>;
+}
+
 interface ProductDoc {
   productId: string;
   name: string;
@@ -62,7 +70,16 @@ interface ProductDoc {
   appearanceLock?: string;
   sellingPoints?: string[];
   referenceImages?: Array<MediaLike | string>;
-  anchorTakes?: Array<{ takeId: string; image?: MediaLike | string; source?: string; prompt?: string; createdAt?: string }>;
+  anchorTakes?: Array<{
+    takeId: string;
+    image?: MediaLike | string;
+    angle?: string;
+    angleLabel?: string;
+    source?: string;
+    prompt?: string;
+    generationInput?: GenerationInputMeta;
+    createdAt?: string;
+  }>;
   videoNos?: string[];
 }
 
@@ -98,9 +115,23 @@ interface ClipDoc {
   spokenLine?: string;
   subtitleText?: string;
   audioMode?: string;
-  keyframeTakes?: Array<{ takeId: string; image?: MediaLike | string }>;
+  keyframeTakes?: Array<{
+    takeId: string;
+    image?: MediaLike | string;
+    prompt?: string;
+    generationInput?: GenerationInputMeta;
+    createdAt?: string;
+  }>;
   activeKeyframeTakeId?: string | null;
-  takes?: Array<{ takeId: string; video?: MediaLike | string; durationSeconds?: number }>;
+  takes?: Array<{
+    takeId: string;
+    video?: MediaLike | string;
+    durationSeconds?: number;
+    prompt?: string;
+    refWeight?: string;
+    generationInput?: GenerationInputMeta;
+    createdAt?: string;
+  }>;
   activeTakeId?: string | null;
 }
 
@@ -123,6 +154,7 @@ interface VideoDoc {
   setting?: string;
   ratio?: string;
   outputResolution?: string;
+  refWeight?: string;
   mergedResolution?: {
     resolution?: string;
     label?: string;
@@ -314,7 +346,7 @@ export function UgcCommerceWorkspace({
   const [pSellingPoints, setPSellingPoints] = useState("");
   const [pImageUploads, setPImageUploads] = useState<unknown[]>([]);
   const [pAnchorNotes, setPAnchorNotes] = useState("");
-
+  const [selectedAnchorIds, setSelectedAnchorIds] = useState<string[]>([]);
   // Video form (create / edit)
   const [vNo, setVNo] = useState("v01");
   const [vTitle, setVTitle] = useState("");
@@ -324,6 +356,7 @@ export function UgcCommerceWorkspace({
   const [vRatio, setVRatio] = useState("9:16");
   const [vTargetSec, setVTargetSec] = useState(24);
   const [vResolution, setVResolution] = useState("1080p");
+  const [vRefWeight, setVRefWeight] = useState("high");
   const [vClipsJson, setVClipsJson] = useState("");
 
   // BGM form
@@ -481,6 +514,7 @@ export function UgcCommerceWorkspace({
         setVSetting(doc.setting || "");
         setVRatio(doc.ratio || "9:16");
         setVResolution(normalizeUiResolution(doc.outputResolution));
+        setVRefWeight(doc.refWeight === "low" || doc.refWeight === "medium" ? doc.refWeight : "high");
         setVTargetSec(Number(doc.targetSeconds || 24));
         setBgmEnabled(doc.bgmEnabled !== false);
         const sc = doc.subtitleConfig || {};
@@ -572,6 +606,103 @@ export function UgcCommerceWorkspace({
       }
     } catch (e) {
       setLocalError((e as Error).message || `${label}失败`);
+    } finally {
+      setActionBusy("");
+    }
+  }
+
+  async function handleGenerateMultiAngleAnchors() {
+    if (!selectedProductSummary) return;
+    const angles: Array<{ key: string; label: string }> = [
+      { key: "front", label: "正面平视" },
+      { key: "side", label: "侧面轮廓" },
+      { key: "angle45", label: "45° 斜拍" },
+      { key: "handheld", label: "手持特写" },
+    ];
+    setLocalError("");
+    setLocalNotice("");
+    const done: string[] = [];
+    const failed: string[] = [];
+    try {
+      for (let i = 0; i < angles.length; i += 1) {
+        const a = angles[i];
+        setActionBusy(`生成多角度商品图 (${i + 1}/${angles.length}) · ${a.label}`);
+        try {
+          const ok = await runAction("generate_product_anchor", {
+            product_id: selectedProductSummary.productId,
+            angles: [a.key],
+            ...(pAnchorNotes.trim() ? { director_notes: pAnchorNotes.trim() } : {}),
+          }, `生成商品图（${a.label}）`);
+          if (ok) {
+            done.push(a.label);
+            if (selectedProductKey) {
+              const r = await readState<ProductDoc>(selectedProductKey).catch(() => null);
+              if (r?.value) setProductDoc(r.value);
+            }
+          } else {
+            failed.push(a.label);
+          }
+        } catch (err) {
+          failed.push(`${a.label}(${(err as Error).message || "失败"})`);
+        }
+      }
+      await refreshSummary();
+      if (failed.length) {
+        setLocalError(`多角度商品图完成 ${done.length} 张，失败 ${failed.length} 张：${failed.join("、")}`);
+      } else {
+        setLocalNotice(`已生成 ${done.length} 张多角度商品候选图，请勾选满意角度后点击「批量锁定已选」`);
+      }
+    } finally {
+      setActionBusy("");
+    }
+  }
+
+  async function handleBatchRenderClips() {
+    if (!videoDoc) return;
+    const order = videoDoc.clipOrder || Object.keys(videoDoc.clips || {});
+    const missing = order.filter(cid => {
+      const c = videoDoc.clips?.[cid];
+      return c && !(Array.isArray(c.takes) && c.takes.length > 0);
+    });
+    const targets = missing.length ? missing : order;
+    if (!targets.length) {
+      setLocalError("当前视频没有可出片的镜头，请先配置镜头表");
+      return;
+    }
+    setLocalError("");
+    setLocalNotice("");
+    const done: string[] = [];
+    const failed: string[] = [];
+    try {
+      for (let i = 0; i < targets.length; i += 1) {
+        const cid = targets[i];
+        setActionBusy(`批量出片 (${i + 1}/${targets.length}) · ${cid}`);
+        try {
+          const ok = await runAction("produce_clip", {
+            product_id: videoDoc.productId,
+            video_no: videoDoc.videoNo,
+            clip_id: cid,
+            video_resolution: vResolution,
+            ref_weight: vRefWeight,
+          }, `出片 ${cid} (${i + 1}/${targets.length})`);
+          if (ok) {
+            done.push(cid);
+          } else {
+            failed.push(cid);
+          }
+        } catch (err) {
+          failed.push(`${cid}(${(err as Error).message || "失败"})`);
+        }
+        await refreshSummary();
+        if (selectedVideoKey) {
+          await reloadVideoDoc(selectedVideoKey);
+        }
+      }
+      if (failed.length) {
+        setLocalError(`批量出片完成 ${done.length}/${targets.length} 镜，失败：${failed.join("、")}（已完成镜头已自动保存，可单独重抽失败镜头）`);
+      } else {
+        setLocalNotice(`整条批量出片完成（共 ${done.length} 镜）`);
+      }
     } finally {
       setActionBusy("");
     }
@@ -1156,6 +1287,14 @@ export function UgcCommerceWorkspace({
                     >
                       <Sparkles size={14} /> AI 生成商品锚点图
                     </button>
+                    <button
+                      type="button"
+                      className="ugc-btn ugc-btn-sm"
+                      disabled={isBusy}
+                      onClick={() => void handleGenerateMultiAngleAnchors()}
+                    >
+                      <Sparkles size={14} /> 一键出 4 角度候选（正面/侧面/45°/手持）
+                    </button>
                     <label className="ugc-btn ugc-btn-sm" style={{ cursor: isBusy ? "not-allowed" : "pointer" }}>
                       <Upload size={14} /> 上传并锁定商品图
                       <input
@@ -1246,16 +1385,53 @@ export function UgcCommerceWorkspace({
                   {/* AI 生成的商品锚点候选图 */}
                   {Boolean(productDoc?.anchorTakes?.length) && (
                     <div>
-                      <h4 style={{ margin: "0 0 8px", fontSize: 13 }}>商品锚点候选图（点「保存为商品图」即可一键锁定）</h4>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+                        <h4 style={{ margin: 0, fontSize: 13 }}>商品锚点候选图（可勾选多张批量锁定，或单张点击保存）</h4>
+                        {selectedAnchorIds.length > 0 && (
+                          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                            <button
+                              type="button"
+                              className="ugc-btn ugc-btn-primary ugc-btn-sm"
+                              disabled={isBusy}
+                              onClick={() => void exec("lock_product_image", {
+                                product_id: selectedProductSummary.productId,
+                                take_ids: selectedAnchorIds,
+                                lock_mode: "append",
+                              }, `批量锁定 ${selectedAnchorIds.length} 张商品图`, () => setSelectedAnchorIds([]))}
+                            >
+                              <Lock size={12} /> 批量锁定已选 ({selectedAnchorIds.length})
+                            </button>
+                            <button
+                              type="button"
+                              className="ugc-btn ugc-btn-sm"
+                              onClick={() => setSelectedAnchorIds([])}
+                            >
+                              清空勾选
+                            </button>
+                          </div>
+                        )}
+                      </div>
                       <div className="ugc-media-grid">
                         {[...(productDoc?.anchorTakes || [])].reverse().map((t, revIdx) => {
                           const url = mediaUrl(t.image);
                           const isLocked = Boolean(url && (productDoc?.referenceImages || []).some(r => mediaUrl(r) === url));
+                          const isChecked = selectedAnchorIds.includes(t.takeId);
                           return (
                             <div key={t.takeId} className={"ugc-media-card" + (isLocked ? " is-active" : "")}>
                               {url && <img src={url} alt={`商品锚点 ${t.takeId}`} />}
                               <div className="ugc-media-foot" style={{ flexWrap: "wrap", gap: 4 }}>
-                                <span>{isLocked ? "已锁定" : `候选 #${(productDoc?.anchorTakes?.length || 0) - revIdx}`}</span>
+                                <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer", fontSize: 12 }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={e => {
+                                      setSelectedAnchorIds(prev => e.target.checked
+                                        ? [...prev, t.takeId]
+                                        : prev.filter(id => id !== t.takeId));
+                                    }}
+                                  />
+                                  <span>{t.angleLabel ? `${t.angleLabel} · ` : ""}{isLocked ? "已锁定" : `候选 #${(productDoc?.anchorTakes?.length || 0) - revIdx}`}</span>
+                                </label>
                                 <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                                   {url && (
                                     <a
@@ -1432,11 +1608,14 @@ export function UgcCommerceWorkspace({
                       ) : (
                         <>
                           {/* 成片预览与下载 */}
-                          {mediaUrl(videoDoc.mergedFile) && (
+                          {mediaUrl(videoDoc.mergedFile) && (() => {
+                            const plannedSec = Math.round((videoDoc.clipOrder || []).reduce((s, cid) => s + Number(videoDoc.clips?.[cid]?.durationSeconds || 0), 0) * 10) / 10;
+                            const actualSec = plannedSec > 0 ? plannedSec : Number(videoDoc.targetSeconds || 0);
+                            return (
                             <div className="ugc-merged-box">
                               <video src={mediaUrl(videoDoc.mergedFile)} controls playsInline preload="metadata" />
                               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                                <div style={{ fontSize: 15, fontWeight: 700 }}>30 秒成片已合成</div>
+                                <div style={{ fontSize: 15, fontWeight: 700 }}>{actualSec ? `${actualSec} 秒成片已合成` : "成片已合成"}</div>
                                 <div className="ugc-card-sub">
                                   合成时间：{formatTime(videoDoc.mergedAt)} · 镜头数：{(videoDoc.mergedClips || []).length}
                                 </div>
@@ -1477,9 +1656,8 @@ export function UgcCommerceWorkspace({
                                 </div>
                               </div>
                             </div>
-                          )}
-
-                          {/* 视频配置与一键提交栏 */}
+                            );
+                          })()}
                           <div className="ugc-form-grid">
                             <div className="ugc-field">
                               <label>视频标题</label>
@@ -1507,6 +1685,14 @@ export function UgcCommerceWorkspace({
                               </select>
                             </div>
                             <div className="ugc-field">
+                              <label>商品参考图权重</label>
+                              <select className="ugc-select" value={vRefWeight} onChange={e => setVRefWeight(e.target.value)}>
+                                <option value="high">高（强锁定商品外观，推荐）</option>
+                                <option value="medium">中（平衡还原与动作自然）</option>
+                                <option value="low">低（优先动作流畅）</option>
+                              </select>
+                            </div>
+                            <div className="ugc-field">
                               <label>开头钩子</label>
                               <input className="ugc-input" value={vHook} onChange={e => setVHook(e.target.value)} />
                             </div>
@@ -1524,6 +1710,7 @@ export function UgcCommerceWorkspace({
                                 creator_id: vCreatorId,
                                 hook_angle: vHook.trim(),
                                 video_resolution: vResolution,
+                                ref_weight: vRefWeight,
                               }, "保存视频配置")}
                             >
                               保存配置
@@ -1543,23 +1730,23 @@ export function UgcCommerceWorkspace({
                               type="button"
                               className="ugc-btn ugc-btn-primary"
                               disabled={isBusy}
-                              onClick={() => void exec("render_video", {
-                                product_id: videoDoc.productId,
-                                video_no: videoDoc.videoNo,
-                                video_resolution: vResolution,
-                              }, "提交批量出片")}
+                              onClick={() => void handleBatchRenderClips()}
                             >
-                              <Film size={14} /> 整条批量出片
+                              <Film size={14} /> 整条逐镜批量出片
                             </button>
                             <button
                               type="button"
                               className="ugc-btn ugc-btn-primary"
                               disabled={isBusy}
-                              onClick={() => void exec("assemble_video", {
-                                product_id: videoDoc.productId,
-                                video_no: videoDoc.videoNo,
-                                video_resolution: vResolution,
-                              }, "合成 30 秒成片")}
+                              onClick={() => {
+                                const plannedSec = Math.round((videoDoc.clipOrder || []).reduce((s, cid) => s + Number(videoDoc.clips?.[cid]?.durationSeconds || 0), 0) * 10) / 10;
+                                const secLabel = plannedSec > 0 ? `${plannedSec} 秒` : "";
+                                void exec("assemble_video", {
+                                  product_id: videoDoc.productId,
+                                  video_no: videoDoc.videoNo,
+                                  video_resolution: vResolution,
+                                }, `合成${secLabel}成片`);
+                              }}
                             >
                               合成成片 MP4
                             </button>
@@ -1612,6 +1799,7 @@ export function UgcCommerceWorkspace({
                                             video_no: videoDoc.videoNo,
                                             clip_id: cid,
                                             video_resolution: vResolution,
+                                            ref_weight: vRefWeight,
                                           }, `生成 ${cid} 视频`)}
                                         >
                                           出本镜
@@ -1643,6 +1831,41 @@ export function UgcCommerceWorkspace({
                                           </a>
                                         )}
                                       </div>
+                                      {(activeTake?.generationInput || activeKf?.generationInput) && (
+                                        <details style={{ fontSize: 12, marginTop: 4 }}>
+                                          <summary style={{ cursor: "pointer", color: "#94a3b8" }}>查看本次生成实际输入（模型/提示词/参考图/参数）</summary>
+                                          <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6, padding: 8, borderRadius: 8, background: "rgba(15,23,42,0.55)" }}>
+                                            {[
+                                              activeTake?.generationInput ? { label: "视频出片", meta: activeTake.generationInput } : null,
+                                              activeKf?.generationInput ? { label: "首帧生图", meta: activeKf.generationInput } : null,
+                                            ].filter(Boolean).map(entry => entry && (
+                                              <div key={entry.label} style={{ borderBottom: "1px solid rgba(255,255,255,0.06)", paddingBottom: 6 }}>
+                                                <div style={{ fontWeight: 600, marginBottom: 2 }}>
+                                                  {entry.label} · 模型：{entry.meta.model || "默认"}
+                                                </div>
+                                                {entry.meta.params && (
+                                                  <div style={{ color: "#94a3b8", fontSize: 11, marginBottom: 4 }}>
+                                                    参数：{JSON.stringify(entry.meta.params)}
+                                                  </div>
+                                                )}
+                                                {(entry.meta.firstFrame || (entry.meta.refImages && entry.meta.refImages.length > 0)) && (
+                                                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
+                                                    {entry.meta.firstFrame && (
+                                                      <img src={entry.meta.firstFrame} alt="首帧" title="首帧输入" style={{ width: 40, height: 54, objectFit: "cover", borderRadius: 4, border: "1px solid #38bdf8" }} />
+                                                    )}
+                                                    {(entry.meta.refImages || []).map((ru, rIdx) => (
+                                                      <img key={`${ru}-${rIdx}`} src={ru} alt={`参考图${rIdx + 1}`} title={`参考图 #${rIdx + 1}`} style={{ width: 40, height: 54, objectFit: "cover", borderRadius: 4 }} />
+                                                    ))}
+                                                  </div>
+                                                )}
+                                                {entry.meta.prompt && (
+                                                  <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 11, color: "#cbd5e1", maxHeight: 110, overflow: "auto" }}>{entry.meta.prompt}</pre>
+                                                )}
+                                              </div>
+                                            ))}
+                                          </div>
+                                        </details>
+                                      )}
                                       {Array.isArray(clip.takes) && clip.takes.length > 1 && (
                                         <div className="ugc-actions">
                                           <span className="ugc-card-sub" style={{ margin: 0 }}>选片：</span>
@@ -2174,6 +2397,87 @@ export function UgcCommerceWorkspace({
                           <RefreshCw size={13} /> 刷新列表
                         </button>
                       </div>
+
+                      {/* 最近生成输入溯源（模型 / 提示词 / 参考图 / 参数） */}
+                      {(() => {
+                        const auditItems: Array<{
+                          id: string;
+                          title: string;
+                          createdAt?: string;
+                          meta: GenerationInputMeta;
+                        }> = [];
+                        for (const t of productDoc?.anchorTakes || []) {
+                          if (t.generationInput) {
+                            auditItems.push({
+                              id: t.takeId,
+                              title: `商品锚点图 · ${t.angleLabel || "标准"} (${t.takeId})`,
+                              createdAt: t.createdAt,
+                              meta: t.generationInput,
+                            });
+                          }
+                        }
+                        for (const cid of videoDoc?.clipOrder || []) {
+                          const clip = videoDoc?.clips?.[cid];
+                          if (!clip) continue;
+                          for (const kf of clip.keyframeTakes || []) {
+                            if (kf.generationInput) {
+                              auditItems.push({
+                                id: kf.takeId,
+                                title: `${videoDoc?.videoNo} ${cid} 首帧 (${kf.takeId})`,
+                                createdAt: kf.createdAt,
+                                meta: kf.generationInput,
+                              });
+                            }
+                          }
+                          for (const tk of clip.takes || []) {
+                            if (tk.generationInput) {
+                              auditItems.push({
+                                id: tk.takeId,
+                                title: `${videoDoc?.videoNo} ${cid} 视频出片 (${tk.takeId})`,
+                                createdAt: tk.createdAt,
+                                meta: tk.generationInput,
+                              });
+                            }
+                          }
+                        }
+                        auditItems.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+                        if (!auditItems.length) return null;
+                        return (
+                          <div className="ugc-card" style={{ padding: 12 }}>
+                            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8 }}>
+                              最近生成实际输入溯源（共 {auditItems.length} 条 · 排查商品漂移）
+                            </div>
+                            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                              {auditItems.slice(0, 12).map(item => (
+                                <details key={item.id} style={{ fontSize: 12, padding: 8, borderRadius: 8, background: "rgba(15,23,42,0.45)" }}>
+                                  <summary style={{ cursor: "pointer", fontWeight: 600 }}>
+                                    {item.title} · 模型：{item.meta.model || "默认"} · {formatTime(item.createdAt)}
+                                  </summary>
+                                  <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 6 }}>
+                                    {item.meta.params && (
+                                      <div style={{ color: "#94a3b8", fontSize: 11 }}>参数：{JSON.stringify(item.meta.params)}</div>
+                                    )}
+                                    {(item.meta.firstFrame || (item.meta.refImages && item.meta.refImages.length > 0)) && (
+                                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                        {item.meta.firstFrame && (
+                                          <img src={item.meta.firstFrame} alt="首帧" title="首帧" style={{ width: 48, height: 64, objectFit: "cover", borderRadius: 4, border: "1px solid #38bdf8" }} />
+                                        )}
+                                        {(item.meta.refImages || []).map((ru, idx) => (
+                                          <img key={`${ru}-${idx}`} src={ru} alt={`参考图${idx + 1}`} title={`参考图 #${idx + 1}`} style={{ width: 48, height: 64, objectFit: "cover", borderRadius: 4 }} />
+                                        ))}
+                                      </div>
+                                    )}
+                                    {item.meta.prompt && (
+                                      <pre style={{ margin: 0, whiteSpace: "pre-wrap", fontSize: 11, color: "#cbd5e1", maxHeight: 160, overflow: "auto" }}>{item.meta.prompt}</pre>
+                                    )}
+                                  </div>
+                                </details>
+                              ))}
+                            </div>
+                          </div>
+                        );
+                      })()}
+
 
                       {!filteredRuns.length ? (
                         <div className="ugc-empty">暂无符合条件的运行记录。</div>

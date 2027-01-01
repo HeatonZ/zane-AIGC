@@ -659,4 +659,74 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     expect(asm.outputs.resolution.width).toBe(1440);
     expect(asm.outputs.resolution.height).toBe(2560);
   });
+  test("支持商品多角度一键出图、批量勾选锁定、i2v 参考权重与生成输入溯源", async () => {
+    const { framework, sceneCalls } = createMockFramework();
+    const pkg = createPackage(framework);
+
+    await pkg.run({
+      action: "upsert_product",
+      inputs: {
+        product_id: "serum_01",
+        product_name: "维C透亮精华液",
+        appearance_lock: "琥珀色滴管玻璃瓶，白色极简英文标签",
+      },
+    });
+
+    // 1. 多角度一次出 4 张候选图
+    const multi = await pkg.run({
+      action: "generate_product_anchor",
+      inputs: { product_id: "serum_01", angles: ["front", "side", "angle45", "handheld"] },
+    });
+    expect(multi.outputs.takes).toHaveLength(4);
+    expect(multi.outputs.takes[0].angleLabel).toBe("正面平视");
+    expect(multi.outputs.takes[3].angleLabel).toBe("手持特写");
+    expect(multi.outputs.takes[0].generationInput.model).toBe("image_generation");
+
+    // 2. 勾选 2 张批量锁定为商品图
+    const batchLock = await pkg.run({
+      action: "lock_product_image",
+      inputs: {
+        product_id: "serum_01",
+        take_ids: [multi.outputs.takes[0].takeId, multi.outputs.takes[2].takeId],
+        lock_mode: "append",
+      },
+    });
+    expect(batchLock.outputs.refCount).toBe(2);
+
+    // 3. 创建视频并验证关键帧引用锁定商品图 + i2v 参考权重与 <Picture N> 注入 + generationInput 溯源
+    await pkg.run({
+      action: "create_video",
+      inputs: {
+        product_id: "serum_01",
+        video_no: "v01",
+        ref_weight: "high",
+        clips: [
+          { clip_id: "c01", role: "hook", duration_seconds: 5, visual_brief: "手持展示精华液", spoken_line: "熬夜脸看过来" },
+          { clip_id: "c02", role: "cta", duration_seconds: 5, visual_brief: "再次展示瓶身", spoken_line: "点下方链接带走" },
+        ],
+      },
+    });
+
+    sceneCalls.length = 0;
+    const prod1 = await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "serum_01", video_no: "v01", clip_id: "c01", ref_weight: "medium" },
+    });
+    const kfCall = sceneCalls.find((c) => c.scene === "image");
+    expect(kfCall.inputValues.images).toHaveLength(2);
+    const vidCall = sceneCalls.find((c) => c.scene === "video");
+    expect(vidCall.inputValues.references).toHaveLength(2);
+    expect(vidCall.inputValues.prompt).toContain("<Picture 1>");
+    expect(vidCall.inputValues.prompt).toContain("权重：中（平衡）");
+    expect(prod1.outputs.takeId).toBeTruthy();
+
+    // 4. 批量出片仅补齐缺失镜 c02 并返回 failedCount=0
+    const batch = await pkg.run({
+      action: "render_video",
+      inputs: { product_id: "serum_01", video_no: "v01" },
+    });
+    expect(batch.outputs.skippedClipIds).toEqual(["c01"]);
+    expect(batch.outputs.renderedCount).toBe(1);
+    expect(batch.outputs.failedCount).toBe(0);
+  });
 });

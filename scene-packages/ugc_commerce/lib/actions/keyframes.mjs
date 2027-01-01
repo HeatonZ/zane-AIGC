@@ -117,13 +117,24 @@ export async function generateKeyframe({ framework, inputs, log }) {
   });
   const image = imgRes.media[0];
   const takeId = makeTakeId("kf");
-  if (!Array.isArray(clip.keyframeTakes)) clip.keyframeTakes = [];
   clip.keyframeTakes.push({
     takeId,
     image,
     prompt,
     refCount: refs.length,
     sceneRunId: imgRes.runId,
+    generationInput: {
+      model: "image_generation",
+      prompt,
+      refImages: refs.map(mediaUrlOf).filter(Boolean),
+      params: {
+        ratio: dims.ratio,
+        mp: imageInputs.mp,
+        refCount: refs.length,
+        productRefCount: productRefIndices.length,
+        hasCreatorRef: Boolean(creatorRefIndex),
+      },
+    },
     createdAt: new Date().toISOString(),
   });
   clip.activeKeyframeTakeId = takeId;

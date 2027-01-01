@@ -111,21 +111,54 @@ export function buildCreatorAnchorPrompt({ creator, extraPrompt = "" }) {
   if (extraPrompt) parts.push(`补充要求：${extraPrompt}`);
   return parts.join("\n");
 }
-export function buildProductAnchorPrompt({ product, extraPrompt = "" }) {
+
+export const PRODUCT_ANGLE_PRESETS = {
+  front: {
+    key: "front",
+    label: "正面平视",
+    directive: "拍摄角度：正前方平视机位，商品正面标签/Logo/结构完整居中面向镜头，左右对称清晰。",
+  },
+  side: {
+    key: "side",
+    label: "侧面轮廓",
+    directive: "拍摄角度：90° 正侧面平视机位，清晰展示商品厚度、侧面弧线、握柄或接口轮廓细节。",
+  },
+  angle45: {
+    key: "angle45",
+    label: "45° 斜拍",
+    directive: "拍摄角度：前侧 45° 立体三分角微俯拍，同时展示商品正面标签与侧面立体厚度质感。",
+  },
+  handheld: {
+    key: "handheld",
+    label: "手持特写",
+    directive: "拍摄角度：真实自然人手轻握商品近景特写（仅入镜手部与商品，不露人脸），真实呈现商品握持比例与日常使用感，五指自然无变形。",
+  },
+};
+
+export function normalizeRefWeight(raw) {
+  const v = String(raw || "").trim().toLowerCase();
+  if (v === "low" || v === "medium" || v === "high") return v;
+  return "high";
+}
+
+export function buildProductAnchorPrompt({ product, angle = "", extraPrompt = "" }) {
+  const anglePreset = PRODUCT_ANGLE_PRESETS[String(angle || "").trim().toLowerCase()] || null;
   const parts = [
     `真实手机高清商品实拍参考图：${product.name || product.productId}。`,
     product.brand ? `品牌：${product.brand}` : "",
     product.category ? `品类：${product.category}` : "",
+    anglePreset ? anglePreset.directive : "",
     product.appearanceLock
       ? `商品外观硬约束（必须严格还原结构、配色、材质与标签细节）：${product.appearanceLock}`
       : "清晰展示商品完整主体、材质质感与细节结构，无变形与多余配件。",
-    "自然窗光室内桌面实拍，干净柔和浅色桌面背景，商品完整居中占画面 60%-75%，焦点锐利，颜色真实无滤镜。",
-    "严禁出现任何促销文字、价格标签、水印、拼图分格或人物遮挡。",
+    anglePreset?.key === "handheld"
+      ? "自然窗光居家环境浅景深实拍，焦点锐利在商品主体与标签上，颜色真实无滤镜。"
+      : "自然窗光室内桌面实拍，干净柔和浅色桌面背景，商品完整居中占画面 60%-75%，焦点锐利，颜色真实无滤镜。",
+    "严禁出现任何促销文字、价格标签、水印、拼图分格。",
   ].filter(Boolean);
   if (extraPrompt) parts.push(`补充要求：${extraPrompt}`);
   return parts.join("\n");
 }
-
 
 export function buildKeyframePrompt({
   creator,
@@ -180,7 +213,6 @@ export function buildKeyframePrompt({
   }
   if (product && clip.productInFrame !== false) {
     if (product.appearanceLock) {
-      parts.push(`商品外观硬约束：${product.appearanceLock}`);
     }
     parts.push("手部持握商品自然真实（五指结构正常），商品主体清晰完整、保持闭合形态不强行拆解，无多余文字乱码，切勿遮挡人物嘴部与面部。");
   }
@@ -197,12 +229,29 @@ export function buildI2vRefPrompt({
   audioPlan,
   creatorRefIndex,
   productRefIndices,
+  refWeight = "high",
   directorNotes = "",
 }) {
   const parts = [];
   if (directorNotes) {
     parts.push(`【返工指令】${directorNotes}`);
   }
+
+  const normWeight = normalizeRefWeight(refWeight);
+  const weightSpec = {
+    high: {
+      label: "高（强锁定）",
+      rule: "严格 100% 锁定参考图中的商品外形、配色、材质、包装结构与比例，禁止任何形态漂移、简化或替换细节。",
+    },
+    medium: {
+      label: "中（平衡）",
+      rule: "保持商品主体造型、主色调与核心包装特征与参考图一致，允许自然光影与手持角度轻微变化。",
+    },
+    low: {
+      label: "低（自然优先）",
+      rule: "优先保证首帧自然衔接与肢体动作流畅，商品整体外观参照参考图保持大致一致即可。",
+    },
+  }[normWeight];
 
   const refHints = [];
   if (creatorRefIndex) {
@@ -212,7 +261,9 @@ export function buildI2vRefPrompt({
     const tags = productRefIndices.map((idx) => `<Picture ${idx}>`).join("、");
     refHints.push(`商品外观、配色与造型严格锚定 ${tags}（${product.name || product.productId}）`);
   }
-
+  if (refHints.length) {
+    parts.push(`【参考图一致性约束 · 权重：${weightSpec.label}】${refHints.join("；")}。${weightSpec.rule}`);
+  }
   parts.push(
     "【首帧硬锁 + 参考图 I2V（真人 UGC 实拍）】本镜 0.00s 起帧已硬锁为 first_frame，请 100% 顺应首帧构图、光线、人物姿态与商品位置自然起势动作，严禁开场跳切或变形。",
   );
