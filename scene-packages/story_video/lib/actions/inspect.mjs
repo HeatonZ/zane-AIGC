@@ -12,6 +12,7 @@ import {
   getSelectedFrameImage,
   loadDoc,
   resolveInheritedContext,
+  resolveNarratorVoiceContext,
   safeId,
   seriesStoreKey,
   storyKey,
@@ -167,6 +168,7 @@ export async function inspectStory({ framework, inputs = {} }) {
               ratio: seriesDoc.ratio || "",
               imageMp: seriesDoc.image_mp || "1",
               imageProvider: seriesDoc.image_provider || "gpt",
+              narratorId: seriesDoc.narrator_id || "",
               voice: seriesDoc.voice || "",
               voiceInstruct: seriesDoc.voice_instruct || "",
               bgmMode: seriesDoc.bgm_mode || "none",
@@ -200,6 +202,7 @@ export async function inspectStory({ framework, inputs = {} }) {
   );
   const storyExists = Boolean(storyDocObj && !storyDoc.deleted);
   const ctx = resolveInheritedContext(seriesDoc, storyDoc, {});
+  const voiceCtx = await resolveNarratorVoiceContext(framework, { seriesDoc, storyDoc, inputs: {} });
   const frames = (Array.isArray(storyDoc.frames) ? storyDoc.frames : []).map((f) => {
     const selectedImage = getSelectedFrameImage(f);
     return {
@@ -265,7 +268,9 @@ export async function inspectStory({ framework, inputs = {} }) {
         ratio: ctx.ratio,
         imageMp: ctx.image_mp,
         imageProvider: ctx.image_provider,
-        voice: ctx.voice,
+        narratorId: voiceCtx.narratorId || "",
+        narratorName: voiceCtx.narrator?.name || "",
+        voice: voiceCtx.voice,
         bgmMode: ctx.bgm_mode,
         bgmSidechain: Boolean(ctx.bgm_sidechain),
         exportBackend: ctx.export_backend,
@@ -289,7 +294,7 @@ export async function inspectStory({ framework, inputs = {} }) {
         characters: (ctx.character_assets || []).map(compactAssetInfo).filter(Boolean),
         scenes: (ctx.scene_assets || []).map(compactAssetInfo).filter(Boolean),
         props: (ctx.prop_assets || []).map(compactAssetInfo).filter(Boolean),
-        voiceReferences: (ctx.voice_reference || []).map(compactAssetInfo).filter(Boolean),
+        voiceReferences: (voiceCtx.voiceReference.length ? voiceCtx.voiceReference : (ctx.voice_reference || [])).map(compactAssetInfo).filter(Boolean),
       },
       progress: {
         completedFrames,
@@ -312,6 +317,9 @@ export async function inspectStory({ framework, inputs = {} }) {
         ? {
             audio: storyDoc.narration.audio || null,
             source: storyDoc.narration.source || "",
+            mode: storyDoc.narration.mode || "",
+            narratorId: storyDoc.narration.narratorId || null,
+            narratorName: storyDoc.narration.narratorName || null,
             voice: storyDoc.narration.voice || "",
             stale: Boolean(storyDoc.narration.stale),
             updatedAt: storyDoc.narration.updatedAt || null,

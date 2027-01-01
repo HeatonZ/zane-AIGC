@@ -17,6 +17,7 @@ import { generateBgm, synthesizeVoice } from "./lib/actions/audio.mjs";
 import { generateCover, selectCoverTake } from "./lib/actions/cover.mjs";
 import { produceFrame, selectFrameTake } from "./lib/actions/frames.mjs";
 import { inspectStory } from "./lib/actions/inspect.mjs";
+import { deleteNarrator, listNarrators, upsertNarrator } from "./lib/actions/narrators.mjs";
 import { createSeries, deleteSeries, updateSeries } from "./lib/actions/series.mjs";
 import { createStory, deleteStory, reviewStory, updateStory } from "./lib/actions/story.mjs";
 import { presentStoryAdminRun } from "./lib/adminRuns.mjs";
@@ -37,6 +38,9 @@ import {
 export default function createPackage(framework) {
   const handlers = {
     create_story_video: (ctx) => createStoryVideo(ctx),
+    upsert_narrator: (ctx) => upsertNarrator(ctx),
+    list_narrators: (ctx) => listNarrators(ctx),
+    delete_narrator: (ctx) => deleteNarrator(ctx),
     create_series: (ctx) => createSeries(ctx),
     update_series: (ctx) => updateSeries(ctx),
     delete_series: (ctx) => deleteSeries(ctx),

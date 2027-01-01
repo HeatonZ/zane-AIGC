@@ -9,6 +9,7 @@ import {
   createEmptyStory,
   loadDoc,
   resolveInheritedContext,
+  resolveNarratorVoiceContext,
   safeId,
   seriesStoreKey,
   storyKey,
@@ -29,6 +30,7 @@ export async function synthesizeVoice({ framework, inputs = {}, log }) {
     () => createEmptyStory(series, episodeNo),
   );
   const ctx = resolveInheritedContext(seriesDoc, storyDoc, inputs);
+  const voiceCtx = await resolveNarratorVoiceContext(framework, { seriesDoc, storyDoc, inputs, log });
   const uploadedVoice = normalizeMediaList(inputs.voice_audio).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
 
   let narration;
@@ -36,6 +38,9 @@ export async function synthesizeVoice({ framework, inputs = {}, log }) {
     narration = {
       audio: uploadedVoice[0],
       source: "upload",
+      mode: "upload",
+      narratorId: voiceCtx.narratorId || null,
+      narratorName: voiceCtx.narrator?.name || null,
       voice: "upload",
       voiceInstruct: "",
       ttsRunId: null,
@@ -47,21 +52,19 @@ export async function synthesizeVoice({ framework, inputs = {}, log }) {
     if (!lines.length) {
       throw new Error("当前故事尚未写入文案，请先调用 create_story 或上传 voice_audio");
     }
-    const voiceRef = normalizeMediaList(inputs.voice_reference).length
-      ? normalizeMediaList(inputs.voice_reference).map((r) => toRuntimeMediaRef(r)).filter(Boolean)
-      : (ctx.voice_reference || []).map((r) => toRuntimeMediaRef(r)).filter(Boolean);
-    const voiceRefText = String(ctx.voice_reference_text || "").trim();
+    const voiceRef = voiceCtx.voiceReference;
+    const voiceRefText = voiceCtx.voiceReferenceText;
     const isClone = voiceRef.length > 0;
     const voiceInstruct = isClone
       ? resolveAudioCppCloneInstruct({
           stylePreset: ctx.style_preset,
-          voiceInstruct: ctx.voice_instruct,
+          voiceInstruct: voiceCtx.voiceInstruct,
           hasReferenceText: Boolean(voiceRefText),
         })
       : resolveAudioCppVoiceInstruct({
-          voice: ctx.voice,
+          voice: voiceCtx.voice,
           stylePreset: ctx.style_preset,
-          voiceInstruct: ctx.voice_instruct,
+          voiceInstruct: voiceCtx.voiceInstruct,
         });
     const res = await runBoundScene(framework, {
       scene: "tts",
@@ -72,14 +75,17 @@ export async function synthesizeVoice({ framework, inputs = {}, log }) {
         ...(isClone ? { reference_audio: [voiceRef[0]] } : {}),
         ...(isClone && voiceRefText ? { reference_text: voiceRefText } : {}),
       },
-      title: `${series} #${episodeNo} 说书人旁白`,
+      title: `${series} #${episodeNo} 说书人旁白${voiceCtx.narrator?.name ? `（${voiceCtx.narrator.name}）` : ""}`,
       expectType: "audio_list",
       log,
     });
     narration = {
       audio: res.media[0],
       source: "tts",
-      voice: ctx.voice,
+      mode: isClone ? "voice_clone" : "voice_design",
+      narratorId: voiceCtx.narratorId || null,
+      narratorName: voiceCtx.narrator?.name || null,
+      voice: voiceCtx.voice,
       voiceInstruct,
       ttsRunId: res.runId,
       stale: false,
@@ -98,7 +104,6 @@ export async function synthesizeVoice({ framework, inputs = {}, log }) {
     log,
   );
   await syncStorySummary(framework, savedDoc, log);
-
   return {
     outputs: {
       action: "synthesize_voice",
@@ -106,9 +111,11 @@ export async function synthesizeVoice({ framework, inputs = {}, log }) {
       episodeNo,
       storyId: storyKey(series, episodeNo),
       audio: narration.audio,
+      mode: narration.mode || "voice_design",
+      ...(narration.narratorId ? { narratorId: narration.narratorId, narratorName: narration.narratorName } : {}),
       voice: narration.voice,
       ttsRunId: narration.ttsRunId,
-      message: `已完成「${series} 第${episodeNo}篇」旁白配音并缓存，合片时可直接复用。`,
+      message: `已完成「${series} 第${episodeNo}篇」旁白配音并缓存${narration.narratorName ? `（说书人：${narration.narratorName}）` : ""}，合片时可直接复用。`,
     },
   };
 }
