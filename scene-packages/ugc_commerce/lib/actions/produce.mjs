@@ -7,6 +7,7 @@
  * 无参考音色 -> audio="generate" H3 原生默认声音；B-roll 默认 audio="none" 静音出片）。
  */
 import { buildI2vRefPrompt, normalizeRefWeight, resolveClipAudioPlan } from "../prompts.mjs";
+import { evaluateDialogue, extractTranscriptText } from "../dialogue_qa.mjs";
 import {
   makeTakeId,
   mediaUrlOf,
@@ -69,6 +70,39 @@ function collectI2vReferences(creator, product, clip) {
     }
   }
   return { refs, creatorRefIndex, productRefIndices };
+}
+
+const DIALOGUE_RETAKE_CORRECTION =
+  "\n\n【重拍口播硬纠偏】上次原声出现了指定台词以外的多余发音或漏词。本次必须严格逐字说出 <d> 内文本，语速连贯干净，不添加任何其他词语、语气词或旁白。";
+
+function resolveDialogueMaxRetries(raw) {
+  const n = Number(raw ?? 1);
+  if (!Number.isFinite(n)) return 1;
+  return Math.max(0, Math.min(2, Math.round(n)));
+}
+
+async function runDialogueAsr(framework, videoFile, language, title) {
+  let finished;
+  try {
+    finished = await framework.scenes.run({
+      scene: "asr",
+      inputValues: { video: [videoFile], language },
+      title,
+    });
+  } catch (err) {
+    return { ok: false, error: String(err?.message ?? err).slice(0, 240) };
+  }
+  if (!finished || finished.status !== "completed") {
+    return {
+      ok: false,
+      error: String(finished?.error || finished?.status || "unknown").slice(0, 240),
+    };
+  }
+  const transcript = extractTranscriptText(finished.outputs);
+  if (!transcript) {
+    return { ok: false, error: "asr_empty_transcript" };
+  }
+  return { ok: true, transcript };
 }
 
 export async function produceClip({ framework, inputs, log }) {
@@ -220,14 +254,142 @@ export async function produceClip({ framework, inputs, log }) {
       },
     };
   }
-  const vidRes = await runBoundScene(framework, {
-    scene: "video",
-    inputValues: videoInputs,
-    title: `UGC 出片 · ${bundle.product.name} ${bundle.videoNo} ${clipId}`,
-    expectType: "video_list",
-    log,
-  });
-  const videoFile = vidRes.media[0];
+
+  const dialogueModeRaw = String(inputs.dialogue_qa ?? "auto").trim().toLowerCase();
+  const dialogueMode = ["auto", "off", "strict"].includes(dialogueModeRaw) ? dialogueModeRaw : "auto";
+  const spokenLineForQa = String(clip.spokenLine || "").trim();
+  const qaWanted =
+    audioPlan.effectiveMode === "native" &&
+    Boolean(spokenLineForQa) &&
+    inputs.dry_run !== true &&
+    dialogueMode !== "off";
+  const maxRetries = resolveDialogueMaxRetries(inputs.dialogue_max_retries);
+  const sceneList = typeof framework?.scenes?.list === "function" ? framework.scenes.list() : [];
+  const asrUnbound = Array.isArray(sceneList) && sceneList.length > 0 && !sceneList.some((item) => item?.key === "asr");
+  const qaActive = qaWanted && !asrUnbound;
+  const asrLanguage = /[一-鿿]/.test(spokenLineForQa) ? "zh" : "en";
+
+  let dialogueQa = null;
+  let selected = null;
+  const candidates = [];
+  const attemptSummaries = [];
+
+  if (qaWanted && asrUnbound) {
+    dialogueQa = { status: "skipped_unbound", verified: false, attempts: [], attemptCount: 0, maxRetries };
+  }
+
+  const totalAttempts = qaActive ? 1 + maxRetries : 1;
+  for (let attempt = 0; attempt < totalAttempts; attempt += 1) {
+    const attemptPrompt = attempt === 0 ? prompt : `${prompt}${DIALOGUE_RETAKE_CORRECTION}`;
+    const attemptInputs = attempt === 0 ? videoInputs : { ...videoInputs, prompt: attemptPrompt };
+    const vidRes = await runBoundScene(framework, {
+      scene: "video",
+      inputValues: attemptInputs,
+      title: `UGC 出片 · ${bundle.product.name} ${bundle.videoNo} ${clipId}${attempt > 0 ? `（台词纠偏重拍 #${attempt}）` : ""}`,
+      expectType: "video_list",
+      log,
+    });
+    const videoFile = vidRes.media[0];
+    if (!qaActive) {
+      selected = { vidRes, videoFile, prompt: attemptPrompt };
+      break;
+    }
+
+    const asr = await runDialogueAsr(
+      framework,
+      videoFile,
+      asrLanguage,
+      `UGC 台词质检 · ${bundle.product.name} ${bundle.videoNo} ${clipId}${attempt > 0 ? `（#${attempt + 1}）` : ""}`,
+    );
+    if (!asr.ok) {
+      log?.("warn", "native 口播 ASR 台词质检不可用，保留当前出片交付", {
+        clipId,
+        attempt: attempt + 1,
+        error: asr.error,
+      });
+      if (!selected) selected = { vidRes, videoFile, prompt: attemptPrompt };
+      dialogueQa = {
+        status: "unavailable",
+        verified: false,
+        error: asr.error,
+        attempts: attemptSummaries,
+        attemptCount: attemptSummaries.length,
+        maxRetries,
+      };
+      break;
+    }
+
+    const metrics = evaluateDialogue(spokenLineForQa, asr.transcript);
+    candidates.push({ vidRes, videoFile, prompt: attemptPrompt, metrics });
+    attemptSummaries.push({
+      sceneRunId: vidRes.runId,
+      takeVideo: videoFile,
+      coverage: metrics.coverage,
+      extraRatio: metrics.extraRatio,
+      maxInsertionRun: metrics.maxInsertionRun,
+      passed: metrics.passed,
+      transcript: String(asr.transcript).slice(0, 200),
+    });
+
+    if (metrics.passed) {
+      selected = { vidRes, videoFile, prompt: attemptPrompt, metrics };
+      dialogueQa = {
+        status: "passed",
+        verified: true,
+        attempts: attemptSummaries,
+        attemptCount: attemptSummaries.length,
+        maxRetries,
+        coverage: metrics.coverage,
+        extraRatio: metrics.extraRatio,
+        maxInsertionRun: metrics.maxInsertionRun,
+      };
+      break;
+    }
+
+    if (attempt < totalAttempts - 1) {
+      log?.("warn", "native 口播台词质检未通过，准备纠偏重拍", {
+        clipId,
+        attempt: attempt + 1,
+        coverage: metrics.coverage,
+        extraRatio: metrics.extraRatio,
+        maxInsertionRun: metrics.maxInsertionRun,
+      });
+    }
+  }
+
+  if (qaActive && !dialogueQa) {
+    // 所有候选均未通过质检
+    const sorted = [...candidates].sort((a, b) =>
+      (b.metrics.coverage - a.metrics.coverage) || (a.metrics.extraRatio - b.metrics.extraRatio),
+    );
+    const best = sorted[0] || selected;
+    if (dialogueMode === "strict") {
+      const err = new Error(
+        `镜头 ${clipId} native 口播台词质检未通过（strict 模式拦截）：已尝试 ${attemptSummaries.length} 次仍不合格`,
+      );
+      err.code = "DIALOGUE_DRIFT";
+      throw err;
+    }
+    selected = best;
+    dialogueQa = {
+      status: "failed",
+      verified: false,
+      attempts: attemptSummaries,
+      attemptCount: attemptSummaries.length,
+      maxRetries,
+      coverage: best?.metrics?.coverage ?? 0,
+      extraRatio: best?.metrics?.extraRatio ?? 0,
+      maxInsertionRun: best?.metrics?.maxInsertionRun ?? 0,
+    };
+    log?.("warn", "native 口播台词质检多次重拍仍未通过，择优交付最佳候选", {
+      clipId,
+      attempts: attemptSummaries.length,
+      coverage: dialogueQa.coverage,
+      extraRatio: dialogueQa.extraRatio,
+    });
+  }
+
+  const { vidRes, videoFile, prompt: finalPrompt } = selected;
   let previewFrames = null;
   let lastFrame = null;
   let contactSheet = null;
@@ -262,12 +424,22 @@ export async function produceClip({ framework, inputs, log }) {
     productionRoute,
     audioModeUsed: audioPlan.effectiveMode,
     voiceSource: audioPlan.voiceSource,
-    prompt,
+    prompt: finalPrompt,
+    ...(dialogueQa
+      ? {
+          dialogueVerified: Boolean(dialogueQa.verified),
+          dialogueQa: {
+            status: dialogueQa.status,
+            verified: Boolean(dialogueQa.verified),
+            ...(dialogueQa.coverage !== undefined ? { coverage: dialogueQa.coverage } : {}),
+          },
+        }
+      : {}),
     refWeight,
     sceneRunId: vidRes.runId,
     generationInput: {
       model: "video_ref2va",
-      prompt,
+      prompt: finalPrompt,
       firstFrame: mediaUrlOf(firstFrame),
       ...(lastFrameInput ? { lastFrame: mediaUrlOf(lastFrameInput) } : {}),
       refImages: refs.map(mediaUrlOf).filter(Boolean),
@@ -332,6 +504,7 @@ export async function produceClip({ framework, inputs, log }) {
       ...(previewFrames ? { previewFrames } : {}),
       ...(lastFrame ? { lastFrame } : {}),
       ...(qcReport ? { qc: qcReport } : {}),
+      ...(dialogueQa ? { dialogueQa, dialogueVerified: Boolean(dialogueQa.verified) } : {}),
       receipt: {
         productionRoute,
         autoGeneratedKeyframe,

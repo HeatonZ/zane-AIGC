@@ -104,44 +104,112 @@ function subtitleDisplayUnits(text) {
   return units;
 }
 
+const CJK_CHAR_RE = /[一-鿿]/;
+// 英文句号 `.` 后需为空白或结尾才断句，避免把 1.5L / v1.2.3 从小数点处切开。
+const SUBTITLE_BREAK_RE = /(?<=[。！？!?；;，,])|(?<=[.])(?=\s|$)/;
+export const SUBTITLE_DEFAULT_MAX_WORDS = 7;
+
+function countWords(text) {
+  const trimmed = String(text || "").trim();
+  return trimmed ? trimmed.split(/\s+/).length : 0;
+}
+
+function joinSubtitleChunks(left, right) {
+  if (!left) return right;
+  if (!right) return left;
+  // 中文片段直接拼接，其余（英文/拉丁）相邻片段补空格防粘词
+  if (CJK_CHAR_RE.test(left) || CJK_CHAR_RE.test(right)) {
+    const needSpace = /[A-Za-z0-9]$/.test(left) && /^[A-Za-z0-9]/.test(right);
+    return needSpace ? `${left} ${right}` : `${left}${right}`;
+  }
+  return `${left} ${right}`;
+}
+
+function packWordsWithinBudget(text, maxWords, maxUnits) {
+  const words = text.split(/\s+/).filter(Boolean);
+  const chunks = [];
+  let cur = "";
+  for (const word of words) {
+    const candidate = cur ? `${cur} ${word}` : word;
+    if (cur && (countWords(candidate) > maxWords || subtitleDisplayUnits(candidate) > maxUnits)) {
+      chunks.push(cur);
+      cur = word;
+    } else {
+      cur = candidate;
+    }
+  }
+  if (cur) chunks.push(cur);
+  return chunks;
+}
+
 /**
- * 将较长的口播句按自然标点拆成短字幕条（每条优先 1 行、最多 2 行），按字数比例分配该镜时长。
+ * 将较长的口播句按自然标点与语言预算拆成短字幕条：
+ * - 中文：沿用 maxCueUnits（显示宽度字数预算）；
+ * - 英文：每条默认 ≤ 7 个单词且显示宽度合理，优先标点/空格边界，绝不从单词中间劈开。
  */
-function splitSubtitleSegments(rawText, maxCueUnits = 16) {
+export function splitSubtitleSegments(rawText, maxCueUnits = 16, maxWords = SUBTITLE_DEFAULT_MAX_WORDS) {
   const cleaned = String(rawText || "").replace(/\s+/g, " ").trim();
   if (!cleaned) return [];
-  if (subtitleDisplayUnits(cleaned) <= maxCueUnits) return [cleaned];
+  const hasCjk = CJK_CHAR_RE.test(cleaned);
+  const wordBudget = Math.max(1, Math.round(Number(maxWords) || SUBTITLE_DEFAULT_MAX_WORDS));
+  // 英文显示宽度上限：7 个常规英文单词约 20-30 显示单位，放宽到 ≥40 避免长词频繁碎片化
+  const latinUnitBudget = Math.max(40, maxCueUnits * 2.6);
+
+  if (hasCjk) {
+    if (subtitleDisplayUnits(cleaned) <= maxCueUnits) return [cleaned];
+  } else if (countWords(cleaned) <= wordBudget && subtitleDisplayUnits(cleaned) <= latinUnitBudget) {
+    return [cleaned];
+  }
 
   const rawParts = cleaned
-    .split(/(?<=[。！？!?；;，,])/)
+    .split(SUBTITLE_BREAK_RE)
     .map((s) => s.trim())
     .filter(Boolean);
 
-  if (rawParts.length <= 1) {
-    // 英文/无标点长句按词拆成短条，避免单条挤满 2-3 行
-    const words = cleaned.split(/\s+/).filter(Boolean);
-    if (words.length <= 1) return [cleaned];
-    const wordChunks = [];
-    let cur = "";
-    for (const w of words) {
-      const candidate = cur ? `${cur} ${w}` : w;
-      if (cur && subtitleDisplayUnits(candidate) > maxCueUnits) {
-        wordChunks.push(cur);
-        cur = w;
-      } else {
-        cur = candidate;
-      }
-    }
-    if (cur) wordChunks.push(cur);
-    return wordChunks.length ? wordChunks : [cleaned];
-  }
-  const merged = [];
+  // 先把超长片段拆到预算内（英文按词装箱，中文按显示单位拆词/字兜底）
+  const atomic = [];
   for (const part of rawParts) {
+    if (hasCjk) {
+      if (subtitleDisplayUnits(part) <= maxCueUnits) {
+        atomic.push(part);
+      } else {
+        // 中文无标点超长片段按字符单位预算切分
+        let buf = "";
+        let bufUnits = 0;
+        for (const ch of part) {
+          const w = subtitleDisplayUnits(ch);
+          if (buf && bufUnits + w > maxCueUnits) {
+            atomic.push(buf);
+            buf = ch;
+            bufUnits = w;
+          } else {
+            buf += ch;
+            bufUnits += w;
+          }
+        }
+        if (buf) atomic.push(buf);
+      }
+    } else if (countWords(part) > wordBudget || subtitleDisplayUnits(part) > latinUnitBudget) {
+      atomic.push(...packWordsWithinBudget(part, wordBudget, latinUnitBudget));
+    } else {
+      atomic.push(part);
+    }
+  }
+
+  const merged = [];
+  for (const part of atomic) {
     const prev = merged[merged.length - 1];
-    if (prev && subtitleDisplayUnits(prev) + subtitleDisplayUnits(part) <= maxCueUnits) {
-      merged[merged.length - 1] = `${prev}${part}`;
-    } else if (prev && subtitleDisplayUnits(part) <= 4) {
-      merged[merged.length - 1] = `${prev}${part}`;
+    if (!prev) {
+      merged.push(part);
+      continue;
+    }
+    const candidate = joinSubtitleChunks(prev, part);
+    const fits = hasCjk
+      ? subtitleDisplayUnits(candidate) <= maxCueUnits
+      : (countWords(candidate) <= wordBudget && subtitleDisplayUnits(candidate) <= latinUnitBudget);
+    const tinyTail = hasCjk && subtitleDisplayUnits(part) <= 4 && subtitleDisplayUnits(candidate) <= maxCueUnits + 4;
+    if (fits || tinyTail) {
+      merged[merged.length - 1] = candidate;
     } else {
       merged.push(part);
     }
@@ -231,6 +299,7 @@ async function prepareExport(framework, inputs) {
       segment: cid,
       runId: active.sceneRunId,
       files: [active.video],
+      ...(active.audioModeUsed === "native" ? { audioMode: "native" } : {}),
     });
     clipsMeta.push({
       clipId: cid,

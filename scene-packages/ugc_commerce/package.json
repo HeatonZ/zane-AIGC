@@ -40,6 +40,11 @@
         "key": "interpolate",
         "sceneId": "video_interpolate",
         "versionId": "latest"
+      },
+      {
+        "key": "asr",
+        "sceneId": "video_audio_review",
+        "versionId": "latest"
       }
     ],
     "inputs": [
@@ -129,7 +134,7 @@
       {
         "key": "voice_sample_text",
         "type": "textarea",
-        "label": "人物音色样音台词（可选，生成参考音色时使用）",
+        "label": "人物音色样音台词（可选；须与口播语言一致，留空按音色描述语言自动选中/英文样句）",
         "required": false
       },
       {
@@ -314,6 +319,27 @@
           "silent"
         ],
         "defaultValue": "auto"
+      },
+      {
+        "key": "dialogue_qa",
+        "type": "select",
+        "label": "native 口播 ASR 台词质检（auto=质检不合格有限重拍并择优交付 / off=关闭 / strict=最终仍不合格时报错拦截）",
+        "required": false,
+        "options": [
+          "auto",
+          "off",
+          "strict"
+        ],
+        "defaultValue": "auto"
+      },
+      {
+        "key": "dialogue_max_retries",
+        "type": "number",
+        "label": "native 台词飘移时自动重拍次数上限（整数 0-2，默认 1）",
+        "required": false,
+        "minimum": 0,
+        "maximum": 2,
+        "defaultValue": 1
       },
       {
         "key": "keyframe_image",
@@ -875,7 +901,7 @@
                 "costHint": "≈ 0.40 积分/镜",
                 "cta": "生成该镜视频",
                 "fields": ["product_id", "video_no", "clip_id", "video_resolution", "image_mp"],
-                "advancedFields": ["keyframe_image", "last_frame_image", "clear_last_frame", "video_mp", "audio_mode", "director_notes", "dry_run"]
+                "advancedFields": ["keyframe_image", "last_frame_image", "clear_last_frame", "video_mp", "audio_mode", "dialogue_qa", "dialogue_max_retries", "director_notes", "dry_run"]
               },
               {
                 "action": "render_video",
@@ -884,7 +910,7 @@
                 "costHint": "≈ 0.40 积分 × 镜数",
                 "cta": "批量生成整条视频",
                 "fields": ["product_id", "video_no", "video_resolution", "image_mp", "only_missing"],
-                "advancedFields": ["video_mp", "audio_mode", "director_notes"]
+                "advancedFields": ["video_mp", "audio_mode", "dialogue_qa", "dialogue_max_retries", "director_notes"]
               },
               {
                 "action": "generate_keyframes",
