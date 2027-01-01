@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Download, Film, History, Music, Plus, RefreshCw, Sparkles, Subtitles, Trash2, Upload, User, Package } from "lucide-react";
+import { Download, Film, History, Lock, Music, Plus, RefreshCw, Sparkles, Subtitles, Trash2, Upload, User, Package } from "lucide-react";
 import type { ServiceRunSummary } from "../features/user-portal/types";
 import { serviceStageLabel } from "../features/user-portal/types";
 import "../styles/ugc-commerce-workspace.css";
@@ -62,6 +62,7 @@ interface ProductDoc {
   appearanceLock?: string;
   sellingPoints?: string[];
   referenceImages?: Array<MediaLike | string>;
+  anchorTakes?: Array<{ takeId: string; image?: MediaLike | string; source?: string; prompt?: string; createdAt?: string }>;
   videoNos?: string[];
 }
 
@@ -268,6 +269,7 @@ export function UgcCommerceWorkspace({
   const [pLock, setPLock] = useState("");
   const [pSellingPoints, setPSellingPoints] = useState("");
   const [pImageUploads, setPImageUploads] = useState<unknown[]>([]);
+  const [pAnchorNotes, setPAnchorNotes] = useState("");
 
   // Video form (create / edit)
   const [vNo, setVNo] = useState("v01");
@@ -837,19 +839,26 @@ export function UgcCommerceWorkspace({
                                 {url && <img src={url} alt={t.takeId} />}
                                 <div className="ugc-media-foot">
                                   <span>{active ? "当前选用" : t.takeId.slice(0, 10)}</span>
-                                  {!active && (
-                                    <button
-                                      type="button"
-                                      className="ugc-btn ugc-btn-sm"
-                                      disabled={isBusy}
-                                      onClick={() => void exec("select_creator_anchor", {
-                                        creator_id: creatorDoc.creatorId,
-                                        take_id: t.takeId,
-                                      }, "切换人物锚点图")}
-                                    >
-                                      设为当前
-                                    </button>
-                                  )}
+                                  <div style={{ display: "flex", gap: 4 }}>
+                                    {url && (
+                                      <a className="ugc-btn ugc-btn-sm" href={url} download={`${creatorDoc.creatorId}_${t.takeId}.png`} target="_blank" rel="noreferrer" title="下载锚点图">
+                                        <Download size={12} />
+                                      </a>
+                                    )}
+                                    {!active && (
+                                      <button
+                                        type="button"
+                                        className="ugc-btn ugc-btn-sm"
+                                        disabled={isBusy}
+                                        onClick={() => void exec("select_creator_anchor", {
+                                          creator_id: creatorDoc.creatorId,
+                                          take_id: t.takeId,
+                                        }, "切换人物锚点图")}
+                                      >
+                                        设为当前
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
                               </div>
                             );
@@ -1072,6 +1081,183 @@ export function UgcCommerceWorkspace({
                       <Plus size={13} /> 新建视频
                     </button>
                   </div>
+                {/* 商品参考图（已锁定）与商品锚点图 */}
+                <section className="ugc-card">
+                  <div className="ugc-card-head">
+                    <div>
+                      <h3>商品参考图 & 锚点锁定（已锁 {productDoc?.referenceImages?.length || 0} 张 · 候选锚点 {productDoc?.anchorTakes?.length || 0} 张）</h3>
+                      <p className="ugc-card-sub">已锁定的商品参考图会自动用于所有分镜首帧和视频防漂移；AI 生成商品锚点图后可一键保存/锁定为商品图，也支持直接下载。</p>
+                    </div>
+                  </div>
+
+                  {/* 快速生成 / 上传工具栏 */}
+                  <div className="ugc-actions" style={{ marginBottom: 12, flexWrap: "wrap" }}>
+                    <input
+                      className="ugc-input"
+                      style={{ flex: 1, minWidth: 220 }}
+                      value={pAnchorNotes}
+                      onChange={e => setPAnchorNotes(e.target.value)}
+                      placeholder="补充商品锚点图拍摄角度/背景要求（可选，留空按外观硬约束生成）"
+                    />
+                    <button
+                      type="button"
+                      className="ugc-btn ugc-btn-primary ugc-btn-sm"
+                      disabled={isBusy}
+                      onClick={() => void exec("generate_product_anchor", {
+                        product_id: selectedProductSummary.productId,
+                        ...(pAnchorNotes.trim() ? { director_notes: pAnchorNotes.trim() } : {}),
+                      }, "AI 生成商品锚点图")}
+                    >
+                      <Sparkles size={14} /> AI 生成商品锚点图
+                    </button>
+                    <label className="ugc-btn ugc-btn-sm" style={{ cursor: isBusy ? "not-allowed" : "pointer" }}>
+                      <Upload size={14} /> 上传并锁定商品图
+                      <input
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        style={{ display: "none" }}
+                        disabled={isBusy}
+                        onChange={e => {
+                          const files = e.target.files;
+                          e.target.value = "";
+                          void handleUpload("image", files, refs => {
+                            if (refs.length) {
+                              void exec("lock_product_image", {
+                                product_id: selectedProductSummary.productId,
+                                product_images: refs,
+                                lock_mode: "append",
+                              }, "上传并锁定商品图");
+                            }
+                          });
+                        }}
+                      />
+                    </label>
+                  </div>
+
+                  {/* 已锁定商品参考图 */}
+                  <div style={{ marginBottom: 14 }}>
+                    <h4 style={{ margin: "0 0 8px", fontSize: 13 }}>已锁定商品图（出片生效）</h4>
+                    {!(productDoc?.referenceImages?.length) ? (
+                      <div className="ugc-empty">暂无已锁定商品图。可点击上方「AI 生成商品锚点图」或「上传并锁定商品图」。</div>
+                    ) : (
+                      <div className="ugc-media-grid">
+                        {productDoc.referenceImages.map((img, idx) => {
+                          const url = mediaUrl(img);
+                          return (
+                            <div key={`${url}-${idx}`} className={"ugc-media-card" + (idx === 0 ? " is-active" : "")}>
+                              {url && <img src={url} alt={`商品图 #${idx + 1}`} />}
+                              <div className="ugc-media-foot" style={{ flexWrap: "wrap", gap: 4 }}>
+                                <span>{idx === 0 ? "主锁定图" : `已锁 #${idx + 1}`}</span>
+                                <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                                  {url && (
+                                    <a
+                                      className="ugc-btn ugc-btn-sm"
+                                      href={url}
+                                      download={`${selectedProductSummary.productId}_product_${idx + 1}.png`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      title="下载商品图"
+                                    >
+                                      <Download size={12} /> 下载
+                                    </a>
+                                  )}
+                                  {idx > 0 && (
+                                    <button
+                                      type="button"
+                                      className="ugc-btn ugc-btn-sm"
+                                      disabled={isBusy}
+                                      onClick={() => void exec("lock_product_image", {
+                                        product_id: selectedProductSummary.productId,
+                                        lock_mode: "set_primary",
+                                        image_index: idx,
+                                      }, "设为主锁定商品图")}
+                                    >
+                                      设为主图
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="ugc-btn ugc-btn-sm"
+                                    disabled={isBusy}
+                                    onClick={() => void exec("lock_product_image", {
+                                      product_id: selectedProductSummary.productId,
+                                      lock_mode: "remove",
+                                      image_index: idx,
+                                    }, "移除商品参考图")}
+                                  >
+                                    移除
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* AI 生成的商品锚点候选图 */}
+                  {Boolean(productDoc?.anchorTakes?.length) && (
+                    <div>
+                      <h4 style={{ margin: "0 0 8px", fontSize: 13 }}>商品锚点候选图（点「保存为商品图」即可一键锁定）</h4>
+                      <div className="ugc-media-grid">
+                        {[...(productDoc?.anchorTakes || [])].reverse().map((t, revIdx) => {
+                          const url = mediaUrl(t.image);
+                          const isLocked = Boolean(url && (productDoc?.referenceImages || []).some(r => mediaUrl(r) === url));
+                          return (
+                            <div key={t.takeId} className={"ugc-media-card" + (isLocked ? " is-active" : "")}>
+                              {url && <img src={url} alt={`商品锚点 ${t.takeId}`} />}
+                              <div className="ugc-media-foot" style={{ flexWrap: "wrap", gap: 4 }}>
+                                <span>{isLocked ? "已锁定" : `候选 #${(productDoc?.anchorTakes?.length || 0) - revIdx}`}</span>
+                                <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+                                  {url && (
+                                    <a
+                                      className="ugc-btn ugc-btn-sm"
+                                      href={url}
+                                      download={`${selectedProductSummary.productId}_anchor_${t.takeId}.png`}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      title="下载锚点图"
+                                    >
+                                      <Download size={12} /> 下载
+                                    </a>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="ugc-btn ugc-btn-primary ugc-btn-sm"
+                                    disabled={isBusy}
+                                    onClick={() => void exec("lock_product_image", {
+                                      product_id: selectedProductSummary.productId,
+                                      take_id: t.takeId,
+                                      lock_mode: "append",
+                                    }, "保存并锁定为商品图")}
+                                  >
+                                    <Lock size={12} /> {isLocked ? "设为主图" : "保存为商品图"}
+                                  </button>
+                                  {(productDoc?.referenceImages?.length || 0) > 0 && (
+                                    <button
+                                      type="button"
+                                      className="ugc-btn ugc-btn-sm"
+                                      disabled={isBusy}
+                                      onClick={() => void exec("lock_product_image", {
+                                        product_id: selectedProductSummary.productId,
+                                        take_id: t.takeId,
+                                        lock_mode: "replace",
+                                      }, "仅锁定此图为商品图")}
+                                    >
+                                      仅锁此图
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </section>
                 </section>
 
                 {/* 商品内 4 大功能子标签页：提交出片 / BGM 管理 / 字幕管理 / 历史记录 */}
@@ -1363,9 +1549,30 @@ export function UgcCommerceWorkspace({
                                         >
                                           出本镜
                                         </button>
+                                        {kfUrl && (
+                                          <>
+                                            <a className="ugc-btn ugc-btn-sm" href={kfUrl} download={`${videoDoc.productId}_${videoDoc.videoNo}_${cid}_kf.png`} target="_blank" rel="noreferrer">
+                                              <Download size={12} /> 下载首帧
+                                            </a>
+                                            {activeKf?.image && (
+                                              <button
+                                                type="button"
+                                                className="ugc-btn ugc-btn-sm"
+                                                disabled={isBusy}
+                                                onClick={() => void exec("lock_product_image", {
+                                                  product_id: videoDoc.productId,
+                                                  product_images: [activeKf.image],
+                                                  lock_mode: "append",
+                                                }, `保存 ${cid} 首帧为商品图`)}
+                                              >
+                                                <Lock size={12} /> 存为商品图
+                                              </button>
+                                            )}
+                                          </>
+                                        )}
                                         {vidUrl && (
                                           <a className="ugc-btn ugc-btn-sm" href={vidUrl} download={`${videoDoc.productId}_${videoDoc.videoNo}_${cid}.mp4`} target="_blank" rel="noreferrer">
-                                            <Download size={12} /> 下载
+                                            <Download size={12} /> 下载视频
                                           </a>
                                         )}
                                       </div>

@@ -111,6 +111,21 @@ export function buildCreatorAnchorPrompt({ creator, extraPrompt = "" }) {
   if (extraPrompt) parts.push(`补充要求：${extraPrompt}`);
   return parts.join("\n");
 }
+export function buildProductAnchorPrompt({ product, extraPrompt = "" }) {
+  const parts = [
+    `真实手机高清商品实拍参考图：${product.name || product.productId}。`,
+    product.brand ? `品牌：${product.brand}` : "",
+    product.category ? `品类：${product.category}` : "",
+    product.appearanceLock
+      ? `商品外观硬约束（必须严格还原结构、配色、材质与标签细节）：${product.appearanceLock}`
+      : "清晰展示商品完整主体、材质质感与细节结构，无变形与多余配件。",
+    "自然窗光室内桌面实拍，干净柔和浅色桌面背景，商品完整居中占画面 60%-75%，焦点锐利，颜色真实无滤镜。",
+    "严禁出现任何促销文字、价格标签、水印、拼图分格或人物遮挡。",
+  ].filter(Boolean);
+  if (extraPrompt) parts.push(`补充要求：${extraPrompt}`);
+  return parts.join("\n");
+}
+
 
 export function buildKeyframePrompt({
   creator,

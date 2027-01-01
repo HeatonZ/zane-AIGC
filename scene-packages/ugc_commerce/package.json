@@ -50,8 +50,9 @@
           "delete_creator",
           "list_creators",
           "upsert_product",
+          "generate_product_anchor",
+          "lock_product_image",
           "delete_product",
-          "list_products",
           "inspect_product",
           "create_video",
           "update_video",
@@ -532,6 +533,29 @@
         "type": "boolean",
         "label": "字幕是否显示半透明黑底条",
         "required": false
+      },
+      {
+        "key": "lock_mode",
+        "type": "select",
+        "label": "商品图锁定方式（append=保存并设为首张主图 / replace=仅锁定该图 / set_primary=设为主图 / remove=移除）",
+        "required": false,
+        "options": ["append", "replace", "set_primary", "remove"],
+        "defaultValue": "append"
+      },
+      {
+        "key": "image_index",
+        "type": "number",
+        "label": "已锁定商品图序号（0 开始，set_primary / remove 时使用）",
+        "required": false,
+        "minimum": 0,
+        "maximum": 20
+      },
+      {
+        "key": "auto_lock",
+        "type": "boolean",
+        "label": "生成商品锚点图后是否自动锁定为商品图（默认 false）",
+        "required": false,
+        "defaultValue": false
       },
       {
         "key": "delete_videos",
