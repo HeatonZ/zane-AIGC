@@ -18,9 +18,9 @@ from .image_process import (
 )
 from .video_postproc import (
     HOST_FILLED_PORTS as _VIDEO_POSTPROC_HOST_PORTS,
-    REQUIRED_OUTPUT_PORTS as _VIDEO_POSTPROC_REQUIRED_PORTS,
     VideoPostprocessHost,
     parse_video_postproc_declaration,
+    parse_video_postproc_plan,
 )
 
 
@@ -117,12 +117,19 @@ class CodeWorkerProvider:
             for port in ctx.output_ports
             if isinstance(port, dict) and port.get("key")
         }
-        for key, expected in _VIDEO_POSTPROC_REQUIRED_PORTS:
-            if ports.get(key) != expected:
+        if ports.get("plan") != "json":
+            return _provider_failure("INVALID_CODE_CONFIG", "video_postprocess 需要声明 plan（json）输出端口")
+        for media_port in ("interpolated", "upscaled"):
+            if media_port in ports and ports[media_port] != "video_list":
                 return _provider_failure(
                     "INVALID_CODE_CONFIG",
-                    f"video_postprocess 需要声明 {key}（{expected}）输出端口",
+                    f"video_postprocess 需要声明 {media_port}（video_list）输出端口",
                 )
+        if "interpolated" not in ports and "upscaled" not in ports:
+            return _provider_failure(
+                "INVALID_CODE_CONFIG",
+                "video_postprocess 需要声明 interpolated（video_list）或 upscaled（video_list）输出端口",
+            )
         if self._js_worker is None or not isinstance(ctx.config.get("code"), str):
             return _provider_failure("CODE_WORKER_UNAVAILABLE", "JS worker 未装配，无法执行代码步骤")
         if self._video_postprocess is None:
@@ -131,6 +138,12 @@ class CodeWorkerProvider:
             outputs = await self._invoke_code(ctx, host_filled_ports=_VIDEO_POSTPROC_HOST_PORTS)
             if "plan" not in outputs:
                 raise JsWorkerError("INVALID_CODE_OUTPUT", "video_postprocess 代码必须返回 plan")
+            parsed_plan = parse_video_postproc_plan(outputs["plan"])
+            mode = parsed_plan["mode"]
+            if mode in ("both", "interpolate") and ports.get("interpolated") != "video_list":
+                return _provider_failure("INVALID_CODE_CONFIG", "video_postprocess 需要声明 interpolated（video_list）输出端口")
+            if mode in ("both", "upscale") and ports.get("upscaled") != "video_list":
+                return _provider_failure("INVALID_CODE_CONFIG", "video_postprocess 需要声明 upscaled（video_list）输出端口")
             interpolated, upscaled = await self._video_postprocess.execute(ctx, declaration, outputs["plan"])
         except JsWorkerError as werr:
             return ProviderOutcome(
@@ -145,8 +158,10 @@ class CodeWorkerProvider:
             return _provider_failure(str(err.code), str(err.message))
         except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
             return _provider_failure("VIDEO_POSTPROC_PROCESS_FAILED", _safe_provider_message(err))
-        outputs["interpolated"] = interpolated
-        outputs["upscaled"] = upscaled
+        if interpolated is not None:
+            outputs["interpolated"] = interpolated
+        if upscaled is not None:
+            outputs["upscaled"] = upscaled
         return ProviderOutcome(status="completed", outputs=outputs)
 
     async def _execute_image_process(self, ctx: ProviderContext, declaration: dict[str, Any]) -> ProviderOutcome:

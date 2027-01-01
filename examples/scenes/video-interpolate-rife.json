@@ -1,0 +1,49 @@
+{
+  "format": "zane-studio-scene",
+  "version": 1,
+  "scene": {
+    "id": "video_interpolate",
+    "title": "视频补帧（RIFE）",
+    "shortTitle": "视频补帧",
+    "summary": "上传视频后仅执行 RIFE 补帧（可选裁掉开头帧），保持原分辨率并默认保留原音轨。",
+    "description": "本机独立视频补帧：可选裁头帧 → RIFE 补帧到目标帧率，不执行超分，保持输入分辨率并默认保留裁切后的原音轨。",
+    "accent": "green",
+    "stages": ["上传视频", "设置帧率与裁头", "RIFE 补帧"]
+  },
+  "workflow": {
+    "sceneId": "video_interpolate",
+    "name": "RIFE 视频补帧",
+    "inputs": [
+      { "key": "video", "label": "输入视频", "type": "video_list", "required": true },
+      { "key": "target_fps", "label": "目标帧率（fps）", "type": "number", "required": true, "minimum": 1, "maximum": 120, "defaultValue": 30 },
+      { "key": "trim_frames", "label": "裁掉开头帧数", "type": "number", "required": false, "minimum": 0, "maximum": 4096, "defaultValue": 0 },
+      { "key": "keep_audio", "label": "保留原音轨", "type": "boolean", "required": false, "defaultValue": true }
+    ],
+    "steps": [
+      {
+        "id": "interpolate",
+        "name": "RIFE 视频补帧",
+        "kind": "capability",
+        "capabilityId": "core.code",
+        "capabilityVersion": "1",
+        "capabilityConfig": {
+          "videoPostprocess": { "type": "video_postprocess", "version": 2 },
+          "code": "const trimStartFrames = Number(inputs.trim_frames ?? 0);\nconst targetFps = Number(inputs.target_fps ?? 30);\nconst keepAudio = inputs.keep_audio === undefined ? true : Boolean(inputs.keep_audio);\nreturn { plan: { schemaVersion: 2, operation: 'video_postprocess', mode: 'interpolate', source: 'video', trimStartFrames, targetFps, output: { keepAudio } } };"
+        },
+        "inputs": [
+          { "key": "video", "label": "输入视频", "sourceRef": "input.video", "referenceType": "video_list" },
+          { "key": "target_fps", "label": "目标帧率（fps）", "sourceRef": "input.target_fps" },
+          { "key": "trim_frames", "label": "裁掉开头帧数", "sourceRef": "input.trim_frames" },
+          { "key": "keep_audio", "label": "保留原音轨", "sourceRef": "input.keep_audio" }
+        ],
+        "outputs": [
+          { "key": "plan", "label": "处理计划", "type": "json" },
+          { "key": "interpolated", "label": "补帧视频", "type": "video_list" }
+        ]
+      }
+    ],
+    "outputs": [
+      { "key": "result", "label": "补帧视频", "type": "video_list", "sourceRef": "step.interpolate.outputs.interpolated" }
+    ]
+  }
+}

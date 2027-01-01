@@ -807,7 +807,7 @@ UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为�
 
 ### video-postprocess
 
-core.code 可声明 {type:'video_postprocess',version:2}，由宿主执行 RIFE 补帧与 Tela 0.5.19 原生 RelayVSR x2 超分并归档两个视频，不新增专用步骤。RelayVSR 优先走 Tela serve，仅能力级不支持时回退固定 CLI。旧 version:1 RelayVSR 计划因蓝屏事件保持停用。
+core.code 可声明 {type:'video_postprocess',version:2}，支持 mode='both'（默认，RIFE 补帧 + Tela 0.5.19 原生 RelayVSR x2 超分）、mode='interpolate'（仅 RIFE 补帧）与 mode='upscale'（仅 RelayVSR x2 超分），按需归档对应视频，不新增专用步骤。基础场景拆分为独立补帧（video_interpolate）与独立超分（video_upscale）。旧 version:1 RelayVSR 计划因蓝屏事件保持停用。
 
 | 工具 | 副作用 |
 | --- | --- |
