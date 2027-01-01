@@ -216,7 +216,7 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
             if_none_match=ctx.if_none_match,
             cache_control=ctx.cache_control,
             method=ctx.method,
-            preview_width=parse_preview_width(ctx.query_params.get("w")),
+            preview_width=parse_preview_width(dict(ctx.query_params).get("w")),
         )
 
     @registry.operation(
@@ -238,7 +238,7 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
             if_none_match=ctx.if_none_match,
             cache_control=ctx.cache_control,
             method=ctx.method,
-            preview_width=parse_preview_width(ctx.query_params.get("w")),
+            preview_width=parse_preview_width(dict(ctx.query_params).get("w")),
         )
 
     @registry.operation(
@@ -465,7 +465,7 @@ def register_run_routes(registry: OperationRegistry, service: RunService) -> Non
             if_none_match=ctx.if_none_match,
             cache_control=ctx.cache_control,
             method=ctx.method,
-            preview_width=parse_preview_width(ctx.query_params.get("w")),
+            preview_width=parse_preview_width(dict(ctx.query_params).get("w")),
         )
 
     @registry.operation(
