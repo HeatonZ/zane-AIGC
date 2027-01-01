@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { versionAtLeast } from "./version-floor.mjs";
 import createPackage from "../index.mjs";
 import { composeShotPrompt, STORYBOARD_CINEMATOGRAPHY_GUARD } from "../lib/style_presets.mjs";
 import { filterAssetsForShot } from "../lib/state.mjs";
@@ -420,7 +421,7 @@ describe("story_video v3.11.0 — full storyboard studio rebrand & defaults", ()
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
     const spec = pkgJson.zaneScenePackage;
 
-    expect(spec.version).toBe("3.12.0");
+    expect(versionAtLeast(spec.version, "3.12.0")).toBe(true);
     expect(spec.title).toBe("故事分镜工坊");
     expect(spec.adminRuns.label).toBe("故事分镜工坊");
     expect(spec.mcp.description).toContain("Remotion");

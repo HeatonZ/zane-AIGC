@@ -1,7 +1,7 @@
 import { RefreshCw, Save } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { checkAudioCppTts, loadAudioCppTtsSettings, saveAudioCppTtsSettings, type AudioCppTtsSettingsUpdate } from "../lib/api";
-import type { AudioCppTtsBackend, AudioCppTtsDefaultFamily, AudioCppTtsReadiness, AudioCppTtsSettings } from "../lib/contracts/audiocppTts";
+import type { AudioCppTtsBackend, AudioCppTtsDefaultFamily, AudioCppTtsFamily, AudioCppTtsReadiness, AudioCppTtsSettings } from "../lib/contracts/audiocppTts";
 
 function formValues({ id: _id, format: _format, configured: _configured, nextAction: _nextAction, activeFamily: _activeFamily, ...values }: AudioCppTtsSettings): AudioCppTtsSettingsUpdate {
   return values;
@@ -9,7 +9,7 @@ function formValues({ id: _id, format: _format, configured: _configured, nextAct
 
 export default function AudioCppTtsConfig({ onRequestError }: { onRequestError?: (error: unknown) => boolean } = {}) {
   const [form, setForm] = useState<AudioCppTtsSettingsUpdate>();
-  const [activeFamily, setActiveFamily] = useState<"voxcpm2" | "ming3_tts">();
+  const [activeFamily, setActiveFamily] = useState<AudioCppTtsFamily>();
   const [readiness, setReadiness] = useState<AudioCppTtsReadiness>();
   const [busy, setBusy] = useState(false);
   const [needsRead, setNeedsRead] = useState(false);
@@ -55,7 +55,7 @@ export default function AudioCppTtsConfig({ onRequestError }: { onRequestError?:
   return (
     <form className="connection-settings" onSubmit={save}>
       <div className="connection-section-heading">
-        <div><div><h2>本地语音合成 / TTS（audio.cpp）</h2><p>本机 C++ CLI · 支持 VoxCPM2（48kHz，推荐）与 Ming3 · 独占 GPU 锁{activeFamily ? ` · 当前激活：${activeFamily}` : ""}</p></div></div>
+        <div><div><h2>本地语音合成 / TTS（audio.cpp）</h2><p>本机 C++ CLI · 支持 VoxCPM2（48kHz，推荐）、Ming3 与 Qwen3-TTS（24kHz，仅声音设计）· 独占 GPU 锁{activeFamily ? ` · 当前激活：${activeFamily}` : ""}</p></div></div>
         <button type="button" className="button button-outline" disabled={busy} onClick={() => void read()}><RefreshCw size={14} />重新读取</button>
       </div>
       {form && <>
@@ -67,9 +67,11 @@ export default function AudioCppTtsConfig({ onRequestError }: { onRequestError?:
               <option value="">自动（优先 VoxCPM2，其次 Ming3）</option>
               <option value="voxcpm2">voxcpm2（48kHz 单模型全能）</option>
               <option value="ming3_tts">ming3_tts（兼容旧版 / 内置 IP 音色）</option>
+              <option value="qwen3_tts">qwen3_tts（24kHz，仅 voice_design；voice_clone 仍走 voxcpm2）</option>
             </select>
           </label>
           <label className="field-group"><span className="field-label">VoxCPM2 模型路径</span><input className="text-input mono-input" value={form.voxcpm2ModelPath} onChange={event => setForm({ ...form, voxcpm2ModelPath: event.target.value })} disabled={disabled} placeholder="例如 D:/soft/audio-cpp/models/VoxCPM2-GGUF/voxcpm2-q8_0.gguf" /></label>
+          <label className="field-group"><span className="field-label">Qwen3-TTS 声音设计模型路径（voice_design 专用）</span><input className="text-input mono-input" value={form.qwen3TtsModelPath} onChange={event => setForm({ ...form, qwen3TtsModelPath: event.target.value })} disabled={disabled} placeholder="例如 D:/soft/audio-cpp/models/Qwen3-TTS-12Hz-1.7B-VoiceDesign-GGUF/qwen3-tts-12hz-1.7b-voicedesign-q8_0.gguf" /></label>
           <label className="field-group"><span className="field-label">Ming3 TTS 模型路径（可选备用）</span><input className="text-input mono-input" value={form.ming3TtsModelPath} onChange={event => setForm({ ...form, ming3TtsModelPath: event.target.value })} disabled={disabled} placeholder="例如 D:/soft/audio-cpp/models/Ming-3.0-TTS-0.5B-GGUF/ming-3.0-tts-0.5b-bf16.gguf" /></label>
           <label className="field-group">
             <span className="field-label">推理后端</span>

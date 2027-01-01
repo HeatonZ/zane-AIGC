@@ -32,8 +32,20 @@ from .video_postproc import run_process
 class AudioCppTtsProvider:
     """Route voice cloning, design, and built-in synthesis through audio.cpp."""
 
-    _SUPPORTED_CONFIG_FAMILIES = frozenset({"auto", "voxcpm2", "ming3_tts"})
-    _RUNTIME_FAMILIES = frozenset({"voxcpm2", "ming3_tts"})
+    _SUPPORTED_CONFIG_FAMILIES = frozenset({"auto", "voxcpm2", "ming3_tts", "qwen3_tts"})
+    # qwen3_tts is a design-only runtime family: voice_design is synthesised by
+    # Qwen3-TTS, while voice_clone / custom_voice keep the voxcpm2/ming3 path.
+    _RUNTIME_FAMILIES = frozenset({"voxcpm2", "ming3_tts", "qwen3_tts"})
+    _QWEN3_TTS_FAMILY = "qwen3_tts"
+    # VoxCPM2's design path has no sampling controls (seed only), so its anchor
+    # wav is unreproducible and its 7.5 kHz spike is amplified by the following
+    # clone; Qwen3-TTS designs the voice instead.
+    # audio.cpp's Qwen3-TTS factory samples at temperature 0.9 / top_k 50 with a
+    # random seed, so an omitted seed is both unreproducible and 5 dB noisier in
+    # 6-8 kHz (-16.4 dBFS vs -21.2 dBFS with this seed). Always pass it.
+    _QWEN3_DESIGN_SEED = 12345
+    # Qwen3-TTS emits 24 kHz; voxcpm2 emits 48 kHz.
+    _QWEN3_OUTPUT_SAMPLE_RATE = 24000
     _MING3_IP_VOICE_IDS = frozenset({"US_Emma", "US_James", "UK_George", "UK_Charlotte"})
     _MING3_MAX_VOICE_CLONE_REF_SECONDS = 20.0
     _MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS = 120
@@ -95,7 +107,7 @@ class AudioCppTtsProvider:
     async def validate_config(self, config: dict[str, Any]) -> None:
         family = config.get("family")
         if not isinstance(family, str) or family not in self._SUPPORTED_CONFIG_FAMILIES:
-            raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "family 必须为 auto、voxcpm2 或 ming3_tts")
+            raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "family 必须为 auto、voxcpm2、ming3_tts 或 qwen3_tts")
         language = config.get("language", "zh")
         if not isinstance(language, str) or not language.strip():
             raise ApiError(400, "AUDIOCPP_TTS_INVALID_CONFIG", "language 必须为非空字符串")
@@ -114,7 +126,10 @@ class AudioCppTtsProvider:
         if not enabled:
             raise ApiError(409, "AUDIOCPP_TTS_DISABLED", "audio.cpp TTS 未启用")
         value = {"enabled": True}
-        for key in ("executablePath", "ming3TtsModelPath", "voxcpm2ModelPath", "defaultFamily", "backend"):
+        for key in (
+            "executablePath", "ming3TtsModelPath", "voxcpm2ModelPath",
+            "qwen3TtsModelPath", "defaultFamily", "backend",
+        ):
             text = raw.get(key, "")
             if not isinstance(text, str):
                 raise ApiError(409, "AUDIOCPP_TTS_INVALID_CONFIG", "audio.cpp TTS 设置格式无效")
@@ -161,11 +176,7 @@ class AudioCppTtsProvider:
             )
         requested_family = str(config.get("family") or "auto")
         family = self._resolve_family(requested_family, settings)
-        model_raw = (
-            settings["voxcpm2ModelPath"].strip()
-            if family == "voxcpm2"
-            else settings["ming3TtsModelPath"].strip()
-        )
+        model_raw = self._family_model_path(family, settings)
         required_mb = estimate_model_vram_mb(
             model_raw, multiplier=1.4, overhead_mb=640, min_mb=1280
         )
@@ -187,6 +198,37 @@ class AudioCppTtsProvider:
         if settings.get("voxcpm2ModelPath", "").strip():
             return "voxcpm2"
         return "ming3_tts"
+
+    @classmethod
+    def _resolve_family_for_mode(cls, requested: str, mode: str, settings: dict[str, Any]) -> str:
+        """Resolve the family for one request, letting voice_design use Qwen3-TTS.
+
+        An explicit family always wins. Otherwise only voice_design moves to
+        qwen3_tts (and only when a Qwen3 model is configured); voice_clone and
+        custom_voice keep the voxcpm2/ming3 resolution byte-for-byte. qwen3_tts
+        is design-only, so it is never inherited as an automatic default.
+        """
+        if requested in cls._RUNTIME_FAMILIES:
+            return requested
+        if mode == "voice_design" and settings.get("qwen3TtsModelPath", "").strip():
+            return cls._QWEN3_TTS_FAMILY
+        if settings.get("defaultFamily", "") == cls._QWEN3_TTS_FAMILY:
+            settings = {**settings, "defaultFamily": ""}
+        return cls._resolve_family(requested, settings)
+
+    @staticmethod
+    def _family_model_path(family: str, settings: dict[str, Any]) -> str:
+        """Model path for ``family``; an empty string means "not configured".
+
+        qwen3_tts never borrows another family's GGUF: a missing path has to
+        fail closed with AUDIOCPP_TTS_NOT_CONFIGURED instead of silently
+        synthesising with voxcpm2.
+        """
+        if family == "qwen3_tts":
+            return settings.get("qwen3TtsModelPath", "").strip()
+        if family == "voxcpm2":
+            return settings.get("voxcpm2ModelPath", "").strip()
+        return settings.get("ming3TtsModelPath", "").strip()
 
     @staticmethod
     def _format_voxcpm2_prompt_text(prompt: str, text: str) -> str:
@@ -1015,7 +1057,7 @@ class AudioCppTtsProvider:
                 raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "reference_audio 仅可用于 voice_clone")
             if mode == "voice_design" and not ((voice_description and voice_description.strip()) or (instruct and instruct.strip())):
                 raise ApiError(400, "AUDIOCPP_TTS_INVALID_INPUT", "voice_design 必须提供 voice_description 或 instruct")
-            family = self._resolve_family(ctx.config["family"], settings)
+            family = self._resolve_family_for_mode(ctx.config["family"], mode, settings)
             if family == "ming3_tts":
                 if mode == "voice_clone" and reference_text and len(reference_text.strip()) > self._MING3_MAX_VOICE_CLONE_REF_TEXT_CHARS:
                     raise ApiError(
@@ -1027,6 +1069,13 @@ class AudioCppTtsProvider:
                     raise ApiError(400, "AUDIOCPP_TTS_UNKNOWN_VOICE_ID", "voice_id 仅支持 Ming3 IP 内置音色 US_Emma/US_James/UK_George/UK_Charlotte")
             elif voice_id and voice_id.strip():
                 raise ApiError(400, "AUDIOCPP_TTS_UNKNOWN_VOICE_ID", "VoxCPM2 不支持内置音色 voice_id，请改用 voice_design 或 voice_clone，或将 family 切换为 ming3_tts")
+            if family == "qwen3_tts" and mode != "voice_design":
+                # Qwen3-TTS is wired for design only; cloning must stay on voxcpm2.
+                raise ApiError(
+                    400,
+                    "AUDIOCPP_TTS_INVALID_CONFIG",
+                    "qwen3_tts 仅用于 voice_design；voice_clone / custom_voice 请使用 voxcpm2 或 ming3_tts",
+                )
             if family == "voxcpm2" and len(text) > self._VOXCPM2_MAX_TEXT_CHARS:
                 # Resource guard, not a model limit: one call must not pin a
                 # multi-hour synthesis (and hundreds of MB of wav) in memory.
@@ -1036,7 +1085,7 @@ class AudioCppTtsProvider:
                     f"text 超过 {self._VOXCPM2_MAX_TEXT_CHARS} 字符上限（当前 {len(text)} 字符），请拆分为多次调用",
                 )
             exe_raw = settings["executablePath"].strip()
-            model_raw = settings["voxcpm2ModelPath"].strip() if family == "voxcpm2" else settings["ming3TtsModelPath"].strip()
+            model_raw = self._family_model_path(family, settings)
             if not exe_raw or not model_raw:
                 raise ApiError(409, "AUDIOCPP_TTS_NOT_CONFIGURED", "audio.cpp CLI 或所选 TTS 模型路径未配置")
             exe_path, model_path = Path(exe_raw).resolve(), Path(model_raw).resolve()
@@ -1210,6 +1259,12 @@ class AudioCppTtsProvider:
                             argv.extend(["--text", self._format_voxcpm2_prompt_text(prompt, text)])
                         else:
                             argv.extend(["--text", text])
+                    elif family == "qwen3_tts":
+                        # One call for the whole take: Qwen3-TTS has no 160-char
+                        # segment ceiling, and --instruct is a first-class flag
+                        # (not a --request-option).
+                        prompt = voice_description.strip() if voice_description and voice_description.strip() else instruct.strip()
+                        argv.extend(["--instruct", prompt, "--text", text])
                     else:
                         argv.extend(["--language", ctx.config.get("language", "zh").strip(), "--text", text])
                         if mode == "voice_clone" and ref_path is not None:
@@ -1230,7 +1285,11 @@ class AudioCppTtsProvider:
                                 "--text-chunk-size", str(self._MING3_DEFAULT_TEXT_CHUNK_SIZE),
                                 "--text-chunk-mode", "endline",
                             ])
-                    if seed is not None:
+                    if family == "qwen3_tts":
+                        # Never let the factory's random seed through: unseeded
+                        # runs are unreproducible and 5 dB noisier in 6-8 kHz.
+                        argv.extend(["--seed", str(seed if seed is not None else self._QWEN3_DESIGN_SEED)])
+                    elif seed is not None:
                         argv.extend(["--seed", str(seed)])
                     argv.extend(["--out", str(temp_output), "--out-format", "pcm16", "--metrics"])
                     await self._run_cli(argv, exe_path=exe_path, settings=settings, ctx=ctx)
@@ -1243,9 +1302,17 @@ class AudioCppTtsProvider:
             final_audio = media_dir / filename
             with wave.open(str(final_audio), "rb") as audio:
                 duration = audio.getnframes() / audio.getframerate()
+                # Never assume voxcpm2's 48 kHz: Qwen3-TTS emits 24 kHz.
+                sample_rate = audio.getframerate()
             receipt = {
                 "provider": self.capability_id, "model": model_path.name, "family": family,
                 "runId": str(ctx.run_id), "stepId": ctx.step_id, "mode": mode,
+                # Qwen3-TTS design always runs with a pinned seed, so the receipt
+                # states the seed that actually produced these bytes.
+                "seed": seed if seed is not None else (
+                    self._QWEN3_DESIGN_SEED if family == "qwen3_tts" else None
+                ),
+                "sampleRate": sample_rate,
                 "sha256": sha256(final_audio.read_bytes()).hexdigest(), "durationSec": duration,
                 "textSha256": sha256(text.encode("utf-8")).hexdigest(),
                 "segmented": segmented,

@@ -121,9 +121,11 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
         self.exe = self.root / "audiocpp_cli.exe"
         self.model = self.root / "ming3.gguf"
         self.voxcpm2_model = self.root / "voxcpm2.gguf"
+        self.qwen3_model = self.root / "qwen3-tts-voicedesign.gguf"
         self.exe.write_bytes(b"fake")
         self.model.write_bytes(b"fake")
         self.voxcpm2_model.write_bytes(b"fake")
+        self.qwen3_model.write_bytes(b"fake")
         self.settings = dict(enabled=True, executablePath=str(self.exe), ming3TtsModelPath=str(self.model), backend="cpu", device=0, timeoutSeconds=900)
         self.repo = Repo(self.settings)
         self.run_id = uuid4()
@@ -438,6 +440,37 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(missing_checked.json()["ming3TtsModelExists"])
                 self.assertFalse(missing_checked.json()["voxcpm2ModelExists"])
 
+                # The design-only Qwen3-TTS path is a first-class setting: it
+                # round-trips, can be the default family, and its missing file
+                # fails readiness without disturbing the voxcpm2 clone model.
+                qwen_payload = {
+                    **vox_payload,
+                    "revision": 3,
+                    "qwen3TtsModelPath": str(self.qwen3_model),
+                    "defaultFamily": "qwen3_tts",
+                }
+                qwen_saved = await client.patch(route, json=qwen_payload)
+                self.assertEqual(qwen_saved.status_code, 200, qwen_saved.text)
+                self.assertEqual(qwen_saved.json()["qwen3TtsModelPath"], str(self.qwen3_model))
+                self.assertEqual(qwen_saved.json()["activeFamily"], "qwen3_tts")
+                qwen_checked = await client.post(route + "/check", json={})
+                self.assertEqual(qwen_checked.status_code, 200)
+                self.assertTrue(qwen_checked.json()["ready"])
+                self.assertTrue(qwen_checked.json()["qwen3TtsModelExists"])
+                self.assertTrue(qwen_checked.json()["voxcpm2ModelExists"])
+                self.assertEqual(qwen_checked.json()["activeFamily"], "qwen3_tts")
+                missing_qwen = {
+                    **qwen_payload,
+                    "revision": 4,
+                    "qwen3TtsModelPath": str(self.root / "missing-qwen3.gguf"),
+                }
+                self.assertEqual((await client.patch(route, json=missing_qwen)).status_code, 200)
+                missing_qwen_checked = await client.post(route + "/check", json={})
+                self.assertFalse(missing_qwen_checked.json()["ready"])
+                self.assertEqual(missing_qwen_checked.json()["activeFamily"], "qwen3_tts")
+                self.assertFalse(missing_qwen_checked.json()["qwen3TtsModelExists"])
+                self.assertTrue(missing_qwen_checked.json()["voxcpm2ModelExists"])
+
 
     async def test_voice_clone_rejects_overlong_reference_audio_and_text_before_spawn(self):
         long_ref = self.run_dir / "inputs" / "files" / "long_ref.wav"
@@ -706,6 +739,104 @@ class AudioCppTtsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.status, "failed")
             self.assertEqual(res.error_code, "AUDIOCPP_TTS_NOT_CONFIGURED")
             spawn.assert_not_awaited()
+
+    # --- qwen3_tts voice_design (voice_clone remains voxcpm2) ---
+
+    def qwen3_repo(self, **overrides):
+        return Repo({
+            **self.settings,
+            "voxcpm2ModelPath": str(self.voxcpm2_model),
+            "qwen3TtsModelPath": str(self.qwen3_model),
+            "defaultFamily": "qwen3_tts",
+            **overrides,
+        })
+
+    async def test_voice_design_routes_to_qwen3_while_clone_stays_voxcpm2(self):
+        provider = self.provider(self.qwen3_repo())
+        settings = await provider._settings_snapshot()
+        self.assertEqual(provider._resolve_family_for_mode("auto", "voice_design", settings), "qwen3_tts")
+        self.assertEqual(provider._resolve_family_for_mode("auto", "voice_clone", settings), "voxcpm2")
+        self.assertEqual(provider._resolve_family_for_mode("auto", "custom_voice", settings), "voxcpm2")
+
+    async def test_qwen3_voice_design_uses_first_class_instruct_and_pinned_seed(self):
+        captured = []
+
+        async def spawn(argv, **_kw):
+            captured.extend(argv)
+            Path(argv[argv.index("--out") + 1]).write_bytes(pcm_wav(240, rate=24000))
+            return 0, b"", b""
+
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn) as proc:
+            result = await self.provider(self.qwen3_repo()).execute(
+                self.ctx(
+                    inputs={"text": "你好。", "mode": "voice_design", "voice_description": "温暖、清晰"},
+                    config={"family": "auto"},
+                )
+            )
+        self.assertEqual(result.status, "completed", result.error_message)
+        proc.assert_awaited_once()
+        args = {captured[i]: captured[i + 1] for i in range(1, len(captured) - 1) if captured[i].startswith("--") and captured[i] != "--metrics"}
+        self.assertEqual(args["--task"], "vdes")
+        self.assertEqual(args["--family"], "qwen3_tts")
+        self.assertEqual(args["--model"], str(self.qwen3_model.resolve()))
+        self.assertEqual(args["--instruct"], "温暖、清晰")
+        # No caller seed: the provider must pin 12345 instead of the factory's random default.
+        self.assertEqual(args["--seed"], "12345")
+        self.assertEqual(args["--text"], "你好。")
+        self.assertNotIn("--request-option", captured)
+        self.assertNotIn("--request-sequence", captured)
+        filename = result.outputs["voice_track"]["items"][0]["filename"]
+        receipt = json.loads((self.run_dir / "outputs" / "media" / filename).with_suffix(".wav.audio-source.json").read_text())
+        self.assertEqual(receipt["family"], "qwen3_tts")
+        self.assertEqual(receipt["mode"], "voice_design")
+        self.assertEqual(receipt["seed"], 12345)
+        self.assertEqual(receipt["sampleRate"], 24000)
+
+    async def test_qwen3_voice_design_is_single_call_and_clone_argv_stays_voxcpm2(self):
+        long_text = ("旁" * 100 + "。") * 3
+        calls = []
+
+        async def spawn(argv, **_kw):
+            calls.append(list(argv))
+            output = Path(argv[argv.index("--out") + 1])
+            output.write_bytes(pcm_wav(120, rate=24000 if "qwen3_tts" in argv else 48000))
+            return 0, b"", b""
+
+        repo = self.qwen3_repo()
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn) as proc:
+            designed = await self.provider(repo).execute(self.ctx(inputs={"text": long_text, "mode": "voice_design", "voice_description": "温暖"}, config={"family": "auto"}))
+            self.assertEqual(designed.status, "completed", designed.error_message)
+            proc.assert_awaited_once()
+        self.assertEqual(calls[0][calls[0].index("--text") + 1], long_text)
+        self.assertNotIn("--request-sequence", calls[0])
+
+        calls.clear()
+        with patch.object(audiocpp_tts, "run_process", side_effect=spawn):
+            cloned = await self.provider(repo).execute(self.ctx(inputs={**self.inputs, "mode": "voice_clone", "seed": 7}, config={"family": "auto"}))
+        self.assertEqual(cloned.status, "completed", cloned.error_message)
+        clone_args = calls[0]
+        self.assertEqual(clone_args[clone_args.index("--family") + 1], "voxcpm2")
+        self.assertEqual(clone_args[clone_args.index("--model") + 1], str(self.voxcpm2_model.resolve()))
+        self.assertEqual(clone_args[clone_args.index("--seed") + 1], "7")
+        self.assertIn("--voice-ref", clone_args)
+        self.assertNotIn("--instruct", clone_args)
+
+    async def test_qwen3_missing_model_fails_closed_before_spawn(self):
+        provider = self.provider()
+        for row in (
+            {**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model), "defaultFamily": "qwen3_tts", "qwen3TtsModelPath": ""},
+            {**self.settings, "voxcpm2ModelPath": str(self.voxcpm2_model), "defaultFamily": "qwen3_tts", "qwen3TtsModelPath": str(self.root / "missing-qwen3.gguf")},
+        ):
+            with patch.object(audiocpp_tts, "run_process", new=AsyncMock()) as spawn:
+                result = await self.provider(Repo(row)).execute(self.ctx(inputs={"text": "你好。", "mode": "voice_design", "voice_description": "温和"}, config={"family": "qwen3_tts"}))
+                self.assertEqual(result.status, "failed")
+                self.assertEqual(result.error_code, "AUDIOCPP_TTS_NOT_CONFIGURED")
+                spawn.assert_not_awaited()
+
+    async def test_qwen3_model_setting_is_read_with_legacy_empty_default(self):
+        settings = await self.provider()._settings_snapshot()
+        self.assertEqual(settings["qwen3TtsModelPath"], "")
+        self.assertIn("qwen3_tts", self.provider()._SUPPORTED_CONFIG_FAMILIES)
 
     # --- voxcpm2 long-text segmentation ---
 

@@ -1271,15 +1271,15 @@ async def _compose_episode_ffmpeg(
                     end_sec=max(st + 0.1, en),
                     position=str(item.get("position") or "bottom"),
                     font_size=int(item["fontSize"]) if isinstance(item.get("fontSize"), (int, float)) else None,
-                    color=str(item["color"]).strip() if isinstance(item["color"], str) and item["color"].strip() else None,
+                    color=str(item.get("color")).strip() if isinstance(item.get("color"), str) and item.get("color").strip() else None,
                     bold=bool(item.get("bold")),
                     border_w=int(item["borderW"]) if isinstance(item.get("borderW"), (int, float)) else None,
                     box=bool(item.get("box")),
                     line_height_ratio=float(item["lineHeightRatio"]) if isinstance(item.get("lineHeightRatio"), (int, float)) else None,
                     y_percent=float(item["yPercent"]) if isinstance(item.get("yPercent"), (int, float)) else None,
-                    x_align=str(item["xAlign"]).strip() if isinstance(item.get("xAlign"), str) and item["xAlign"].strip() else None,
+                    x_align=str(item.get("xAlign")).strip() if isinstance(item.get("xAlign"), str) and item.get("xAlign").strip() else None,
                     max_lines=int(item["maxLines"]) if isinstance(item.get("maxLines"), (int, float)) else None,
-                    border_color=str(item["borderColor"]).strip() if isinstance(item.get("borderColor"), str) and item["borderColor"].strip() else None,
+                    border_color=str(item.get("borderColor")).strip() if isinstance(item.get("borderColor"), str) and item.get("borderColor").strip() else None,
                 )
             )
 
