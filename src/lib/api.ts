@@ -493,9 +493,10 @@ export function loadWorkflowRun(runId: string) {
   return request<WorkflowRunRecord>(`/api/v1/runs/${encodeURIComponent(runId)}`);
 }
 
-export function cancelWorkflowRun(runId: string) {
+export function cancelWorkflowRun(runId: string, reason?: string) {
   return request<{ runId: string; status: "cancelling" }>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, {
     method: "POST",
+    body: JSON.stringify(reason ? { reason } : {}),
   });
 }
 

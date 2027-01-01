@@ -50,6 +50,27 @@ test("运行列表、详情和取消只使用 v1 路由，不回退已删除的�
   ]);
 });
 
+test("取消运行会携带 JSON 请求体与 Content-Type，避免后端参数校验失败", async () => {
+  const requests: Array<{ url: string; method?: string; contentType?: string; body?: BodyInit | null }> = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const headers = init?.headers as Record<string, string> | undefined;
+    requests.push({
+      url: String(input),
+      method: init?.method,
+      contentType: headers?.["Content-Type"],
+      body: init?.body,
+    });
+    return json({ runId, status: "cancelling" });
+  }) as unknown as typeof fetch;
+
+  await cancelWorkflowRun(runId);
+  await cancelWorkflowRun(runId, "admin_cancelled");
+  assert.deepEqual(requests, [
+    { url: `/api/v1/runs/${runId}/cancel`, method: "POST", contentType: "application/json", body: "{}" },
+    { url: `/api/v1/runs/${runId}/cancel`, method: "POST", contentType: "application/json", body: "{\"reason\":\"admin_cancelled\"}" },
+  ]);
+});
+
 test("JSON 404 表示运行记录不存在，不应伪装成旧路由回退", async () => {
   let calls = 0;
   globalThis.fetch = (async () => { calls += 1; return json({ error: "没有找到这条运行记录", code: "REQUEST_FAILED" }, 404); }) as unknown as typeof fetch;

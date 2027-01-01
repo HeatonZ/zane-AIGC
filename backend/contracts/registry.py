@@ -8,7 +8,7 @@ import re
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from fastapi import Depends, FastAPI, Request, Response
+from fastapi import Body, Depends, FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -72,6 +72,17 @@ class OperationSpec:
     def mcp_input_model(self) -> type[BaseModel] | None:
         """Raw HTTP operations can opt in to a separate typed, JSON-only MCP input."""
         return self.raw_mcp_model or self.request_model
+
+
+def _model_accepts_empty_body(model: type[BaseModel]) -> bool:
+    """Return True when every field has a default and empty construction validates."""
+    if not all(not field.is_required() for field in model.model_fields.values()):
+        return False
+    try:
+        model()
+    except Exception:
+        return False
+    return True
 
 
 def path_parameter_names(path: str) -> tuple[str, ...]:
@@ -400,20 +411,36 @@ class OperationRegistry:
 
         if op.request_model is not None:
             req_model = op.request_model
+            if _model_accepts_empty_body(req_model):
 
-            async def endpoint_with_body(
-                body,
-                ctx: RequestContext = Depends(_context_dep),
-            ):
-                result = await op.handler(ctx, body)
-                return _to_http_response(op, result, ctx.request_id, method=ctx.method)
+                async def endpoint_with_optional_body(
+                    body=Body(default=None),
+                    ctx: RequestContext = Depends(_context_dep),
+                ):
+                    result = await op.handler(ctx, req_model() if body is None else body)
+                    return _to_http_response(op, result, ctx.request_id, method=ctx.method)
 
-            endpoint_with_body.__annotations__ = {
-                "body": req_model,
-                "ctx": RequestContext,
-                "return": Any,
-            }
-            endpoint = endpoint_with_body
+                endpoint_with_optional_body.__annotations__ = {
+                    "body": req_model | None,
+                    "ctx": RequestContext,
+                    "return": Any,
+                }
+                endpoint = endpoint_with_optional_body
+            else:
+
+                async def endpoint_with_body(
+                    body,
+                    ctx: RequestContext = Depends(_context_dep),
+                ):
+                    result = await op.handler(ctx, body)
+                    return _to_http_response(op, result, ctx.request_id, method=ctx.method)
+
+                endpoint_with_body.__annotations__ = {
+                    "body": req_model,
+                    "ctx": RequestContext,
+                    "return": Any,
+                }
+                endpoint = endpoint_with_body
         else:
 
             async def endpoint_no_body(
