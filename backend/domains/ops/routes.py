@@ -195,7 +195,7 @@ _CAPABILITY_METADATA: dict[str, dict[str, Any]] = {
     },
     "core.tela": {
         "label": "Tela H3",
-        "description": "通过本机 Tela CLI 执行图片与有声视频生成（fl2va/ref2va/image）。",
+        "description": "通过本机受管 Tela serve 执行图片/有声视频生成（fl2va/ref2va/image）与 RelayVSR x2 视频超分（upscale，静态独占 GPU 锁与算力护栏）。",
         "category": "模型",
         "legacy": {"kind": "capability"},
         "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": True},

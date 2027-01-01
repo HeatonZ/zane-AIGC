@@ -935,9 +935,201 @@ class ProviderBranchTests(unittest.TestCase):
         self.assertEqual(interp["scene"]["id"], "video_interpolate")
         self.assertEqual(upscale["scene"]["id"], "video_upscale")
         self.assertEqual(interp["workflow"]["steps"][0]["capabilityConfig"]["videoPostprocess"], {"type": "video_postprocess", "version": 2})
-        self.assertEqual(upscale["workflow"]["steps"][0]["capabilityConfig"]["videoPostprocess"], {"type": "video_postprocess", "version": 2})
         self.assertIn("mode: 'interpolate'", interp["workflow"]["steps"][0]["capabilityConfig"]["code"])
-        self.assertIn("mode: 'upscale'", upscale["workflow"]["steps"][0]["capabilityConfig"]["code"])
+        upscale_step = upscale["workflow"]["steps"][0]
+        self.assertEqual(upscale_step["capabilityId"], "core.tela")
+        self.assertEqual(upscale_step["capabilityConfig"]["role"], "upscale")
+        self.assertNotIn("code", upscale_step["capabilityConfig"])
+        self.assertNotIn("videoPostprocess", upscale_step["capabilityConfig"])
+        self.assertEqual(upscale_step["capabilityConfig"]["maxSourcePixels"], 2100000)
+        self.assertEqual(upscale_step["capabilityConfig"]["maxTargetPixels"], 8300000)
+        self.assertEqual(upscale_step["capabilityConfig"]["maxDurationSeconds"], 180)
+        self.assertEqual(upscale_step["capabilityConfig"]["maxFrames"], 5400)
+        self.assertEqual(upscale["workflow"]["outputs"][0]["sourceRef"], "step.upscale.outputs.result")
+
+
+class TelaUpscaleAndGpuGuardTests(unittest.TestCase):
+    def test_tela_upscale_static_exclusive_gpu_lock_and_no_skip_yield(self) -> None:
+        from backend.engine.contracts import resolve_gpu_mode
+        from backend.engine.gpu_vram import resolve_gpu_vram_requirement
+        from backend.engine.providers.tela import TelaProvider
+
+        provider = TelaProvider()
+        self.assertEqual(provider.gpu_mode, "exclusive")
+        self.assertEqual(resolve_gpu_mode(provider, {"role": "upscale"}), "exclusive")
+        vram_req = asyncio.run(resolve_gpu_vram_requirement(provider, {"role": "upscale"}, {}))
+        self.assertIsNone(vram_req)
+
+    def test_tela_preflight_validates_upscale_role_and_gpu_limit_config(self) -> None:
+        from backend.engine.tela_foundation import preflight_tela_config
+
+        ok = preflight_tela_config(
+            {
+                "role": "upscale",
+                "maxSourcePixels": 2_100_000,
+                "maxTargetPixels": 8_300_000,
+                "maxDurationSeconds": 180,
+                "maxFrames": 5400,
+            }
+        )
+        self.assertTrue(ok["ok"])
+
+        bad_source = preflight_tela_config({"role": "upscale", "maxSourcePixels": 100})
+        self.assertFalse(bad_source["ok"])
+        self.assertEqual(bad_source["errors"][0]["code"], "TELA_INVALID_CONFIG")
+
+        bad_bool = preflight_tela_config({"role": "upscale", "maxFrames": True})
+        self.assertFalse(bad_bool["ok"])
+
+        bad_dub = preflight_tela_config({"role": "upscale", "dub": True})
+        self.assertFalse(bad_dub["ok"])
+
+    def test_enforce_upscale_gpu_limits_rejects_oversized_inputs(self) -> None:
+        from backend.engine.providers.video_postproc import enforce_upscale_gpu_limits
+
+        # Within default limits passes cleanly
+        enforce_upscale_gpu_limits(
+            {"width": 1280, "height": 720, "durationSeconds": 10.0, "frameCount": 240},
+            {"width": 1920, "height": 1080},
+        )
+        # Source pixels exceed limit (4K source -> 8.29 MP > 2.10 MP)
+        with self.assertRaises(ApiError) as src_ctx:
+            enforce_upscale_gpu_limits(
+                {"width": 3840, "height": 2160, "durationSeconds": 5.0, "frameCount": 120},
+                {"width": 3840, "height": 2160},
+            )
+        self.assertEqual(src_ctx.exception.code, "GPU_COMPUTE_LIMIT_EXCEEDED")
+
+        # Target pixels exceed limit (8K target > 8.30 MP)
+        with self.assertRaises(ApiError) as tgt_ctx:
+            enforce_upscale_gpu_limits(
+                {"width": 1280, "height": 720, "durationSeconds": 5.0, "frameCount": 120},
+                {"width": 7680, "height": 4320},
+            )
+        self.assertEqual(tgt_ctx.exception.code, "GPU_COMPUTE_LIMIT_EXCEEDED")
+
+        # Duration exceeds limit (> 180s)
+        with self.assertRaises(ApiError) as dur_ctx:
+            enforce_upscale_gpu_limits(
+                {"width": 640, "height": 360, "durationSeconds": 240.0, "frameCount": 1000},
+                {"width": 1280, "height": 720},
+            )
+        self.assertEqual(dur_ctx.exception.code, "GPU_COMPUTE_LIMIT_EXCEEDED")
+
+        # Frame count exceeds limit (> 5400 frames)
+        with self.assertRaises(ApiError) as frm_ctx:
+            enforce_upscale_gpu_limits(
+                {"width": 640, "height": 360, "durationSeconds": 100.0, "frameCount": 6000},
+                {"width": 1280, "height": 720},
+            )
+        self.assertEqual(frm_ctx.exception.code, "GPU_COMPUTE_LIMIT_EXCEEDED")
+
+    def test_tela_upscale_role_executes_without_custom_code_and_enforces_limits(self) -> None:
+        from unittest.mock import patch
+        from backend.engine.providers.tela import TelaProvider
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            models = root / "models"
+            _write(models / "diffusion_models" / DIT_NAME, b"dit")
+            _write(models / "vae" / VAE_NAME, b"vae")
+            ffprobe = _write(root / "ffprobe.exe")
+            _write(root / "ffmpeg.exe")
+            tela_exe = _write(root / "tela.exe")
+            run_id = uuid4()
+            source = _write(root / "artifacts" / str(run_id) / "outputs" / "media" / "clip.mp4", MP4_HEADER + b"src")
+            repo = MemorySettingsRepo()
+
+            async def seed() -> None:
+                await repo.put_checked(
+                    "video-postproc",
+                    0,
+                    {"enabled": True, "ffprobePath": str(ffprobe), "timeoutSeconds": 120},
+                )
+                await repo.put_checked(
+                    "tela",
+                    0,
+                    {
+                        "enabled": True,
+                        "executablePath": str(tela_exe),
+                        "modelsPath": str(models),
+                        "device": 0,
+                        "serveEnabled": True,
+                        "checkpoints": {"ref2va": DIT_NAME},
+                    },
+                )
+
+            asyncio.run(seed())
+            serve_calls: list[dict[str, str]] = []
+            serve = _FakeServeManager(serve_calls)
+            probes = {
+                "input.mp4": _stream(320, 240, 24, 48, 2.0, audio=True),
+                "relayvsr-x2.mp4": _stream(640, 480, 24, 48, 2.0, audio=True),
+                "upscaled.mp4": _stream(1440, 1080, 24, 48, 2.0, audio=True),
+            }
+
+            async def fake_run(args, **_kwargs):
+                exe = Path(args[0]).name.lower()
+                if "ffprobe" in exe:
+                    name = Path(args[-1]).name
+                    return 0, json.dumps(probes[name]).encode("utf-8"), b""
+                Path(args[-1]).write_bytes(MP4_HEADER + b"resized")
+                return 0, b"", b""
+
+            async def fake_version(*_a, **_kw):
+                return "tela 0.5.25"
+
+            host = VideoPostprocessHost(
+                settings_repo=repo,
+                artifacts_root=root / "artifacts",
+                version_prober=fake_version,
+                serve_manager=serve,
+            )
+            provider = TelaProvider(
+                settings_repo=repo,
+                artifacts_root=root / "artifacts",
+                serve_manager=serve,
+                video_postprocess=host,
+            )
+            video_input = {"items": [{"kind": "video", "locator": {"type": "path", "value": str(source)}}]}
+
+            # 1) Tight GPU compute limit blocks BEFORE invoking Tela serve
+            with patch("backend.engine.providers.video_postproc.run_process", side_effect=fake_run):
+                blocked = asyncio.run(
+                    provider.execute(
+                        ProviderContext(
+                            run_id=run_id,
+                            step_id="upscale",
+                            item_key="single",
+                            inputs={"video": video_input, "keep_audio": True},
+                            config={"role": "upscale", "maxDurationSeconds": 1},
+                            cancel_event=asyncio.Event(),
+                            output_ports=({"key": "result", "type": "video_list"},),
+                        )
+                    )
+                )
+            self.assertEqual(blocked.status, "failed")
+            self.assertEqual(blocked.error_code, "GPU_COMPUTE_LIMIT_EXCEEDED")
+            self.assertEqual(len(serve_calls), 0)
+
+            # 2) Valid request completes natively via core.tela without prompt/frames/core.code
+            with patch("backend.engine.providers.video_postproc.run_process", side_effect=fake_run):
+                outcome = asyncio.run(
+                    provider.execute(
+                        ProviderContext(
+                            run_id=run_id,
+                            step_id="upscale",
+                            item_key="single",
+                            inputs={"video": video_input, "keep_audio": True},
+                            config={"role": "upscale"},
+                            cancel_event=asyncio.Event(),
+                            output_ports=({"key": "result", "type": "video_list"},),
+                        )
+                    )
+                )
+            self.assertEqual(outcome.status, "completed", outcome.error_message)
+            self.assertIn("result", outcome.outputs)
+            self.assertEqual(len(serve_calls), 1)
 
 
 if __name__ == "__main__":

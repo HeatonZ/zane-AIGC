@@ -15,8 +15,8 @@
     "name": "RelayVSR 视频超分",
     "inputs": [
       { "key": "video", "label": "输入视频", "type": "video_list", "required": true },
-      { "key": "target_width", "label": "目标宽度（可选，留空默认短边 1080p）", "type": "number", "required": false, "minimum": 64, "maximum": 7680 },
-      { "key": "target_height", "label": "目标高度（可选，留空默认短边 1080p）", "type": "number", "required": false, "minimum": 64, "maximum": 7680 },
+      { "key": "target_width", "label": "目标宽度（可选，留空默认短边 1080p）", "type": "number", "required": false, "minimum": 64, "maximum": 4096 },
+      { "key": "target_height", "label": "目标高度（可选，留空默认短边 1080p）", "type": "number", "required": false, "minimum": 64, "maximum": 4096 },
       { "key": "keep_audio", "label": "保留原音轨", "type": "boolean", "required": false, "defaultValue": true }
     ],
     "steps": [
@@ -24,11 +24,14 @@
         "id": "upscale",
         "name": "RelayVSR 视频超分",
         "kind": "capability",
-        "capabilityId": "core.code",
+        "capabilityId": "core.tela",
         "capabilityVersion": "1",
         "capabilityConfig": {
-          "videoPostprocess": { "type": "video_postprocess", "version": 2 },
-          "code": "const keepAudio = inputs.keep_audio === undefined ? true : Boolean(inputs.keep_audio);\nconst hasWidth = inputs.target_width !== undefined && inputs.target_width !== null && inputs.target_width !== '';\nconst hasHeight = inputs.target_height !== undefined && inputs.target_height !== null && inputs.target_height !== '';\nconst output = { keepAudio };\nif (hasWidth || hasHeight) {\n  output.width = Number(inputs.target_width);\n  output.height = Number(inputs.target_height);\n}\nreturn { plan: { schemaVersion: 2, operation: 'video_postprocess', mode: 'upscale', source: 'video', output } };"
+          "role": "upscale",
+          "maxSourcePixels": 2100000,
+          "maxTargetPixels": 8300000,
+          "maxDurationSeconds": 180,
+          "maxFrames": 5400
         },
         "inputs": [
           { "key": "video", "label": "输入视频", "sourceRef": "input.video", "referenceType": "video_list" },
@@ -37,13 +40,12 @@
           { "key": "keep_audio", "label": "保留原音轨", "sourceRef": "input.keep_audio" }
         ],
         "outputs": [
-          { "key": "plan", "label": "处理计划", "type": "json" },
-          { "key": "upscaled", "label": "超分视频", "type": "video_list" }
+          { "key": "result", "label": "超分视频", "type": "video_list" }
         ]
       }
     ],
     "outputs": [
-      { "key": "result", "label": "超分视频", "type": "video_list", "sourceRef": "step.upscale.outputs.upscaled" }
+      { "key": "result", "label": "超分视频", "type": "video_list", "sourceRef": "step.upscale.outputs.result" }
     ]
   }
 }

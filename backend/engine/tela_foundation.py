@@ -212,7 +212,7 @@ def preflight_tela_config(
 
     # ---- L1: Schema & Range ----
     role = str(config.get("role") or "fl2va")
-    if role not in {"image", "fl2va", "ref2va"}:
+    if role not in {"image", "fl2va", "ref2va", "upscale"}:
         add_error("L1", "TELA_INVALID_CONFIG", "Tela role 无效")
 
     spectral = config.get("spectral")
@@ -274,6 +274,42 @@ def preflight_tela_config(
     if steps is not None and (isinstance(steps, bool) or not isinstance(steps, int) or steps < 1 or steps > 200):
         add_error("L1", "TELA_INVALID_CONFIG", "Tela steps 必须为 1 到 200 的整数")
 
+    max_source_pixels = config.get("maxSourcePixels")
+    if max_source_pixels is not None and (
+        isinstance(max_source_pixels, bool)
+        or not isinstance(max_source_pixels, int)
+        or max_source_pixels < 65_536
+        or max_source_pixels > 8_300_000
+    ):
+        add_error("L1", "TELA_INVALID_CONFIG", "Tela maxSourcePixels 必须为 65536 到 8300000 的整数")
+
+    max_target_pixels = config.get("maxTargetPixels")
+    if max_target_pixels is not None and (
+        isinstance(max_target_pixels, bool)
+        or not isinstance(max_target_pixels, int)
+        or max_target_pixels < 65_536
+        or max_target_pixels > 33_177_600
+    ):
+        add_error("L1", "TELA_INVALID_CONFIG", "Tela maxTargetPixels 必须为 65536 到 33177600 的整数")
+
+    max_duration_seconds = config.get("maxDurationSeconds")
+    if max_duration_seconds is not None and (
+        isinstance(max_duration_seconds, bool)
+        or not isinstance(max_duration_seconds, (int, float))
+        or max_duration_seconds < 1
+        or max_duration_seconds > 1800
+    ):
+        add_error("L1", "TELA_INVALID_CONFIG", "Tela maxDurationSeconds 必须为 1 到 1800 的数值")
+
+    max_frames = config.get("maxFrames")
+    if max_frames is not None and (
+        isinstance(max_frames, bool)
+        or not isinstance(max_frames, int)
+        or max_frames < 1
+        or max_frames > 54_000
+    ):
+        add_error("L1", "TELA_INVALID_CONFIG", "Tela maxFrames 必须为 1 到 54000 的整数")
+
     effective = resolve_effective_tela_config(config, prompt_len=prompt_len)
 
     # ---- L2: Cross-Parameter Mutual Exclusion & Model Compatibility ----
@@ -302,7 +338,7 @@ def preflight_tela_config(
     if eff_step_cache == "liteca" and isinstance(steps, int) and steps < 10:
         add_error("L2", "TELA_INVALID_CONFIG", "Tela stepCache=liteca 要求 steps >= 10")
 
-    if effective.get("dub") is True and role == "image":
+    if effective.get("dub") is True and role in {"image", "upscale"}:
         add_error("L2", "TELA_INVALID_CONFIG", "Tela dub 仅支持视频模式（fl2va / ref2va）")
 
     if checkpoint_name and _DISTILLED_CHECKPOINT_RE.search(checkpoint_name):
