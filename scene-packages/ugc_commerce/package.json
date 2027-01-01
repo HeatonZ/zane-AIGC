@@ -423,11 +423,19 @@
       },
       {
         "key": "bgm_volume",
+        "type": "number",
         "label": "BGM 混音音量（0.05–0.60，默认 0.20，轻衬人声不压口播）",
         "required": false,
         "defaultValue": 0.2,
         "minimum": 0.05,
         "maximum": 0.6
+      },
+      {
+        "key": "bgm_enabled",
+        "type": "boolean",
+        "label": "是否启用 BGM 混音（manage_bgm toggle 模式使用）",
+        "required": false,
+        "defaultValue": true
       },
       {
         "key": "auto_subtitles",
@@ -624,6 +632,7 @@
       },
       {
         "key": "target_fps",
+        "type": "number",
         "label": "超分补帧目标帧率（fps，1-120，默认 30，可选 24/30/60）",
         "required": false,
         "minimum": 1,
@@ -656,6 +665,7 @@
       },
       {
         "key": "delete_videos",
+        "type": "boolean",
         "label": "删除商品时是否同时删除其下全部视频（默认 false）",
         "required": false,
         "defaultValue": false

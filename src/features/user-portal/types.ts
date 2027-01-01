@@ -22,6 +22,7 @@ export type ServiceRunDetail = ServiceRunSummary & {
   confirmation?: { step: number; total: number; itemId: string; actions: string[] };
   retry?: { step: number; total: number; itemId: string; action: "retry" };
   credit?: { total: number; settlement?: { charged: number; refunded: number } };
+  error?: string;
 };
 
 export type ServicePackage = {
@@ -65,9 +66,10 @@ export type ActivePackageField = {
 export type ActivePackage = ServicePackage & {
   description?: string;
   fields: ActivePackageField[];
-  inputDefaults: Record<string, unknown>;
   steps: Array<{ itemId: string; name: string; confirmAfter?: boolean }>;
+  inputDefaults: Record<string, unknown>;
   presentation?: ServicePresentation;
+  pricing?: { base?: number; items?: Record<string, { unit?: string; credits?: number }> };
 };
 
 /** 历史侧栏的本地筛选：只改展示，不重新请求接口。 */

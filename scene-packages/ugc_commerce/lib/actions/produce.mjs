@@ -19,6 +19,7 @@ import {
 import {
   creatorStoreKey,
   loadDoc,
+  mutateDocCas,
   normalizeId,
   normalizeVideoNo,
   productStoreKey,
@@ -239,8 +240,7 @@ export async function produceClip({ framework, inputs, log }) {
   }
 
   const takeId = makeTakeId("clip");
-  if (!Array.isArray(clip.takes)) clip.takes = [];
-  clip.takes.push({
+  const clipTake = {
     takeId,
     video: videoFile,
     durationSeconds: seconds,
@@ -269,18 +269,32 @@ export async function produceClip({ framework, inputs, log }) {
     ...(openingSheet ? { openingSheet } : {}),
     ...(qcReport ? { qc: qcReport } : {}),
     createdAt: new Date().toISOString(),
+  };
+  const { value: latestVideo } = await mutateDocCas(framework, bundle.vKey, (doc) => {
+    const targetClip = doc.clips?.[clipId];
+    if (!targetClip) {
+      throw new Error(`视频 ${bundle.productId}/${bundle.videoNo} 不存在镜头：${clipId}`);
+    }
+    if (!Array.isArray(targetClip.takes)) targetClip.takes = [];
+    targetClip.takes.push(clipTake);
+    targetClip.activeTakeId = takeId;
+    if (clip.voiceTrack) {
+      targetClip.voiceTrack = clip.voiceTrack;
+    }
+    if (inputs.visual_brief) targetClip.visualBrief = clip.visualBrief;
+    if (inputs.spoken_line) targetClip.spokenLine = clip.spokenLine;
+    if (inputs.duration_seconds) targetClip.durationSeconds = clip.durationSeconds;
+    if (inputs.video_resolution) {
+      doc.outputResolution = resSpec.resolution;
+    }
+    if (inputs.ref_weight) {
+      doc.refWeight = refWeight;
+    }
+    return doc;
   });
-  clip.activeTakeId = takeId;
-  if (inputs.video_resolution) {
-    bundle.video.outputResolution = resSpec.resolution;
-  }
-  if (inputs.ref_weight) {
-    bundle.video.refWeight = refWeight;
-  }
-  await saveDocCas(framework, bundle.vKey, bundle.video, bundle.vLoaded.revision);
-  const videoSummary = summarizeVideo(bundle.video, {
+  const videoSummary = summarizeVideo(latestVideo, {
     productName: bundle.product.name,
-    creatorName: bundle.creator?.name || bundle.video.creatorId,
+    creatorName: bundle.creator?.name || latestVideo.creatorId,
   });
   await updateSummary(framework, (summary) => {
     summary.videos[bundle.vKey] = videoSummary;
@@ -307,7 +321,6 @@ export async function produceClip({ framework, inputs, log }) {
         voiceSource: audioPlan.voiceSource,
         hasFirstFrame: Boolean(firstFrame),
         refCount: refs.length,
-        durationSeconds: seconds,
         durationSeconds: seconds,
         resolution: resSpec.resolution,
         targetWidth: resSpec.width,

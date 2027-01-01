@@ -635,7 +635,17 @@ class CodePackageService(PackageQueriesMixin):
                 await checked_row(episode_fence.shard)
             res = await self._scene_runner(entry, payload, execution)
             if res.get("status") == "completed":
-                charged_acc[0] = _planned_pricing_units(pricing)
+                cap = _planned_pricing_units(pricing)
+                items = pricing.get("items") if isinstance(pricing, dict) else None
+                item_cfg = items.get(key) if isinstance(items, dict) else None
+                if isinstance(item_cfg, dict) and isinstance(item_cfg.get("credits"), (int, float)) and not isinstance(item_cfg.get("credits"), bool):
+                    raw_base = pricing.get("base") if isinstance(pricing, dict) else 0
+                    base_units = to_units(raw_base) if isinstance(raw_base, (int, float)) and not isinstance(raw_base, bool) and raw_base > 0 else 0
+                    item_units = to_units(item_cfg["credits"]) if item_cfg["credits"] > 0 else 0
+                    next_total = (base_units if charged_acc[0] == 0 else charged_acc[0]) + item_units
+                    charged_acc[0] = min(cap, next_total) if cap > 0 else next_total
+                else:
+                    charged_acc[0] = cap
             return res
 
         async def asset_save(name_or_input: Any, media_val: Any) -> dict[str, Any]:

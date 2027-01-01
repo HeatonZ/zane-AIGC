@@ -251,13 +251,14 @@ export async function generateProductAnchor({ framework, inputs, log }) {
     };
     product.anchorTakes.push(take);
     createdTakes.push(take);
-
     if (inputs.auto_lock === true) {
       const id = mediaIdentity(generatedImage);
-      product.referenceImages = [
-        generatedImage,
-        ...product.referenceImages.filter((r) => mediaIdentity(r) !== id),
-      ];
+      const filtered = product.referenceImages.filter((r) => mediaIdentity(r) !== id);
+      if (angle === "front" || !filtered.length) {
+        product.referenceImages = [generatedImage, ...filtered];
+      } else {
+        product.referenceImages = [...filtered, generatedImage];
+      }
     }
   }
 
@@ -329,13 +330,21 @@ export async function lockProductImage({ framework, inputs, log }) {
           .filter(Boolean)
       : [];
     if (batchTakeIds.length) {
+      const ANGLE_PRIORITY = { front: 0, angle45: 1, side: 2, default: 3, handheld: 4 };
+      const matchedTakes = [];
       for (const tid of batchTakeIds) {
         const hit = product.anchorTakes.find((t) => t.takeId === tid);
-        if (hit?.image) targetImages.push(hit.image);
+        if (hit?.image) matchedTakes.push(hit);
       }
-      if (!targetImages.length) {
+      if (!matchedTakes.length) {
         throw new Error("未找到任何匹配的商品锚点图 take_ids");
       }
+      matchedTakes.sort((a, b) => {
+        const pa = ANGLE_PRIORITY[String(a.angle || "default").toLowerCase()] ?? 3;
+        const pb = ANGLE_PRIORITY[String(b.angle || "default").toLowerCase()] ?? 3;
+        return pa - pb;
+      });
+      targetImages = matchedTakes.map((t) => t.image);
     } else if (inputs.take_id) {
       const takeId = String(inputs.take_id).trim();
       const hit = product.anchorTakes.find((t) => t.takeId === takeId);

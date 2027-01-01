@@ -123,27 +123,26 @@ export function buildCreatorAnchorPrompt({ creator, extraPrompt = "" }) {
   if (extraPrompt) parts.push(`补充要求：${extraPrompt}`);
   return parts.join("\n");
 }
-
 export const PRODUCT_ANGLE_PRESETS = {
   front: {
     key: "front",
     label: "正面平视",
-    directive: "拍摄角度：正前方平视机位，商品正面标签/Logo/结构完整居中面向镜头，左右对称清晰。",
+    directive: "【拍摄视角：0° 正前方平视主图】镜头与商品完全水平正对，商品正面主标签/Logo 完整居中、左右对称清晰，简洁浅色桌面纯实拍。",
   },
   side: {
     key: "side",
     label: "侧面轮廓",
-    directive: "拍摄角度：90° 正侧面平视机位，清晰展示商品厚度、侧面弧线、握柄或接口轮廓细节。",
+    directive: "【强制旋转 90° 纯侧面视角】把商品水平旋转 90° 后平视拍摄纯侧面轮廓（严禁再拍正面主标！），清晰呈现商品侧面厚度、瓶身弧线、按键/接口/握柄侧影，浅色桌面侧拍。",
   },
   angle45: {
     key: "angle45",
     label: "45° 斜拍",
-    directive: "拍摄角度：前侧 45° 立体三分角微俯拍，同时展示商品正面标签与侧面立体厚度质感。",
+    directive: "【45° 斜前侧微俯拍立体视角】相机移至商品前侧 45° 并抬高约 20° 微俯拍，同时展示正面局部、侧面立体厚度与顶部瓶盖/结构轮廓，带自然窗光斜影。",
   },
   handheld: {
     key: "handheld",
     label: "手持特写",
-    directive: "拍摄角度：真实自然人手轻握商品近景特写（仅入镜手部与商品，不露人脸），真实呈现商品握持比例与日常使用感，五指自然无变形。",
+    directive: "【第一人称生活化手持特写】严禁再放在桌面上！改为真实自然单手五指轻握商品举在居家窗边浅景深生活背景前（仅入镜手部与商品，不露人脸），直观展示商品真实握持比例与手感。",
   },
 };
 
@@ -154,12 +153,16 @@ export function normalizeRefWeight(raw) {
 }
 
 export function buildProductAnchorPrompt({ product, angle = "", extraPrompt = "" }) {
-  const anglePreset = PRODUCT_ANGLE_PRESETS[String(angle || "").trim().toLowerCase()] || null;
+  const angleKey = String(angle || "").trim().toLowerCase();
+  const anglePreset = PRODUCT_ANGLE_PRESETS[angleKey] || null;
   const parts = [
     `真实手机高清商品实拍参考图：${product.name || product.productId}。`,
     product.brand ? `品牌：${product.brand}` : "",
     product.category ? `品类：${product.category}` : "",
     anglePreset ? anglePreset.directive : "",
+    angleKey && angleKey !== "front"
+      ? "【强制切换机位视角】参考图仅用于保持商品本身的配色、材质、Logo 与结构一致，严禁照抄参考图的正面角度与原构图，必须严格按本张指定的新视角重新拍摄！"
+      : "",
     product.appearanceLock
       ? `商品外观硬约束（必须严格还原结构、配色、材质与标签细节）：${product.appearanceLock}`
       : "清晰展示商品完整主体、材质质感与细节结构，无变形与多余配件。",

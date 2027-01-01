@@ -943,6 +943,11 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               accountBar={accountBar}
               packageRuns={packageRuns.filter(item => item.packageId === activePackage.packageId)}
               busy={busy}
+              packagePricing={activePackage.pricing}
+              pendingReceipts={receipts.pending.filter(item => item.packageId === activePackage.packageId)}
+              checkingReceiptIds={receipts.checking}
+              onReconcileReceipt={(item) => receipts.reconcile(item, { releaseIfMissing: true })}
+              onReleaseReceipt={(item) => receipts.release(item)}
               readState={async <T,>(key: string) =>
                 api<{ key: string; value: T | null; revision: number }>(
                   "/api/v1/self/packages/" + encodeURIComponent(activePackage.packageId) + "/state?key=" + encodeURIComponent(key),
@@ -952,11 +957,12 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
               runAction={async (action, inputValues, label) => {
                 const accepted = await receipts.submit(activePackage.packageId, "run_stage", { action, inputValues });
                 if (!accepted) {
-                  throw new Error((label || action) + "提交状态未确认，请点击顶部「核对状态」或「解除锁定」后重试。");
+                  throw new Error((label || action) + "提交状态未确认，请点击上方「核对原编号状态」或「解除锁定」后重试。");
                 }
                 void loadPackageRuns();
-                for (let attempt = 0; attempt < 150; attempt += 1) {
-                  await new Promise(resolve => setTimeout(resolve, 1200));
+                // 单镜视频生成通常需要 4-8 分钟，最长轮询 25 分钟；绝不在仍在运行或超时时误报成功。
+                for (let attempt = 0; attempt < 750; attempt += 1) {
+                  await new Promise(resolve => setTimeout(resolve, 2000));
                   const detail = await receipts.readKnown(activePackage.packageId, accepted.packageRunId).catch(() => undefined);
                   if (detail?.packageRunId === accepted.packageRunId) {
                     if (detail.status === "completed") {
@@ -964,13 +970,14 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                       return true;
                     }
                     if (["failed", "cancelled"].includes(detail.status)) {
-                      await loadPackageRuns().catch(() => undefined);
-                      throw new Error((label || action) + "失败：" + receiptStatus(detail));
+                      await Promise.all([loadPackageRuns().catch(() => undefined), loadCredits().catch(() => undefined)]);
+                      const errDetail = detail.error ? `：${detail.error}` : `：${receiptStatus(detail)}`;
+                      throw new Error((label || action) + "失败" + errDetail);
                     }
                   }
                 }
                 await loadPackageRuns().catch(() => undefined);
-                return true;
+                throw new Error((label || action) + "等待超时（后台可能仍在运行），请稍后点击「刷新」核对结果。");
               }}
               uploadFiles={async (kind, files) => {
                 const refs: unknown[] = [];
