@@ -204,9 +204,22 @@ async def detect_clip_volume(
         return None
 
 
+_SUB_LATIN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’][A-Za-z]+)?")
+_SUB_HAN_RE = re.compile(r"[一-鿿]")
+
+
 def _subtitle_char_weight(item: dict[str, Any]) -> int:
-    text = _SUB_PUNCT_RE.sub("", str(item.get("text") or ""))
-    return max(1, len(text))
+    """Subtitle duration weight: Han counts per character (legacy), Latin per word (base + length)."""
+    raw = str(item.get("text") or "")
+    han_count = len(_SUB_HAN_RE.findall(raw))
+    latin_words = _SUB_LATIN_WORD_RE.findall(raw)
+    if not latin_words:
+        # Pure CJK / non-Latin keeps legacy punctuation-stripped character count.
+        text = _SUB_PUNCT_RE.sub("", raw)
+        return max(1, len(text))
+    word_units = sum(4.0 + 0.6 * len(w) for w in latin_words)
+    total = han_count + word_units
+    return max(1, int(round(total)))
 
 
 def _partition_islands_for_items(

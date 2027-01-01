@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -192,11 +193,95 @@ _NO_LINE_START_PUNCT = frozenset("。，、！？；：”’》）】…,.!?;:)
 _WRAP_BREAK_CHARS = frozenset("，。！？；：、,.!?;: ）】》」』")
 
 
+def _text_units(text: str) -> float:
+    return sum(_char_display_width(c) for c in text)
+
+
+def _word_wrap_two_lines(words: list[str], max_units: float) -> tuple[str, str] | None:
+    """Split word list into two lines near the visual midpoint without ever breaking a word."""
+    if len(words) < 2:
+        return None
+    half = _text_units(" ".join(words)) / 2.0
+    best_pair: tuple[str, str] | None = None
+    best_key: tuple[int, float] | None = None
+    for i in range(1, len(words)):
+        left = " ".join(words[:i])
+        right = " ".join(words[i:])
+        left_u = _text_units(left)
+        right_u = _text_units(right)
+        overflow = max(0.0, left_u - max_units) + max(0.0, right_u - max_units)
+        if overflow <= 1e-6:
+            key = (0, abs(left_u - right_u) + abs(left_u - half))
+        else:
+            key = (1, overflow * 10.0 + abs(left_u - right_u))
+        if best_key is None or key < best_key:
+            best_key = key
+            best_pair = (left, right)
+    return best_pair
+
+
+_WRAP_TOKEN_RE = re.compile(r"\S+")
+
+
+def _wrap_space_text_by_word(para: str, max_units: float) -> list[str]:
+    """Greedy wrap on whitespace-separated chunks: never splits a chunk mid-word.
+
+    For pure CJK paragraphs containing spaces, CJK characters can still break
+    individually so width budget is respected.
+    """
+    lines: list[str] = []
+    cur = ""
+    cur_w = 0.0
+    for chunk in _WRAP_TOKEN_RE.findall(para):
+        pieces = [chunk]
+        if sum(_text_units(piece) for piece in pieces) > max_units and not re.search(r"[A-Za-z0-9]", chunk):
+            pieces = list(chunk)
+        for piece in pieces:
+            pw = _text_units(piece)
+            sep_w = _char_display_width(" ") if cur else 0.0
+            if cur and cur_w + sep_w + pw > max_units:
+                lines.append(cur)
+                cur = piece
+                cur_w = pw
+            else:
+                cur = f"{cur} {piece}" if cur and re.search(r"[A-Za-z0-9]", cur + piece) else (cur + piece if cur else piece)
+                cur_w = _text_units(cur)
+    if cur:
+        lines.append(cur)
+    return lines
+
+
 def _balanced_two_line_split(para: str, max_units: float) -> tuple[str, str] | None:
-    """When a paragraph fits comfortably on two lines, split near the visual midpoint at punctuation/space."""
-    total_units = sum(_char_display_width(c) for c in para)
+    """When a paragraph fits comfortably on two lines, split near the visual midpoint at word/punctuation boundary."""
+    total_units = _text_units(para)
     if total_units <= max_units or total_units > max_units * 1.95:
         return None
+    if " " in para.strip():
+        # Space-separated (Latin) text: candidate cuts only at whitespace boundaries.
+        words = para.split()
+        if len(words) < 2:
+            return None
+        best_idx = 0
+        best_dist = float("inf")
+        acc = 0.0
+        for i, ch in enumerate(para):
+            acc += _char_display_width(ch)
+            if ch == " ":
+                left = para[:i].strip()
+                right = para[i:].strip()
+                if not left or not right:
+                    continue
+                left_u = _text_units(left)
+                right_u = _text_units(right)
+                if left_u > max_units or right_u > max_units:
+                    continue
+                dist = abs(acc - total_units / 2.0)
+                if dist < best_dist:
+                    best_dist = dist
+                    best_idx = i
+        if best_idx <= 0:
+            return None
+        return para[:best_idx].strip(), para[best_idx:].strip()
     half = total_units / 2.0
     best_idx = -1
     best_dist = float("inf")
@@ -210,8 +295,8 @@ def _balanced_two_line_split(para: str, max_units: float) -> tuple[str, str] | N
         right = para[split_at:].strip()
         if not left or not right:
             continue
-        left_u = sum(_char_display_width(c) for c in left)
-        right_u = sum(_char_display_width(c) for c in right)
+        left_u = _text_units(left)
+        right_u = _text_units(right)
         if left_u > max_units or right_u > max_units:
             continue
         if len(right) <= 2 or right[0] in _NO_LINE_START_PUNCT:
@@ -268,6 +353,13 @@ def _wrap_overlay_text(
             balanced = _balanced_two_line_split(single_line, cap_units)
             if balanced is not None:
                 return f"{balanced[0]}\n{balanced[1]}", effective_size
+            if " " in single_line and re.search(r"[A-Za-z0-9]", single_line):
+                words = single_line.split()
+                pair = _word_wrap_two_lines(words, cap_units)
+                if pair is not None:
+                    return f"{pair[0]}\n{pair[1]}", effective_size
+                wrapped = _wrap_space_text_by_word(single_line, cap_units)
+                return "\n".join(wrapped[:cap_lines]) if wrapped else single_line, effective_size
             half = total_units / 2.0
             acc = 0.0
             split_at = max(1, len(single_line) // 2)
@@ -292,6 +384,9 @@ def _wrap_overlay_text(
     for paragraph in normalized.split("\n"):
         para = paragraph.strip()
         if not para:
+            continue
+        if " " in para and re.search(r"[A-Za-z0-9]", para):
+            wrapped_lines.extend(_wrap_space_text_by_word(para, max_units))
             continue
         balanced = _balanced_two_line_split(para, max_units)
         if balanced is not None:

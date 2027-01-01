@@ -14,6 +14,7 @@
             <h1 class="studio-title">故事分镜工坊 · 审片看板</h1>
             <div id="kpi-strip" class="kpi-strip"></div>
           </div>
+          <div class="studio-header-actions">
             <div class="view-tabs" role="tablist" aria-label="视图切换">
               <button type="button" class="view-tab active" data-view="board">故事看板</button>
               <button type="button" class="view-tab" data-view="narrators">说书人管理</button>
@@ -39,11 +40,12 @@
               <option value="completed">已完成</option>
               <option value="failed">失败</option>
             </select>
-            <input id="search-input" class="search-input" type="search" placeholder="搜索系列 / 篇号 / 分镜 / Run ID..." />
             <input id="search-input" class="search-input" type="search" placeholder="搜索系列 / 篇号 / 说书人 / 分镜 / Run ID..." />
           </div>
-          <div id="action-status" class="action-status hidden"></div>
         </div>
+        <div id="action-status" class="action-status hidden"></div>
+      </header>
+
       <div id="error-banner" class="error-banner hidden"></div>
       <main id="main-content" class="studio-main"></main>
 

@@ -350,10 +350,16 @@ export function buildI2vRefPrompt({
 
   const spokenLine = String(clip.spokenLine || "").trim();
   if (audioPlan.effectiveMode === "native" && spokenLine) {
+    const langTag = /[一-鿿]/.test(spokenLine) ? "Chinese" : "English";
     const voiceTag = audioPlan.usesAudioTag
-      ? `说话人音色严格跟随 <Audio 1>（${creator?.name || creator?.creatorId || "达人"}）`
-      : "使用自然亲切的真人生活化中文口播原声";
-    parts.push(`【真人原声口播】${voiceTag}，口型、呼吸停顿与自然微表情同步说出：“${spokenLine}”。无背景音乐，保留轻微真实室内环境底噪。`);
+      ? "说话人音色严格跟随 <Audio 1>"
+      : "使用自然生活化的真人口播原声";
+    parts.push(
+      `【真人原声口播】${voiceTag}，口型、呼吸停顿与自然微表情同步逐字说出 <d>[${langTag}] ${spokenLine}</d>。` +
+      "必须逐字完整说出 <d> 内全部台词，不增词、不减词、不重复；语速自然连贯，口播文本完整性优先于动作描述中的秒数分配" +
+      "（即使动作 brief 写了 0-5s/5-10s 分段，也不要把一句话拆开去卡动作点或为填时长拉长停顿）；念完 <d> 台词后自然收口，" +
+      "严禁即兴添加 <d> 以外的任何台词、旁白或填充词（不添加多余词语）。无背景音乐，保留轻微真实室内环境底噪。",
+    );
   } else if (audioPlan.effectiveMode === "forced") {
     parts.push("【外部音频驱动口型】人物面向镜头自然口播，口型节奏与手势贴合输入音轨，表情自然松弛。");
   } else {

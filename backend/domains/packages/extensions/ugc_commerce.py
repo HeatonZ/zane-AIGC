@@ -38,7 +38,13 @@ UGC_ACTION_LABELS: dict[str, str] = {
 
 _UGC_INPUT_COMPATIBILITY = InputCompatibilityPolicy(
     default_action="produce_clip",
-    numeric_text_fields=frozenset({"target_seconds", "duration_seconds", "target_fps", "trim_frames"}),
+    numeric_text_fields=frozenset({
+        "target_seconds",
+        "duration_seconds",
+        "target_fps",
+        "trim_frames",
+        "dialogue_max_retries",
+    }),
     json_text_fields=frozenset({"clips", "overlays", "selling_points"}),
     ratio_fields=frozenset({"ratio"}),
     empty_select_defaults={"export_backend": "concat"},

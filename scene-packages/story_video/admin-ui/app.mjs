@@ -36,6 +36,8 @@ const ACTION_LABELS = {
   select_cover_take: "封面选片",
   assemble_story: "成片合成",
 };
+const STATUS_LABELS = { running: "运行中", completed: "已完成", failed: "失败" };
+
 const state = {
   runs: [],
   narrators: {},
@@ -67,7 +69,6 @@ const state = {
     uploading: false,
     saving: false,
   },
-};
 };
 
 function esc(val) {
@@ -224,6 +225,7 @@ function getFilteredRuns() {
   });
 }
 
+function renderHeader(filtered) {
   const kpiEl = document.getElementById("kpi-strip");
   const total = state.runs.length;
   const completed = state.runs.filter((r) => r.status === "completed").length;
@@ -427,6 +429,11 @@ function renderTimeline(filtered) {
               </tr>`;
           }).join("")}
         </tbody>
+      </table>
+    </div>
+  `;
+}
+
 function renderNarrators() {
   const q = state.search.trim().toLowerCase();
   const list = Object.values(state.narrators || {})
@@ -565,10 +572,6 @@ function renderMain() {
     : "";
   main.innerHTML = content + loadMore;
 }
-    ? `<div class="load-more-wrap"><button type="button" id="load-more-btn" class="btn">加载更多历史任务</button></div>`
-    : "";
-  main.innerHTML = content + loadMore;
-}
 
 function renderDrawer() {
   const backdrop = document.getElementById("drawer-backdrop");
@@ -610,6 +613,7 @@ function renderDrawer() {
   });
   drawer.querySelector("#cancel-run-btn")?.addEventListener("click", cancelActiveRun);
 }
+
 function setActionStatus(msg) {
   const el = document.getElementById("action-status");
   if (!el) return;
@@ -844,6 +848,10 @@ async function fetchRuns(cursor) {
   const errEl = document.getElementById("error-banner");
   errEl.classList.add("hidden");
   try {
+    const collected = cursor ? [...state.runs] : [];
+    const seenIds = new Set(collected.map((x) => x.packageRunId));
+    let cur = cursor || null;
+    let hasMore = false;
     if (!cursor) {
       await fetchNarratorsState();
     }
@@ -930,6 +938,7 @@ async function cancelActiveRun() {
     errEl.classList.remove("hidden");
   }
 }
+
 async function executeConfirmDelete() {
   const target = state.confirmTarget;
   if (!target || state.confirmBusy) return;
@@ -964,6 +973,8 @@ async function executeConfirmDelete() {
     state.confirmBusy = false;
   }
 }
+
+function bindEvents() {
   document.querySelectorAll(".view-tab").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll(".view-tab").forEach((b) => b.classList.remove("active"));
@@ -994,11 +1005,13 @@ async function executeConfirmDelete() {
     state.drawerRunId = null;
     state.drawerDetail = null;
     renderDrawer();
+  });
   document.getElementById("confirm-cancel-btn").addEventListener("click", () => {
     state.confirmTarget = null;
     document.getElementById("confirm-modal").classList.add("hidden");
   });
   document.getElementById("confirm-ok-btn").addEventListener("click", executeConfirmDelete);
+  document.getElementById("lightbox-close").addEventListener("click", () => {
     document.getElementById("lightbox").classList.add("hidden");
   });
 

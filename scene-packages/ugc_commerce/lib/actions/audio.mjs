@@ -22,6 +22,25 @@ import {
   videoStoreKey,
 } from "../state.mjs";
 
+export const ZH_VOICE_SAMPLE_TEXT = "哈喽大家好，今天来跟你们真实分享一款我最近天天在用的宝藏好物，真的太省心了。";
+export const EN_VOICE_SAMPLE_TEXT =
+  "Hey everyone, I just had to share this with you. I have been using it every day lately and it honestly makes life so much easier.";
+
+/**
+ * 参考音色样句须与人物音色描述语言一致：英文 voice_design 用英文样句，避免中文韵律污染英文口播。
+ */
+export function resolveVoiceSampleText({ explicitText, voiceDesign } = {}) {
+  const explicit = String(explicitText || "").trim();
+  if (explicit) {
+    return { text: explicit, language: /[一-鿿]/.test(explicit) ? "zh" : "en" };
+  }
+  const design = String(voiceDesign || "").trim();
+  if (design && !/[一-鿿]/.test(design)) {
+    return { text: EN_VOICE_SAMPLE_TEXT, language: "en" };
+  }
+  return { text: ZH_VOICE_SAMPLE_TEXT, language: "zh" };
+}
+
 const BGM_STYLE_PRESETS = {
   upbeat_acoustic:
     "light upbeat acoustic guitar and soft lo-fi percussion, warm casual lifestyle UGC product review background music, instrumental only, no vocals, gentle non-intrusive rhythm",
@@ -129,9 +148,10 @@ export async function synthesizeVoice({ framework, inputs, log }) {
   }
   const creator = cLoaded.value;
   const voiceDesign = String(inputs.voice_design || creator.voice?.voiceDesign || "").trim();
-  const sampleText =
-    String(inputs.voice_sample_text || inputs.spoken_line || creator.voice?.sampleText || "").trim() ||
-    "哈喽大家好，今天来跟你们真实分享一款我最近天天在用的宝藏好物，真的太省心了。";
+  const { text: sampleText, language: sampleLanguage } = resolveVoiceSampleText({
+    explicitText: inputs.voice_sample_text || inputs.spoken_line,
+    voiceDesign,
+  });
 
   if (!voiceDesign && !creator.voice?.referenceAudio) {
     throw new Error("为人物生成参考音色需提供 voice_design 音色描述（或先上传 voice_audio）");
@@ -154,6 +174,7 @@ export async function synthesizeVoice({ framework, inputs, log }) {
     referenceAudio: audio,
     voiceDesign,
     sampleText,
+    sampleLanguage,
     generatedAt: new Date().toISOString(),
   };
   await saveDocCas(framework, cKey, creator, cLoaded.revision);
