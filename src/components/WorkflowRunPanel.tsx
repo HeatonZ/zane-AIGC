@@ -99,6 +99,24 @@ function formatTimestamp(value?: string) {
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }).format(date);
 }
 
+export function resolveRunInputSnapshotFields(
+  workflowInputs: WorkflowDefinition["inputs"] | undefined,
+  effectiveInputs: Record<string, JsonValue> | undefined,
+) {
+  if (!effectiveInputs) return { inputFields: [] as Array<{ field: NonNullable<WorkflowDefinition["inputs"]>[number]; present: boolean; value: JsonValue | undefined }>, extraInputKeys: [] as string[] };
+  const declared = workflowInputs ?? [];
+  const allDeclaredKeys = new Set(declared.map(field => field.key));
+  const inputFields = declared.flatMap(field => {
+    const hasKey = Object.prototype.hasOwnProperty.call(effectiveInputs, field.key);
+    const value = hasKey ? effectiveInputs[field.key] : undefined;
+    const present = hasKey && hasContent(value);
+    if (field.hidden && !present) return [];
+    return [{ field, present, value }];
+  });
+  const extraInputKeys = Object.keys(effectiveInputs).filter(key => !allDeclaredKeys.has(key));
+  return { inputFields, extraInputKeys };
+}
+
 function defaultTab(status: WorkflowRunResult["status"]): RunDetailTab {
   return status === "completed" ? "results" : "steps";
 }
@@ -154,9 +172,7 @@ export default function WorkflowRunPanel({
   const iterationCount = iterationSteps.reduce((total, step) => total + (step.items?.length ?? 0), 0);
   const finalOutputs = outputs.filter((output) => hasContent(output.value)).sort((a, b) => Number(runOutputMediaItems(b.value, b.type).length > 0) - Number(runOutputMediaItems(a.value, a.type).length > 0));
   const emptyOutputs = outputs.filter((output) => !hasContent(output.value));
-  const inputFields = (snapshotWorkflow?.inputs ?? []).filter(field => effectiveInputs && Object.prototype.hasOwnProperty.call(effectiveInputs, field.key));
-  const declaredInputKeys = new Set(inputFields.map(field => field.key));
-  const extraInputKeys = effectiveInputs ? Object.keys(effectiveInputs).filter(key => !declaredInputKeys.has(key)) : [];
+  const { inputFields, extraInputKeys } = resolveRunInputSnapshotFields(snapshotWorkflow?.inputs, effectiveInputs);
   const inputCount = inputFields.length + extraInputKeys.length;
   const canComposeClips = !["queued", "running", "cancelling", "waiting"].includes(result.status) && result.steps.some(step => step.items?.some(item => item.status === "completed") && Object.values(step.outputTypes ?? {}).some(type => /^(video|video_list)$/.test(type)));
   const hasCommercePack = !["queued", "running", "cancelling"].includes(result.status) && (outputs.some((output) => output.key === "commerce_manifest" && Array.isArray(output.value) && output.value.length > 0) || result.steps.some((step) => step.items?.some((item) => item.status === "completed" && item.outputs?.commerce_manifest)));
@@ -318,9 +334,9 @@ export default function WorkflowRunPanel({
 
       {tab === "inputs" && <div className="run-pane run-inputs-pane">
         {!effectiveInputs ? <div className="run-pane-empty"><PackageOpen size={22} />这次运行没有保存输入快照。</div> : (inputFields.length || extraInputKeys.length) ? <>
-          {inputFields.map((field) => <article className="run-input-card" key={field.key}>
-            <header><h4>{field.label}</h4><small>{field.key} · {field.type}</small></header>
-            <div className="run-input-value"><RunValueView value={effectiveInputs[field.key]} type={field.type} /></div>
+          {inputFields.map(({ field, present, value }) => <article className="run-input-card" key={field.key}>
+            <header><h4>{field.label}</h4><small>{field.key} · {field.type}{present ? "" : " · 未填写"}</small></header>
+            <div className="run-input-value">{present ? <RunValueView value={value} type={field.type} /> : <span className="run-value-empty">未填写</span>}</div>
           </article>)}
           {extraInputKeys.map((key) => <article className="run-input-card" key={key}>
             <header><h4>{labelForKey(key)}</h4><small>{key} · 未在发布快照声明</small></header>

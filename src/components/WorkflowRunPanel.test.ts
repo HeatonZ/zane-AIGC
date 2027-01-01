@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import WorkflowRunPanel, { RunReceiptCard } from "./WorkflowRunPanel";
+import WorkflowRunPanel, { resolveRunInputSnapshotFields, RunReceiptCard } from "./WorkflowRunPanel";
 import type { WorkflowRunRecord } from "../types";
 
 function renderPanel(run: WorkflowRunRecord) {
@@ -144,8 +144,42 @@ test("历史回执缺 quality 子字段或复用来源缺 runId 时仍可渲染"
     artifacts: { finalOutputs: { selector: {} }, mediaExport: {} },
     revision: 1,
   } as unknown as NonNullable<WorkflowRunRecord["receipt"]>;
-
   const html = renderToStaticMarkup(createElement(RunReceiptCard, { receipt }));
   assert.match(html, /未记录/);
   assert.match(html, /asset:未记录/);
+});
+
+test("输入快照保留未填写的可见可选字段（如尾帧）并隐藏空的 hidden 字段", () => {
+  const workflowInputs = [
+    { key: "first_frame", label: "首帧（可选）", type: "image_list" as const, required: false },
+    { key: "last_frame", label: "尾帧（可选）", type: "image_list" as const, required: false },
+    { key: "shots", label: "旧客户端分镜", type: "json" as const, required: false, hidden: true },
+  ];
+
+  // 1. 仅传首帧、未传尾帧：尾帧仍出现在输入快照中并标为未填写，空 hidden 字段隐藏
+  const withoutLast = resolveRunInputSnapshotFields(workflowInputs, {
+    first_frame: [{ filename: "f.png" }],
+    shots: [],
+  });
+  assert.deepEqual(
+    withoutLast.inputFields.map((item) => ({ key: item.field.key, present: item.present })),
+    [
+      { key: "first_frame", present: true },
+      { key: "last_frame", present: false },
+    ],
+  );
+  assert.deepEqual(withoutLast.extraInputKeys, []);
+
+  // 2. 同时传首帧与尾帧：两者均为已填写
+  const withLast = resolveRunInputSnapshotFields(workflowInputs, {
+    first_frame: [{ filename: "f.png" }],
+    last_frame: [{ filename: "l.png" }],
+  });
+  assert.deepEqual(
+    withLast.inputFields.map((item) => ({ key: item.field.key, present: item.present })),
+    [
+      { key: "first_frame", present: true },
+      { key: "last_frame", present: true },
+    ],
+  );
 });
