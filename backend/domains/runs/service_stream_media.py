@@ -335,10 +335,10 @@ class _RunStreamMediaMixin:
         range_header: str | None = None,
         if_none_match: str | None = None,
         cache_control: str | None = None,
-        cache_control: str | None = None,
         method: str = "GET",
         preview_width: int | None = None,
     ) -> OperationResult:
+        row = await self._require_owned_run(run_id_raw, owner_scope=owner_scope)
         if media_index < 0:
             raise ApiError(400, "INVALID_REQUEST", "mediaIndex 不能为负数")
         target_val: Any = None
@@ -386,7 +386,6 @@ class _RunStreamMediaMixin:
             owner_scope=owner_scope,
             range_header=range_header,
             if_none_match=if_none_match,
-            cache_control=cache_control,
             cache_control=cache_control,
             method=method,
             preview_width=preview_width,
