@@ -106,9 +106,9 @@ BASELINE_PURE_DIGESTS: dict[str, str] = {
     # bgm_sidechain, vox_narration_pacing, and vox_spec; refresh projected_actions/projected_resources/combined.
     # story_video v3.12.1 adds optional voice_reference_text for VoxCPM2 ultimate_clone;
     # refresh projected_actions/combined only.
-    "combined": "16ae8ec1dfbd3277e11f046e85f404645f4f12dc990f0c0e350bd00d70727bb8",
+    "combined": "752326b7355249c8a351e19698bc14246e15fdac824c311cabbdd429164bf2c1",
     "media_flags": "a64dcd23f552e59382d6c8286bc26b0991ab4aea67910f3d40544247a427f5f6",
-    "projected_actions": "d60de1ee3932ff204c12b5b26c9866da274d505874f869934f431ee59976f92f",
+    "projected_actions": "61225c340b364c14239f4ee0b1c8c416825e6b9eeb025e738e9cb28767b512c2",
     "projected_resources": "e30b75e3351bea60a2ff58fd6fedd29eaceaac2f2d1a83e296829648968be9aa",
     "schema_helpers": "0cbcf60f79023c4983ce58690ef303eb7ab37af5e649b4388cdf9296389f5842",
 }

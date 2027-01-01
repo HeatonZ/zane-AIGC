@@ -30,6 +30,54 @@ function compactAssetInfo(ref) {
   };
 }
 
+function normalizeProviderFamily(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (!s) return "unknown";
+  if (s === "gpt" || s.startsWith("gpt_")) return "gpt";
+  if (s === "local") return "local";
+  return s;
+}
+
+function buildProviderAudit(frames = [], expectedProvider = "gpt") {
+  const counts = {};
+  const knownFamilies = new Set();
+  const entries = [];
+  for (const frame of frames) {
+    if (!frame || !frame.hasImage) continue;
+    const selected = (frame.takes || []).find((t) => t.takeId === frame.selectedTakeId)
+      || (frame.takes || [])[(frame.takes || []).length - 1]
+      || null;
+    const family = normalizeProviderFamily(selected?.imageProvider);
+    counts[family] = (counts[family] || 0) + 1;
+    if (family !== "unknown") knownFamilies.add(family);
+    entries.push({ frameId: frame.frameId, family });
+  }
+  const expectedFamily = expectedProvider && expectedProvider !== "auto"
+    ? normalizeProviderFamily(expectedProvider)
+    : "";
+  let targetFamily = expectedFamily;
+  if (!targetFamily) {
+    let bestCount = -1;
+    for (const [fam, cnt] of Object.entries(counts)) {
+      if (fam !== "unknown" && cnt > bestCount) {
+        bestCount = cnt;
+        targetFamily = fam;
+      }
+    }
+  }
+  const mixedFrameIds = targetFamily
+    ? entries.filter((e) => e.family !== "unknown" && e.family !== targetFamily).map((e) => e.frameId)
+    : [];
+  const consistent = knownFamilies.size <= 1 && mixedFrameIds.length === 0;
+  return {
+    expectedProvider: expectedProvider || "gpt",
+    families: Array.from(knownFamilies),
+    counts,
+    mixedFrameIds,
+    consistent,
+  };
+}
+
 function computeNextAction({ series, episodeNo, storyDoc, frames, coverImage, narrationReady, finalVideo }) {
   if (!storyDoc.story && !frames.length) {
     return {
@@ -118,6 +166,7 @@ export async function inspectStory({ framework, inputs = {} }) {
               inheritPrevFrame: Boolean(seriesDoc.inherit_prev_frame),
               ratio: seriesDoc.ratio || "",
               imageMp: seriesDoc.image_mp || "1",
+              imageProvider: seriesDoc.image_provider || "gpt",
               voice: seriesDoc.voice || "",
               voiceInstruct: seriesDoc.voice_instruct || "",
               bgmMode: seriesDoc.bgm_mode || "none",
@@ -177,6 +226,7 @@ export async function inspectStory({ framework, inputs = {} }) {
         takeId: t.takeId,
         image: t.image || null,
         runId: t.runId || null,
+        imageProvider: t.imageProvider || null,
         createdAt: t.createdAt || null,
       })),
     };
@@ -184,6 +234,7 @@ export async function inspectStory({ framework, inputs = {} }) {
   const completedFrames = frames.filter((f) => f.hasImage).length;
   const coverImage = getSelectedCoverImage(storyDoc);
   const narrationReady = Boolean(storyDoc.narration?.audio && !storyDoc.narration?.stale);
+  const providerAudit = buildProviderAudit(frames, ctx.image_provider);
   const nextAction = computeNextAction({
     series,
     episodeNo,
@@ -213,6 +264,7 @@ export async function inspectStory({ framework, inputs = {} }) {
         inheritPrevFrame: Boolean(ctx.inherit_prev_frame),
         ratio: ctx.ratio,
         imageMp: ctx.image_mp,
+        imageProvider: ctx.image_provider,
         voice: ctx.voice,
         bgmMode: ctx.bgm_mode,
         bgmSidechain: Boolean(ctx.bgm_sidechain),
@@ -274,6 +326,7 @@ export async function inspectStory({ framework, inputs = {} }) {
           }
         : null,
       finalVideo: storyDoc.finalVideo || null,
+      providerAudit,
       narrativeAudit: storyDoc.narrativeAudit || null,
       nextAction,
       message: storyExists

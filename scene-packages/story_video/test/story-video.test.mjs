@@ -1029,6 +1029,7 @@ describe("story_video v3.5.3 — P0/P1/P2 fixes", () => {
         voice_audio: ["/api/v1/assets/aud-1/versions/1/media"],
         with_cover: true,
         image_mp: "2",
+        image_provider: "auto",
       },
     });
     expect(oneClick.outputs.cover).toContain("run-cover-fallback");
@@ -1112,7 +1113,7 @@ describe("story_video v3.5.4 — default mp=1 (auto), single episode, target 2m 
     const imgCalls = fw.sceneCalls.filter((c) => c.scene === "image");
     expect(imgCalls.length).toBeGreaterThanOrEqual(4);
     for (const c of imgCalls) {
-      expect(c.inputValues.provider).toBe("auto");
+      expect(c.inputValues.provider).toBe("gpt");
       expect(c.inputValues.mp).toBe("1");
     }
 
@@ -1122,6 +1123,7 @@ describe("story_video v3.5.4 — default mp=1 (auto), single episode, target 2m 
       fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"),
     );
     expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "image_mp").defaultValue).toBe("1");
+    expect(pkgJson.zaneScenePackage.inputs.find((i) => i.key === "image_provider").defaultValue).toBe("gpt");
   });
 
   test("evaluateStoryCraft warns on stories over 3 minutes with STORY_TOO_LONG without blocking", () => {
@@ -1216,7 +1218,7 @@ describe("story_video v3.6.0 — review_story engineering audit", () => {
     const fs = await import("node:fs");
     const path = await import("node:path");
     const pkgJson = JSON.parse(fs.readFileSync(path.resolve(import.meta.dir, "../package.json"), "utf-8"));
-    expect(pkgJson.zaneScenePackage.version).toBe("3.12.1");
+    expect(pkgJson.zaneScenePackage.version).toBe("3.12.2");
     expect(pkgJson.zaneScenePackage.description).toContain("调用方主导");
     expect(pkgJson.zaneScenePackage.description).not.toContain("内置编剧起稿与自动改稿");
     expect(pkgJson.zaneScenePackage.executors.some((e) => e.key === "story_review" || e.sceneId === "story_logic_review")).toBe(false);
@@ -1226,5 +1228,205 @@ describe("story_video v3.6.0 — review_story engineering audit", () => {
     expect(csAction.inputFields).toContain("constraints");
     expect(csAction.inputFields).not.toContain("auto_story_review");
     expect(pkgJson.zaneScenePackage.mcp.actions.some((a) => a.action === "review_story" && a.billable === false)).toBe(true);
+  });
+});
+
+describe("story_video v3.12.2 — single image_provider lock & providerAudit", () => {
+  test("runImageScene enforces gpt lock: forces 1MP, passes rejectDegradedFallback, never strips refs on Tela error, and rejects local/degraded results", async () => {
+    const { runImageScene } = await import("../lib/sdk.mjs");
+    const calls = [];
+
+    // 1. Default (gpt) forces mp=1, rejectDegradedFallback=true, and returns actual imageProvider
+    const okFw = {
+      scenes: {
+        list: () => [{ key: "image" }],
+        run: async (payload) => {
+          calls.push(payload);
+          return {
+            runId: "r-gpt-1",
+            status: "completed",
+            outputs: [
+              { stepId: "final_result", key: "images", type: "image_list", value: ["https://mock/gpt.png"] },
+              { stepId: "final_result", key: "meta", type: "json", value: { provider: "gpt_edit", cropped: true } },
+            ],
+          };
+        },
+      },
+    };
+    const res1 = await runImageScene(okFw, {
+      inputValues: { prompt: "test", ratio: "9:16 (Portrait Widescreen)", mp: "2", images: ["https://mock/ref.png"] },
+      title: "gpt-lock",
+    });
+    expect(calls[0].inputValues.provider).toBe("gpt");
+    expect(calls[0].inputValues.mp).toBe("1");
+    expect(calls[0].rejectDegradedFallback).toBe(true);
+    expect(res1.imageProvider).toBe("gpt_edit");
+
+    // 2. Does NOT strip references or retry when TELA_MEDIA_UNVERIFIED happens under gpt lock
+    const telaErrCalls = [];
+    const telaErrFw = {
+      scenes: {
+        list: () => [{ key: "image" }],
+        run: async (payload) => {
+          telaErrCalls.push(payload);
+          return {
+            runId: "r-gpt-err",
+            status: "failed",
+            error: "Tela serve 以下媒体字段尚未经实测验证，拒绝提交：references",
+          };
+        },
+      },
+    };
+    await expect(
+      runImageScene(telaErrFw, {
+        inputValues: { provider: "gpt", prompt: "test", ratio: "9:16 (Portrait Widescreen)", mp: "1", images: ["https://mock/ref.png"] },
+        title: "gpt-no-strip",
+      }),
+    ).rejects.toThrow("references");
+    expect(telaErrCalls).toHaveLength(1);
+
+    // 3. Rejects local meta or degraded=true under gpt lock
+    for (const badResult of [
+      {
+        runId: "r-local-leak",
+        status: "completed",
+        outputs: [
+          { stepId: "final_result", key: "images", type: "image_list", value: ["https://mock/local.png"] },
+          { stepId: "final_result", key: "meta", type: "json", value: { provider: "local" } },
+        ],
+      },
+      {
+        runId: "r-degraded",
+        status: "completed",
+        degraded: true,
+        outputs: [
+          { stepId: "final_result", key: "images", type: "image_list", value: ["https://mock/local.png"] },
+        ],
+      },
+    ]) {
+      const badFw = { scenes: { list: () => [{ key: "image" }], run: async () => badResult } };
+      await expect(
+        runImageScene(badFw, {
+          inputValues: { provider: "gpt", prompt: "test", ratio: "9:16 (Portrait Widescreen)", mp: "1" },
+          title: "gpt-reject-mismatch",
+        }),
+      ).rejects.toMatchObject({ code: "IMAGE_PROVIDER_MISMATCH" });
+    }
+  });
+
+  test("runImageScene enforces local lock and rejects gpt meta", async () => {
+    const { runImageScene } = await import("../lib/sdk.mjs");
+    const calls = [];
+    const badLocalFw = {
+      scenes: {
+        list: () => [{ key: "image" }],
+        run: async (payload) => {
+          calls.push(payload);
+          return {
+            runId: "r-gpt-leak",
+            status: "completed",
+            outputs: [
+              { stepId: "final_result", key: "images", type: "image_list", value: ["https://mock/gpt.png"] },
+              { stepId: "final_result", key: "meta", type: "json", value: { provider: "gpt_edit" } },
+            ],
+          };
+        },
+      },
+    };
+    await expect(
+      runImageScene(badLocalFw, {
+        inputValues: { provider: "local", prompt: "test", ratio: "9:16 (Portrait Widescreen)", mp: "1" },
+        title: "local-reject-gpt",
+      }),
+    ).rejects.toMatchObject({ code: "IMAGE_PROVIDER_MISMATCH" });
+    expect(calls[0].inputValues.provider).toBe("local");
+    expect(calls[0].rejectDegradedFallback).toBe(true);
+  });
+
+  test("propagates image_provider across series/assets/frame/cover and inspect_story reports providerAudit", async () => {
+    const fw = createMockFramework();
+    let imgSeq = 0;
+    const origRun = fw.scenes.run;
+    fw.scenes.run = async (payload) => {
+      if (payload.scene === "image") {
+        imgSeq += 1;
+        fw.sceneCalls.push({ scene: payload.scene, inputValues: payload.inputValues, title: payload.title, runId: `run-img-${imgSeq}`, rejectDegradedFallback: payload.rejectDegradedFallback });
+        const metaProvider = payload.inputValues.images?.length ? "gpt_edit" : "gpt_generate";
+        return {
+          runId: `run-img-${imgSeq}`,
+          status: "completed",
+          outputs: [
+            { stepId: "final_result", key: "images", type: "image_list", value: [`/api/v1/self/runs/run-img-${imgSeq}/media/out.png`] },
+            { stepId: "final_result", key: "meta", type: "json", value: { provider: metaProvider } },
+          ],
+        };
+      }
+      return origRun(payload);
+    };
+    const pkg = createPackage(fw);
+
+    const seriesRes = await pkg.run({
+      action: "create_series",
+      inputs: { series: "纯GPT系列", image_provider: "gpt" },
+    });
+    expect(seriesRes.outputs.imageProvider).toBe("gpt");
+
+    await pkg.run({
+      action: "create_story",
+      inputs: {
+        series: "纯GPT系列",
+        episode_no: "1",
+        story: "第一句。第二句。",
+        image_prompts: "镜头一\n镜头二",
+      },
+    });
+    const assetRes = await pkg.run({
+      action: "generate_assets",
+      inputs: { series: "纯GPT系列", character_prompt: "灰发老人" },
+    });
+    expect(assetRes.outputs.receipt.imageProvider).toBe("gpt_generate");
+
+    const frameRes = await pkg.run({
+      action: "produce_frame",
+      inputs: { series: "纯GPT系列", episode_no: "1", frame_id: "all" },
+    });
+    expect(frameRes.outputs.receipt.requestedImageProvider).toBe("gpt");
+    expect(frameRes.outputs.receipt.imageProvider).toBe("gpt_edit");
+
+    const coverRes = await pkg.run({
+      action: "generate_cover",
+      inputs: { series: "纯GPT系列", episode_no: "1" },
+    });
+    expect(coverRes.outputs.imageProvider).toBe("gpt_edit");
+
+    for (const c of fw.sceneCalls.filter((x) => x.scene === "image")) {
+      expect(c.inputValues.provider).toBe("gpt");
+      expect(c.rejectDegradedFallback).toBe(true);
+    }
+
+    const inspOk = await pkg.run({
+      action: "inspect_story",
+      inputs: { series: "纯GPT系列", episode_no: "1" },
+    });
+    expect(inspOk.outputs.effectiveSettings.imageProvider).toBe("gpt");
+    expect(inspOk.outputs.providerAudit).toEqual({
+      expectedProvider: "gpt",
+      families: ["gpt"],
+      counts: { gpt: 2 },
+      mixedFrameIds: [],
+      consistent: true,
+    });
+
+    // Simulate a legacy mixed local take in f02 and verify providerAudit flags it
+    const { storyStoreKey } = await import("../lib/state.mjs");
+    const key = storyStoreKey("纯GPT系列", "1");
+    const entry = fw.storeMap.get(key);
+    entry.value.frames[1].takes[0].imageProvider = "local";
+    const inspMixed = await pkg.run({
+      action: "inspect_story",
+      inputs: { series: "纯GPT系列", episode_no: "1" },
+    });
+    expect(inspMixed.outputs.providerAudit.consistent).toBe(false);
+    expect(inspMixed.outputs.providerAudit.mixedFrameIds).toEqual(["f02"]);
   });
 });

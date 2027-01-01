@@ -21,6 +21,7 @@ import {
   normalizeBool,
   normalizeExportBackend,
   normalizeExportBackendFallback,
+  normalizeImageProvider,
   normalizeRatioOption,
   normalizeVoxSpec,
   toRuntimeMediaRef,
@@ -110,6 +111,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   const voxSpec = normalizeVoxSpec(inputs.vox_spec);
   const rawImageMp = String(inputs.image_mp ?? "1").trim();
   const imageMp = VALID_IMAGE_MP.has(rawImageMp) ? rawImageMp : "1";
+  const imageProvider = normalizeImageProvider(inputs.image_provider, "gpt");
   const isClone = voiceRef.length > 0;
   const voiceInstruct = isClone
     ? resolveAudioCppCloneInstruct({
@@ -176,6 +178,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
   // 2. 准备多张配图（优先使用上传的图片；未上传时先锁定人物/画风参考图，再按统一画风自动生图）
   const images = [...uploadedImages];
   const imageRunIds = [];
+  const imageProviders = [];
   let characterReferenceRunId = null;
   let characterReferenceImage = null;
   let imageMotions = null;
@@ -199,10 +202,9 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     let referenceImages = [...uploadedReferenceImages];
     let hasCharacterRef = referenceImages.length > 0;
     if (!referenceImages.length && characterPrompt) {
-      const refRes = await runBoundScene(framework, {
-        scene: "image",
+      const refRes = await runImageScene(framework, {
         inputValues: {
-          provider: "auto",
+          provider: imageProvider,
           prompt: buildCharacterReferencePrompt(characterPrompt, imageStyle, {
             stylePreset,
             styleLock,
@@ -212,11 +214,11 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
           mp: imageMp,
         },
         title: "故事人物与画风参考图",
-        expectType: "image_list",
         log,
       });
       characterReferenceImage = refRes.media[0];
       characterReferenceRunId = refRes.runId;
+      imageProviders.push(refRes.imageProvider);
       referenceImages = [characterReferenceImage];
       hasCharacterRef = true;
     }
@@ -265,7 +267,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
         : prompts[i];
       const res = await runImageScene(framework, {
         inputValues: {
-          provider: "auto",
+          provider: imageProvider,
           prompt: finalPrompt,
           ratio,
           mp: imageMp,
@@ -276,6 +278,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
       });
       images.push(res.media[0]);
       imageRunIds.push(res.runId);
+      imageProviders.push(res.imageProvider);
     }
   }
 
@@ -336,7 +339,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     });
     const coverRes = await runImageScene(framework, {
       inputValues: {
-        provider: "auto",
+        provider: imageProvider,
         prompt: coverPromptText,
         ratio: coverRatio,
         mp: imageMp,
@@ -347,6 +350,7 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
     });
     coverImage = coverRes.media[0];
     coverRunId = coverRes.runId;
+    imageProviders.push(coverRes.imageProvider);
   }
 
   // 4. 调用后端受控 ffmpeg / vox(Remotion) 合成完整 MP4
@@ -447,6 +451,9 @@ export async function createStoryVideo({ framework, inputs = {}, log = framework
         ...(composed.truePeakDbfs !== undefined ? { truePeakDbfs: composed.truePeakDbfs } : {}),
         ...(composed.blackFrameCount !== undefined ? { blackFrameCount: composed.blackFrameCount } : {}),
         imageCount: composed.imageCount,
+        requestedImageProvider: imageProvider,
+        imageProvider: imageProviders[imageProviders.length - 1] || imageProvider,
+        ...(imageProviders.length ? { imageProviders } : {}),
         hasBgm: Boolean(composed.hasBgm),
         hasCover: Boolean(coverImage),
         duration: composed.duration,

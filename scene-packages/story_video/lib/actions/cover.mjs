@@ -101,7 +101,7 @@ export async function generateCover({ framework, inputs = {}, log }) {
 
   const res = await runImageScene(framework, {
     inputValues: {
-      provider: "auto",
+      provider: ctx.image_provider,
       prompt: finalPrompt,
       ratio: coverRatio,
       mp: ctx.image_mp,
@@ -126,6 +126,7 @@ export async function generateCover({ framework, inputs = {}, log }) {
           takeId: assignedTakeId,
           image: coverImage,
           runId: res.runId,
+          imageProvider: res.imageProvider,
           prompt: finalPrompt,
           ratio: coverRatio,
           createdAt,
@@ -149,11 +150,14 @@ export async function generateCover({ framework, inputs = {}, log }) {
       image: coverImage,
       ratio: coverRatio,
       runId: res.runId,
+      imageProvider: res.imageProvider,
       refCount: refs.length,
       coverTakeCount: Array.isArray(savedDoc.cover?.takes) ? savedDoc.cover.takes.length : 1,
       receipt: {
         mode: "story_cover",
         ratio: coverRatio,
+        requestedImageProvider: ctx.image_provider,
+        imageProvider: res.imageProvider,
         refCount: refs.length,
         symbolicPropMode: Boolean(ctx.symbolic_prop_mode),
         visualVerified: false,

@@ -266,7 +266,7 @@ export async function produceFrame({ framework, inputs = {}, log }) {
 
     const res = await runImageScene(framework, {
       inputValues: {
-        provider: "auto",
+        provider: ctx.image_provider,
         prompt: finalPrompt,
         ratio: ctx.ratio,
         mp: ctx.image_mp,
@@ -289,6 +289,7 @@ export async function produceFrame({ framework, inputs = {}, log }) {
       meta,
       image,
       runId: res.runId,
+      imageProvider: res.imageProvider,
       prompt: finalPrompt,
       refCount: refs.length,
       propRefCount: matchedPropCount,
@@ -302,6 +303,7 @@ export async function produceFrame({ framework, inputs = {}, log }) {
       takeId: nextTakeId(frame.takes, "take"),
       image,
       runId: res.runId,
+      imageProvider: res.imageProvider,
       prompt: finalPrompt,
       createdAt,
     });
@@ -337,6 +339,7 @@ export async function produceFrame({ framework, inputs = {}, log }) {
           takeId,
           image: item.image,
           runId: item.runId,
+          imageProvider: item.imageProvider,
           prompt: item.prompt,
           createdAt: item.createdAt,
         });
@@ -353,6 +356,7 @@ export async function produceFrame({ framework, inputs = {}, log }) {
     takeId: producedByFrameId.get(item.frameId),
     image: item.image,
     runId: item.runId,
+    imageProvider: item.imageProvider,
     refCount: item.refCount,
     propRefCount: item.propRefCount,
     hasPrevFrameAnchor: item.hasPrevFrameAnchor,
@@ -380,6 +384,8 @@ export async function produceFrame({ framework, inputs = {}, log }) {
         hasPrevFrameAnchor: Boolean(last?.hasPrevFrameAnchor),
         ...(last?.shotType ? { shotType: last.shotType } : {}),
         ...(last?.cameraAngle ? { cameraAngle: last.cameraAngle } : {}),
+        requestedImageProvider: ctx.image_provider,
+        imageProvider: last?.imageProvider || ctx.image_provider,
         symbolicPropMode: Boolean(ctx.symbolic_prop_mode),
         visualVerified: false,
       },
