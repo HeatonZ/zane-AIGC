@@ -123,6 +123,60 @@ export async function runImageScene(framework, { inputValues = {}, title, log })
     log,
   });
 }
+export const STANDARD_RESOLUTIONS = {
+  "9:16": {
+    "480p": { width: 480, height: 854, mp: "0.5", label: "480P" },
+    "720p": { width: 720, height: 1280, mp: "1", label: "720P" },
+    "1080p": { width: 1080, height: 1920, mp: "2", label: "1080P" },
+    "2k": { width: 1440, height: 2560, mp: "2", label: "2K" },
+  },
+  "16:9": {
+    "480p": { width: 854, height: 480, mp: "0.5", label: "480P" },
+    "720p": { width: 1280, height: 720, mp: "1", label: "720P" },
+    "1080p": { width: 1920, height: 1080, mp: "2", label: "1080P" },
+    "2k": { width: 2560, height: 1440, mp: "2", label: "2K" },
+  },
+  "1:1": {
+    "480p": { width: 480, height: 480, mp: "0.5", label: "480P" },
+    "720p": { width: 720, height: 720, mp: "1", label: "720P" },
+    "1080p": { width: 1080, height: 1080, mp: "2", label: "1080P" },
+    "2k": { width: 1440, height: 1440, mp: "2", label: "2K" },
+  },
+  "3:4": {
+    "480p": { width: 480, height: 640, mp: "0.5", label: "480P" },
+    "720p": { width: 720, height: 960, mp: "1", label: "720P" },
+    "1080p": { width: 1080, height: 1440, mp: "2", label: "1080P" },
+    "2k": { width: 1440, height: 1920, mp: "2", label: "2K" },
+  },
+};
+
+export function normalizeStandardResolution(rawResolution, legacyVideoMp) {
+  const raw = String(rawResolution || "").trim().toLowerCase();
+  if (raw === "480p" || raw === "480") return "480p";
+  if (raw === "720p" || raw === "720") return "720p";
+  if (raw === "1080p" || raw === "1080" || raw === "fhd") return "1080p";
+  if (raw === "2k" || raw === "1440p" || raw === "1440" || raw === "qhd") return "2k";
+  const mp = String(legacyVideoMp || "").trim();
+  if (mp === "0.5") return "480p";
+  if (mp === "1") return "720p";
+  if (mp === "2") return "1080p";
+  return "1080p";
+}
+
+export function resolveStandardResolution(rawResolution, ratio = "9:16", legacyVideoMp = undefined) {
+  const r = String(ratio || "9:16").trim();
+  const normRatio = STANDARD_RESOLUTIONS[r] ? r : "9:16";
+  const resolution = normalizeStandardResolution(rawResolution, legacyVideoMp);
+  const entry = STANDARD_RESOLUTIONS[normRatio][resolution] || STANDARD_RESOLUTIONS[normRatio]["1080p"];
+  return {
+    resolution,
+    label: entry.label,
+    mp: entry.mp,
+    width: entry.width,
+    height: entry.height,
+    ratio: normRatio,
+  };
+}
 
 export function ratioToDimensions(ratio) {
   const r = String(ratio || "9:16").trim();

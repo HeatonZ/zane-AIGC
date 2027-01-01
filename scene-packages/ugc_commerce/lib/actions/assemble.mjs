@@ -3,7 +3,7 @@
  *
  * 复用宿主 episode-video Concat 导出器（支持压屏字幕、B-roll 外轨画外音、轻 BGM、.otio 工程导出）。
  */
-import { parseJsonArray } from "../sdk.mjs";
+import { parseJsonArray, resolveStandardResolution } from "../sdk.mjs";
 import {
   creatorStoreKey,
   loadDoc,
@@ -46,9 +46,10 @@ function clampNum(val, min, max, fallback) {
   return Math.max(min, Math.min(max, n));
 }
 
-function resolveSubtitleStyle(inputs, clipsMeta, savedConfig = {}) {
-  const firstProbedWidth = clipsMeta.find((c) => Number(c.width) > 0)?.width || 768;
-  const scale = Math.max(0.7, Math.min(2.2, Number(firstProbedWidth) / 768));
+function resolveSubtitleStyle(inputs, clipsMeta, savedConfig = {}, targetWidth = 0) {
+  const probedWidth = clipsMeta.find((c) => Number(c.width) > 0)?.width || 768;
+  const refWidth = Number(targetWidth) > 0 ? Number(targetWidth) : probedWidth;
+  const scale = Math.max(0.55, Math.min(2.2, refWidth / 768));
   const rawSize = String(inputs.subtitle_size ?? savedConfig.size ?? "large").trim().toLowerCase();
   const numericPx = Number(rawSize);
   let fontSize;
@@ -253,14 +254,18 @@ async function prepareExport(framework, inputs) {
   if (missing.length) {
     throw new Error(`以下镜头尚未出片，无法合片：${missing.join("、")}`);
   }
-
+  const resolutionSpec = resolveStandardResolution(
+    inputs.video_resolution || video.outputResolution,
+    video.ratio || "9:16",
+    inputs.video_mp,
+  );
   const savedSubCfg = video.subtitleConfig && typeof video.subtitleConfig === "object" ? video.subtitleConfig : {};
   const explicitOverlays = inputs.overlays !== undefined ? parseJsonArray(inputs.overlays, "overlays") : [];
   const autoSubtitles =
     typeof inputs.auto_subtitles === "boolean"
       ? inputs.auto_subtitles
       : (savedSubCfg.enabled !== false);
-  const subtitleStyle = resolveSubtitleStyle(inputs, clipsMeta, savedSubCfg);
+  const subtitleStyle = resolveSubtitleStyle(inputs, clipsMeta, savedSubCfg, resolutionSpec.width);
   const subtitleCues = buildSubtitleCues(clipsMeta, subtitleStyle.maxChars || 16);
   const srt = buildSrtFromCues(subtitleCues);
   const overlays = explicitOverlays.length
@@ -275,6 +280,9 @@ async function prepareExport(framework, inputs) {
   const plan = {
     kind: "episode-video",
     title: `${video.title || productId} ${videoNo}`,
+    targetWidth: resolutionSpec.width,
+    targetHeight: resolutionSpec.height,
+    scaleMode: "cover",
     segments,
     ...(overlays.length ? { overlays } : {}),
     ...(dubTracks.length ? { dubTracks } : {}),
@@ -290,6 +298,7 @@ async function prepareExport(framework, inputs) {
     order,
     segments,
     clipsMeta,
+    resolutionSpec,
     subtitleStyle: { ...subtitleStyle, enabled: autoSubtitles },
     srt,
     bgmInfo: {
@@ -323,6 +332,13 @@ export async function assembleVideo({ framework, inputs, log }) {
   current.value.mergedFile = mergedUrl;
   current.value.mergedAt = new Date().toISOString();
   current.value.mergedClips = prep.order;
+  current.value.outputResolution = prep.resolutionSpec.resolution;
+  current.value.mergedResolution = {
+    resolution: prep.resolutionSpec.resolution,
+    label: prep.resolutionSpec.label,
+    width: prep.resolutionSpec.width,
+    height: prep.resolutionSpec.height,
+  };
   if (result.qc) current.value.mergedQc = result.qc;
   if (result.editingPlan) {
     current.value.lastEditingPlan = result.editingPlan;
@@ -353,10 +369,10 @@ export async function assembleVideo({ framework, inputs, log }) {
     outputs: {
       action: "assemble_video",
       productId: prep.productId,
-      videoNo: prep.videoNo,
       file: mergedUrl,
       videos: mergedUrl ? [mergedUrl] : [],
       clipCount: prep.order.length,
+      resolution: prep.resolutionSpec,
       bgm: prep.bgmInfo,
       subtitleStyle: prep.subtitleStyle,
       srt: prep.srt,

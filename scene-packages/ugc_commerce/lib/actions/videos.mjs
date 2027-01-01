@@ -2,7 +2,7 @@
  * 商品下的多条 30 秒带货视频管理动作（create_video / update_video / delete_video / inspect_video）。
  */
 import { resolveClipAudioPlan } from "../prompts.mjs";
-import { parseJsonArray } from "../sdk.mjs";
+import { normalizeStandardResolution, parseJsonArray } from "../sdk.mjs";
 import {
   createEmptyProduct,
   createEmptyVideo,
@@ -139,6 +139,11 @@ export async function createVideo({ framework, inputs, log }) {
     video.outfitOverride = String(inputs.outfit_override || "").trim();
   }
   if (inputs.ratio) video.ratio = String(inputs.ratio).trim();
+  if (inputs.video_resolution !== undefined && String(inputs.video_resolution).trim()) {
+    video.outputResolution = normalizeStandardResolution(inputs.video_resolution);
+  } else if (inputs.output_resolution !== undefined && String(inputs.output_resolution).trim()) {
+    video.outputResolution = normalizeStandardResolution(inputs.output_resolution);
+  }
   if (inputs.target_seconds !== undefined && inputs.target_seconds !== null && inputs.target_seconds !== "") {
     const sec = Number(inputs.target_seconds);
     if (!Number.isFinite(sec) || sec < 5 || sec > MAX_HARD_VIDEO_SECONDS) {

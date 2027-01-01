@@ -1192,6 +1192,16 @@ async def _compose_episode_ffmpeg(
                     keep_audio=True if verified_mixed or audio_mode == "native" else (False if audio_mode in {"raw", "silent"} else None),
                 )
             )
+        req_w = plan.get("targetWidth")
+        req_h = plan.get("targetHeight")
+        if (
+            isinstance(req_w, (int, float))
+            and isinstance(req_h, (int, float))
+            and int(req_w) >= 64
+            and int(req_h) >= 64
+        ):
+            canvas_w = max(64, min(4096, int(req_w) - (int(req_w) % 2)))
+            canvas_h = max(64, min(4096, int(req_h) - (int(req_h) % 2)))
         raw_overlays = plan.get("overlays") if isinstance(plan.get("overlays"), list) else []
         capped_overlays = [
             item for item in raw_overlays[:_COMPOSE_OVERLAY_LIMIT]
@@ -1402,6 +1412,7 @@ async def _compose_episode_ffmpeg(
             audio_crossfade_sec=use_audio_xfade,
             font_path=resolve_cjk_font_path(),
             filter_script_path=work_dir / "episode_filter.ffscript",
+            scale_mode="cover" if str(plan.get("scaleMode") or "").strip().lower() == "cover" else "contain",
         )
         code, _stdout, stderr = await run_process(
             cmd, cwd=work_dir, timeout_seconds=_COMPOSE_TIMEOUT_SECONDS, cancel_event=cancel,

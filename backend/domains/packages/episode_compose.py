@@ -111,6 +111,10 @@ def needs_nle_pipeline(plan: dict[str, Any]) -> bool:
     """Return True when the episode compose plan requests trimming, J/L-cut, FX, dubbing, overlays, room tone, audio mixing, or peak limiting."""
     if not isinstance(plan, dict):
         return False
+    req_w = plan.get("targetWidth")
+    req_h = plan.get("targetHeight")
+    if isinstance(req_w, (int, float)) and isinstance(req_h, (int, float)) and int(req_w) >= 64 and int(req_h) >= 64:
+        return True
     if str(plan.get("roomTone") or "").strip().lower() in ROOM_TONE_PRESETS:
         return True
     if plan.get("keepOriginalAudio") is False:
@@ -518,6 +522,7 @@ def build_episode_ffmpeg_args(
     audio_crossfade_sec: float = 0.0,
     font_path: str | None = None,
     filter_script_path: Path | None = None,
+    scale_mode: str = "contain",
 ) -> tuple[list[str], float]:
     """Build ffmpeg command and estimated total master duration for NLE episode assembly."""
     if not clips:
@@ -571,17 +576,25 @@ def build_episode_ffmpeg_args(
         v_start = total_duration
         total_duration += clip_dur
 
+        if str(scale_mode or "contain").strip().lower() == "cover":
+            scale_filter = (
+                f"scale={safe_w}:{safe_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+                f"crop={safe_w}:{safe_h},setsar=1,format=yuv420p"
+            )
+        else:
+            scale_filter = (
+                f"scale={safe_w}:{safe_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+                f"pad={safe_w}:{safe_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
+            )
         v_chain = (
             f"[{idx}:v]"
             f"trim=start={start:.3f}:end={end:.3f},setpts=PTS-STARTPTS,"
             f"fps={safe_fps:.3f},"
-            f"scale={safe_w}:{safe_h}:force_original_aspect_ratio=decrease,"
-            f"pad={safe_w}:{safe_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p"
+            f"{scale_filter}"
             f"[v{idx}]"
         )
         filters.append(v_chain)
         concat_v_inputs.append(f"[v{idx}]")
-
         clip_gain_db = max(-12.0, min(12.0, float(clip.gain_db or 0.0)))
         clip_vol = max(0.0, min(4.0, float(original_volume) * (10.0 ** (clip_gain_db / 20.0))))
 

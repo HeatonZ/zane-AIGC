@@ -13,6 +13,7 @@ import {
   normalizeSingleMedia,
   parseJsonArray,
   ratioToDimensions,
+  resolveStandardResolution,
   runBoundScene,
 } from "../sdk.mjs";
 import {
@@ -164,13 +165,18 @@ export async function produceClip({ framework, inputs, log }) {
     directorNotes: String(inputs.director_notes || "").trim(),
   });
   const dims = ratioToDimensions(inputs.ratio || bundle.video.ratio || "9:16");
+  const resSpec = resolveStandardResolution(
+    inputs.video_resolution || bundle.video.outputResolution,
+    dims.ratio,
+    inputs.video_mp,
+  );
   const seconds = Math.min(15, Math.max(2, Number(clip.durationSeconds || 5)));
 
   const videoInputs = {
     prompt,
     ratio: dims.ratio,
     time: seconds,
-    mp: String(inputs.video_mp || "1"),
+    mp: resSpec.mp,
     audio: audioPlan.h3Audio,
     ...(firstFrame ? { first_frame: [firstFrame] } : {}),
     ...(refs.length ? { references: refs } : {}),
@@ -190,6 +196,7 @@ export async function produceClip({ framework, inputs, log }) {
         hasFirstFrame: Boolean(firstFrame),
         refCount: refs.length,
         audioPlan,
+        resolution: resSpec,
         videoInputsPreview: videoInputs,
       },
     };
@@ -248,9 +255,12 @@ export async function produceClip({ framework, inputs, log }) {
     ...(openingSheet ? { openingSheet } : {}),
     ...(qcReport ? { qc: qcReport } : {}),
     createdAt: new Date().toISOString(),
+    createdAt: new Date().toISOString(),
   });
   clip.activeTakeId = takeId;
-
+  if (inputs.video_resolution) {
+    bundle.video.outputResolution = resSpec.resolution;
+  }
   await saveDocCas(framework, bundle.vKey, bundle.video, bundle.vLoaded.revision);
   const videoSummary = summarizeVideo(bundle.video, {
     productName: bundle.product.name,
@@ -282,8 +292,11 @@ export async function produceClip({ framework, inputs, log }) {
         hasFirstFrame: Boolean(firstFrame),
         refCount: refs.length,
         durationSeconds: seconds,
+        durationSeconds: seconds,
+        resolution: resSpec.resolution,
+        targetWidth: resSpec.width,
+        targetHeight: resSpec.height,
         hasContactSheet: Boolean(contactSheet),
-        visualVerified: false,
       },
       videoSummary,
     },

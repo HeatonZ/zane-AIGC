@@ -466,5 +466,32 @@ class EpisodeComposeTest(unittest.TestCase):
         self.assertIn("volume=0.841", fc)
 
 
+    def test_target_resolution_triggers_nle_and_cover_lanczos_scale(self) -> None:
+        from backend.domains.packages import concat_backend
+
+        plan = {
+            "segments": [{"runId": "r1"}],
+            "targetWidth": 1080,
+            "targetHeight": 1920,
+            "scaleMode": "cover",
+            "audioLimiter": False,
+        }
+        self.assertTrue(needs_nle_pipeline(plan))
+        self.assertEqual(concat_backend.unsupported_feature(plan), "targetResolution")
+
+        cmd, _dur = build_episode_ffmpeg_args(
+            ffmpeg="ffmpeg",
+            clips=[EpisodeClipSpec(path=Path("s01.mp4"), duration_sec=3.0, has_audio=True)],
+            output_path=Path("out.mp4"),
+            width=1440,
+            height=2560,
+            fps=24.0,
+            scale_mode="cover",
+            audio_limiter=False,
+        )
+        fc = cmd[cmd.index("-filter_complex") + 1]
+        self.assertIn("scale=1440:2560:force_original_aspect_ratio=increase:flags=lanczos,crop=1440:2560", fc)
+
+
 if __name__ == "__main__":
     unittest.main()
