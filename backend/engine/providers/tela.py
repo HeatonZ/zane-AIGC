@@ -50,7 +50,7 @@ def _valid_tela_media(data: bytes, kind: str) -> bool:
 
 TELA_VERIFIED_SERVE_MEDIA: dict[str, frozenset[str]] = {
     "image": frozenset({"references"}),
-    "ref2va": frozenset({"references", "audio_reference", "audio_input", "guide", "first_frame"}),
+    "ref2va": frozenset({"references", "audio_reference", "audio_input", "guide", "first_frame", "last_frame"}),
 }
 _TELA_STARTUP_STEP_FLAGS = TELA_STARTUP_STEP_FLAGS
 _TELA_WINDOWS_EMBED_PROMPT_LIMIT = TELA_WINDOWS_EMBED_PROMPT_LIMIT
@@ -402,7 +402,7 @@ class TelaProvider:
             audio = active_inputs.get("audio")
             if (kind == "image" and (guides or sounds or audio_refs or first_frames or last_frames or (frames is not None and frames != 1) or (audio is not None and audio != "none"))) or \
                 (kind == "video" and frames is not None and (not isinstance(frames, int) or frames < 5 or frames > 10000)) or \
-                (role == "fl2va" and (references or guides or audio_refs)) or (role == "ref2va" and last_frames) or \
+                (role == "fl2va" and (references or guides or audio_refs)) or (role == "ref2va" and last_frames and not first_frames) or \
                 (audio == "forced" and not guides and not sounds) or (sounds and audio != "forced") or \
                 (audio_refs and audio is not None and audio not in ("generate", "native")):
                 raise ApiError(400, "TELA_INVALID_INPUT", "Tela 帧数、角色与媒体组合不匹配")
