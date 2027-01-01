@@ -15,6 +15,7 @@ import {
 import {
   creatorStoreKey,
   loadDoc,
+  mutateDocCas,
   normalizeId,
   normalizeVideoNo,
   productStoreKey,
@@ -117,7 +118,7 @@ export async function generateKeyframe({ framework, inputs, log }) {
   });
   const image = imgRes.media[0];
   const takeId = makeTakeId("kf");
-  clip.keyframeTakes.push({
+  const kfTake = {
     takeId,
     image,
     prompt,
@@ -136,18 +137,25 @@ export async function generateKeyframe({ framework, inputs, log }) {
       },
     },
     createdAt: new Date().toISOString(),
-  });
-  clip.activeKeyframeTakeId = takeId;
+  };
 
-  await saveDocCas(framework, ctx.vKey, ctx.video, ctx.vLoaded.revision);
-  const summaryItem = summarizeVideo(ctx.video, {
+  const { value: latestVideo } = await mutateDocCas(framework, ctx.vKey, (doc) => {
+    const targetClip = doc.clips?.[clipId];
+    if (!targetClip) {
+      throw new Error(`视频 ${ctx.productId}/${ctx.videoNo} 不存在镜头：${clipId}`);
+    }
+    if (!Array.isArray(targetClip.keyframeTakes)) targetClip.keyframeTakes = [];
+    targetClip.keyframeTakes.push(kfTake);
+    targetClip.activeKeyframeTakeId = takeId;
+    return doc;
+  });
+  const summaryItem = summarizeVideo(latestVideo, {
     productName: ctx.product.name,
-    creatorName: ctx.creator?.name || ctx.video.creatorId,
+    creatorName: ctx.creator?.name || latestVideo.creatorId,
   });
   await updateSummary(framework, (summary) => {
     summary.videos[ctx.vKey] = summaryItem;
   });
-
   return {
     outputs: {
       action: "generate_keyframe",

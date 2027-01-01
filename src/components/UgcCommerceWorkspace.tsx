@@ -295,12 +295,26 @@ function formatTime(iso?: string | null): string {
   }
 }
 
+export interface PendingReceiptItem {
+  packageId: string;
+  operation: "submit" | "create_episode" | "run_segment" | "select_take" | "run_stage";
+  runId: string;
+}
+
 export interface UgcCommerceWorkspaceProps {
   title: string;
   badge?: string;
   accountBar?: ReactNode;
   packageRuns: ServiceRunSummary[];
   busy: boolean;
+  packagePricing?: {
+    base?: number;
+    items?: Record<string, { unit?: string; credits?: number }>;
+  };
+  pendingReceipts?: PendingReceiptItem[];
+  checkingReceiptIds?: string[];
+  onReconcileReceipt?: (item: PendingReceiptItem) => Promise<unknown>;
+  onReleaseReceipt?: (item: PendingReceiptItem) => Promise<unknown>;
   readState: <T>(key: string) => Promise<{ key: string; value: T | null; revision: number }>;
   runAction: (action: string, inputValues: Record<string, unknown>, label?: string) => Promise<boolean>;
   uploadFiles: (kind: "image" | "audio", files: File[]) => Promise<unknown[]>;
@@ -314,6 +328,11 @@ export function UgcCommerceWorkspace({
   accountBar,
   packageRuns,
   busy,
+  packagePricing,
+  pendingReceipts = [],
+  checkingReceiptIds = [],
+  onReconcileReceipt,
+  onReleaseReceipt,
   readState,
   runAction,
   uploadFiles,
@@ -327,7 +346,7 @@ export function UgcCommerceWorkspace({
   const [localNotice, setLocalNotice] = useState("");
   const [localError, setLocalError] = useState("");
   const [actionBusy, setActionBusy] = useState("");
-
+  const [batchClipStates, setBatchClipStates] = useState<Record<string, { status: "queued" | "running" | "retrying" | "done" | "failed"; error?: string }>>({});
   // Selections
   const [creatorSearch, setCreatorSearch] = useState("");
   const [productSearch, setProductSearch] = useState("");
@@ -693,37 +712,107 @@ export function UgcCommerceWorkspace({
     }
     setLocalError("");
     setLocalNotice("");
-    const done: string[] = [];
-    const failed: string[] = [];
-    try {
-      for (let i = 0; i < targets.length; i += 1) {
-        const cid = targets[i];
-        setActionBusy(`批量出片 (${i + 1}/${targets.length}) · ${cid}`);
+
+    const initialCounts: Record<string, number> = {};
+    const initialStates: Record<string, { status: "queued" | "running" | "retrying" | "done" | "failed"; error?: string }> = {};
+    for (const cid of targets) {
+      initialCounts[cid] = videoDoc.clips?.[cid]?.takes?.length || 0;
+      initialStates[cid] = { status: "queued" };
+    }
+    setBatchClipStates(initialStates);
+
+    const productId = videoDoc.productId;
+    const videoNo = videoDoc.videoNo;
+    const vKey = selectedVideoKey;
+    const done = new Set<string>();
+    const failed = new Map<string, string>();
+    const CONCURRENCY = Math.min(3, targets.length);
+    let cursor = 0;
+
+    // 错峰串行提交 POST，避免单槽位 run_stage 锁冲突，服务端仍并行执行多个镜头。
+    let submitGate: Promise<void> = Promise.resolve();
+    function enqueueSubmit<T>(fn: () => Promise<T>): Promise<T> {
+      const run = submitGate.then(async () => {
+        await new Promise(r => setTimeout(r, 150));
+      });
+      submitGate = run.catch(() => undefined);
+      return run.then(fn);
+    }
+
+    async function checkClipLandedOnServer(cid: string): Promise<boolean> {
+      if (!vKey) return false;
+      const r = await readState<VideoDoc>(vKey).catch(() => null);
+      const count = r?.value?.clips?.[cid]?.takes?.length || 0;
+      return count > (initialCounts[cid] || 0);
+    }
+
+    const updateBusyLabel = () => {
+      const finished = done.size + failed.size;
+      setActionBusy(`并行批量出片（并发 ${CONCURRENCY}）· 已完成 ${done.size}/${targets.length}${failed.size ? ` · 失败 ${failed.size}` : ""}${finished < targets.length ? "…" : ""}`);
+    };
+
+    async function runOneClip(cid: string) {
+      setBatchClipStates(prev => ({ ...prev, [cid]: { status: "running" } }));
+      updateBusyLabel();
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        if (attempt === 1) {
+          setBatchClipStates(prev => ({ ...prev, [cid]: { status: "retrying" } }));
+          updateBusyLabel();
+        }
         try {
-          const ok = await runAction("produce_clip", {
-            product_id: videoDoc.productId,
-            video_no: videoDoc.videoNo,
+          const ok = await enqueueSubmit(() => runAction("produce_clip", {
+            product_id: productId,
+            video_no: videoNo,
             clip_id: cid,
             video_resolution: vResolution,
             ref_weight: vRefWeight,
-          }, `出片 ${cid} (${i + 1}/${targets.length})`);
+          }, `出片 ${cid}${attempt === 1 ? "（自动重试）" : ""}`));
           if (ok) {
-            done.push(cid);
-          } else {
-            failed.push(cid);
+            done.add(cid);
+            setBatchClipStates(prev => ({ ...prev, [cid]: { status: "done" } }));
+            updateBusyLabel();
+            if (vKey) void reloadVideoDoc(vKey);
+            return;
           }
+          throw new Error("未确认完成");
         } catch (err) {
-          failed.push(`${cid}(${(err as Error).message || "失败"})`);
-        }
-        await refreshSummary();
-        if (selectedVideoKey) {
-          await reloadVideoDoc(selectedVideoKey);
+          const landed = await checkClipLandedOnServer(cid);
+          if (landed) {
+            done.add(cid);
+            setBatchClipStates(prev => ({ ...prev, [cid]: { status: "done" } }));
+            updateBusyLabel();
+            if (vKey) void reloadVideoDoc(vKey);
+            return;
+          }
+          const msg = (err as Error).message || "失败";
+          if (attempt === 1) {
+            failed.set(cid, msg);
+            setBatchClipStates(prev => ({ ...prev, [cid]: { status: "failed", error: msg } }));
+            updateBusyLabel();
+          }
         }
       }
-      if (failed.length) {
-        setLocalError(`批量出片完成 ${done.length}/${targets.length} 镜，失败：${failed.join("、")}（已完成镜头已自动保存，可单独重抽失败镜头）`);
+    }
+
+    try {
+      updateBusyLabel();
+      const workers = Array.from({ length: CONCURRENCY }, async () => {
+        while (cursor < targets.length) {
+          const nextIdx = cursor;
+          cursor += 1;
+          await runOneClip(targets[nextIdx]);
+        }
+      });
+      await Promise.all(workers);
+      await refreshSummary();
+      if (vKey) {
+        await reloadVideoDoc(vKey);
+      }
+      if (failed.size > 0 || done.size < targets.length) {
+        const failList = Array.from(failed.entries()).map(([cid, msg]) => `${cid}(${msg})`).join("、");
+        setLocalError(`批量出片完成 ${done.size}/${targets.length} 镜，失败 ${failed.size} 镜：${failList || "部分镜头未完成"}（已完成镜头已自动保存，可单独重抽失败镜头）`);
       } else {
-        setLocalNotice(`整条批量出片完成（共 ${done.length} 镜）`);
+        setLocalNotice(`整条并行批量出片全部完成（共 ${done.size}/${targets.length} 镜）`);
       }
     } finally {
       setActionBusy("");
@@ -866,9 +955,34 @@ export function UgcCommerceWorkspace({
           {accountBar}
         </div>
       </header>
-
-      {(actionBusy || localNotice || localError) && (
+      {(actionBusy || localNotice || localError || pendingReceipts.length > 0) && (
         <div className="ugc-status-bar">
+          {pendingReceipts.map(item => (
+            <div key={`${item.packageId}:${item.operation}:${item.runId}`} className="ugc-banner" style={{ background: "rgba(245,158,11,0.16)", borderColor: "rgba(245,158,11,0.45)", color: "#fde68a" }}>
+              <span>上一次执行阶段状态未确认（编号 {item.runId.slice(0, 8)}），导致后续提交被拦截。</span>
+              <div style={{ display: "flex", gap: 6 }}>
+                {onReconcileReceipt && (
+                  <button
+                    type="button"
+                    className="ugc-btn ugc-btn-sm"
+                    disabled={checkingReceiptIds.includes(item.runId)}
+                    onClick={() => void onReconcileReceipt(item)}
+                  >
+                    {checkingReceiptIds.includes(item.runId) ? "核对中…" : "核对原编号状态"}
+                  </button>
+                )}
+                {onReleaseReceipt && (
+                  <button
+                    type="button"
+                    className="ugc-btn ugc-btn-sm"
+                    onClick={() => void onReleaseReceipt(item)}
+                  >
+                    解除锁定
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
           {actionBusy && <div className="ugc-banner is-info">正在执行：{actionBusy}…</div>}
           {localNotice && <div className="ugc-banner is-good"><span>{localNotice}</span><button type="button" className="ugc-btn ugc-btn-sm" onClick={() => setLocalNotice("")}>关闭</button></div>}
           {localError && <div className="ugc-banner is-bad"><span>{localError}（失败不扣费）</span><button type="button" className="ugc-btn ugc-btn-sm" onClick={() => setLocalError("")}>关闭</button></div>}
@@ -1646,17 +1760,30 @@ export function UgcCommerceWorkspace({
                               type="button"
                               className="ugc-btn ugc-btn-primary"
                               disabled={isBusy || !vNo.trim()}
-                              onClick={() => void exec("create_video", {
-                                product_id: selectedProductSummary.productId,
-                                video_no: vNo.trim(),
-                                title: vTitle.trim(),
-                                creator_id: vCreatorId,
-                                hook_angle: vHook.trim(),
-                                setting: vSetting.trim(),
-                                ratio: vRatio,
-                                video_resolution: vResolution,
-                                target_seconds: vTargetSec,
-                              }, "新建商品视频", () => setCreatingVideo(false))}
+                              onClick={() => {
+                                const targetPid = selectedProductSummary.productId;
+                                const rawNo = vNo.trim();
+                                const normNo = /^\d+$/.test(rawNo) ? `v${rawNo.padStart(2, "0")}` : rawNo;
+                                void exec("create_video", {
+                                  product_id: targetPid,
+                                  video_no: rawNo,
+                                  title: vTitle.trim(),
+                                  creator_id: vCreatorId,
+                                  hook_angle: vHook.trim(),
+                                  setting: vSetting.trim(),
+                                  ratio: vRatio,
+                                  video_resolution: vResolution,
+                                  target_seconds: vTargetSec,
+                                }, "新建商品视频", async () => {
+                                  setCreatingVideo(false);
+                                  const latest = await readState<SummaryDoc>("summary").catch(() => null);
+                                  const vids = latest?.value?.videos || {};
+                                  const hit = Object.entries(vids).find(([, v]) => v.productId === targetPid && v.videoNo === normNo);
+                                  if (hit?.[0]) {
+                                    setSelectedVideoKey(hit[0]);
+                                  }
+                                });
+                              }}
                             >
                               创建视频
                             </button>
@@ -1664,7 +1791,7 @@ export function UgcCommerceWorkspace({
                           </div>
                         </div>
                       ) : !videoDoc ? (
-                        <div className="ugc-empty">该商品下还没有视频，点击上方「+ 新建视频」开始制作第一条 30 秒带货短片。</div>
+                        <div className="ugc-empty">该商品下还没有视频，点击上方「+ 新建视频」开始制作第一条带货短片。</div>
                       ) : (
                         <>
                           {/* 成片预览与下载 */}
@@ -1832,7 +1959,7 @@ export function UgcCommerceWorkspace({
                               disabled={isBusy}
                               onClick={() => void handleBatchRenderClips()}
                             >
-                              <Film size={14} /> 整条逐镜批量出片
+                              <Film size={14} /> 并行批量出片
                             </button>
                             <button
                               type="button"
@@ -1934,15 +2061,69 @@ export function UgcCommerceWorkspace({
                               const missingVid = order.filter(cid => !(videoDoc.clips?.[cid]?.takes?.length)).length;
                               const kfTargets = missingKf || order.length;
                               const vidTargets = missingVid || order.length;
+                              const imgUnit = Number(packagePricing?.items?.image?.credits ?? 0.05);
+                              const vidUnit = Number(packagePricing?.items?.video?.credits ?? 0.35);
+                              const baseUnit = Number(packagePricing?.base ?? 0);
+                              const kfPerClip = baseUnit + imgUnit;
+                              const vidPerClip = baseUnit + imgUnit + vidUnit;
+                              const lockedProdCount = productDoc?.referenceImages?.length || 0;
                               return (
                                 <span style={{ marginLeft: "auto", color: "#94a3b8", fontSize: 11 }}>
-                                  积分预估：首帧 ≈ {(kfTargets * 0.05).toFixed(2)}（{kfTargets}镜） · 批量出片 ≈ {(vidTargets * 0.4).toFixed(2)}（{vidTargets}镜） · 合片 0{postprocInterpolate || postprocUpscale ? "+后处理" : ""} · 失败不扣费
+                                  {lockedProdCount > 0 ? `已复用 ${lockedProdCount} 张锁定商品图 · ` : ""}
+                                  预估上限：首帧 ≈ {(kfTargets * kfPerClip).toFixed(2)}（{kfTargets}镜） · 出片 ≈ {(vidTargets * vidPerClip).toFixed(2)}（{vidTargets}镜） · 合片 0{postprocInterpolate || postprocUpscale ? "+后处理" : ""} · 失败不扣费
                                 </span>
                               );
                             })()}
                           </div>
 
-                          {/* 分镜卡片区 */}
+                          {Object.keys(batchClipStates).length > 0 && (
+                            <div
+                              style={{
+                                display: "flex",
+                                alignItems: "center",
+                                gap: 8,
+                                flexWrap: "wrap",
+                                padding: "8px 12px",
+                                borderRadius: 10,
+                                background: "rgba(30, 41, 59, 0.65)",
+                                border: "1px solid rgba(148, 163, 184, 0.2)",
+                                fontSize: 12,
+                              }}
+                            >
+                              <strong style={{ color: "#e2e8f0" }}>批量出片进度：</strong>
+                              {Object.entries(batchClipStates).map(([cid, st]) => {
+                                const labelMap = {
+                                  queued: "排队中",
+                                  running: "生成中",
+                                  retrying: "重试中",
+                                  done: "已完成",
+                                  failed: "失败",
+                                } as const;
+                                const colorMap = {
+                                  queued: "#94a3b8",
+                                  running: "#38bdf8",
+                                  retrying: "#fbbf24",
+                                  done: "#4ade80",
+                                  failed: "#f87171",
+                                } as const;
+                                return (
+                                  <span
+                                    key={cid}
+                                    title={st.error || ""}
+                                    style={{
+                                      padding: "2px 8px",
+                                      borderRadius: 999,
+                                      border: `1px solid ${colorMap[st.status]}`,
+                                      color: colorMap[st.status],
+                                      fontSize: 11,
+                                    }}
+                                  >
+                                    {cid}：{labelMap[st.status]}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
                           <div>
                             <h4 style={{ margin: "0 0 10px" }}>分镜列表（{(videoDoc.clipOrder || []).length} 镜）</h4>
                             {!(videoDoc.clipOrder || []).length ? (
@@ -1961,6 +2142,18 @@ export function UgcCommerceWorkspace({
                                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                                         <strong>{cid} · {clip.durationSeconds || 5}s</strong>
                                         <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                                          {batchClipStates[cid] && (
+                                            <span
+                                              className={"ugc-tag" + (batchClipStates[cid].status === "done" ? " is-accent" : "")}
+                                              title={batchClipStates[cid].error || ""}
+                                            >
+                                              {batchClipStates[cid].status === "queued" ? "排队中"
+                                                : batchClipStates[cid].status === "running" ? "生成中…"
+                                                : batchClipStates[cid].status === "retrying" ? "重试中…"
+                                                : batchClipStates[cid].status === "done" ? "已完成"
+                                                : "失败"}
+                                            </span>
+                                          )}
                                           {(activeTake?.isUpscaled || activeTake?.isInterpolated || activeTake?.upscaledFrom) && (
                                             <span className="ugc-tag is-accent">
                                               {activeTake.isUpscaled && activeTake.isInterpolated

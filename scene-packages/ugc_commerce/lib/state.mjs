@@ -171,6 +171,29 @@ export async function saveDocCas(framework, key, doc, expectedRevision) {
   const options = expectedRevision > 0 ? { expectedRevision } : undefined;
   return framework.store.set(key, doc, options);
 }
+export async function mutateDocCas(framework, key, mutator, maxRetries = 8) {
+  let lastError = null;
+  for (let attempt = 0; attempt < maxRetries; attempt += 1) {
+    const loaded = await loadDoc(framework, key);
+    if (!loaded.exists || !loaded.value) {
+      throw new Error(`未找到状态文档：${key}`);
+    }
+    const nextValue = (await mutator(loaded.value)) || loaded.value;
+    try {
+      const saved = await saveDocCas(framework, key, nextValue, loaded.revision);
+      return { value: nextValue, revision: Number(saved?.revision || loaded.revision + 1) };
+    } catch (err) {
+      const msg = String(err?.message || err || "");
+      if (msg.includes("REVISION_MISMATCH") || msg.includes("revision") || msg.includes("409")) {
+        lastError = err;
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastError || new Error(`并发保存 ${key} 冲突重试次数耗尽，请稍后重试`);
+}
+
 
 export function resolveActiveCreatorAnchor(creator) {
   if (!creator || !Array.isArray(creator.anchorTakes) || !creator.anchorTakes.length) {

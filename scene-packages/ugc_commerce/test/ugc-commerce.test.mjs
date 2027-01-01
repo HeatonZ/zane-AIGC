@@ -949,4 +949,74 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     expect(stored.value.clips.c01.takes.find((t) => t.takeId === up1.outputs.takeId).isUpscaled).toBe(true);
     expect(stored.value.clips.c01.takes.find((t) => t.takeId === up1.outputs.takeId).isInterpolated).toBe(true);
   });
+
+  test("并行出片 CAS 重试不冲突 + 批量锁定商品图主图默认正面平视 + 多角度视角强切换", async () => {
+    const { framework, sceneCalls } = createMockFramework();
+    const pkg = createPackage(framework);
+
+    await pkg.run({
+      action: "upsert_product",
+      inputs: {
+        product_id: "cream_01",
+        product_name: "玻尿酸面霜",
+        appearance_lock: "磨砂白圆罐，银色旋盖",
+      },
+    });
+
+    // 1. 多角度生成：side / angle45 / handheld 提示词含强制切换视角指令
+    sceneCalls.length = 0;
+    const multi = await pkg.run({
+      action: "generate_product_anchor",
+      inputs: { product_id: "cream_01", angles: ["front", "side", "angle45", "handheld"] },
+    });
+    expect(multi.outputs.takes).toHaveLength(4);
+    const sideCall = sceneCalls[1];
+    const handheldCall = sceneCalls[3];
+    expect(sideCall.inputValues.prompt).toContain("强制切换机位视角");
+    expect(sideCall.inputValues.prompt).toContain("强制旋转 90°");
+    expect(handheldCall.inputValues.prompt).toContain("第一人称生活化手持特写");
+
+    // 2. 即使按 [handheld, side, front] 乱序勾选批量锁定，正面图（front）仍排在第 1 张主图
+    const frontTake = multi.outputs.takes.find((t) => t.angle === "front");
+    const sideTake = multi.outputs.takes.find((t) => t.angle === "side");
+    const handheldTake = multi.outputs.takes.find((t) => t.angle === "handheld");
+    const locked = await pkg.run({
+      action: "lock_product_image",
+      inputs: {
+        product_id: "cream_01",
+        take_ids: [handheldTake.takeId, sideTake.takeId, frontTake.takeId],
+        lock_mode: "append",
+      },
+    });
+    expect(locked.outputs.refCount).toBe(3);
+    expect(locked.outputs.product.primaryImagePreview).toBe(frontTake.image.previewUrl);
+
+    // 3. 并行出片 Promise.all([c01, c02, c03]) 不发生 REVISION_MISMATCH，三镜全部持久化
+    await pkg.run({
+      action: "create_video",
+      inputs: {
+        product_id: "cream_01",
+        video_no: "v01",
+        clips: [
+          { clip_id: "c01", role: "hook", duration_seconds: 5, visual_brief: "开场展示面霜", spoken_line: "换季干皮救星" },
+          { clip_id: "c02", role: "product_demo", duration_seconds: 5, visual_brief: "质地特写", spoken_line: "一抹化水" },
+          { clip_id: "c03", role: "cta", duration_seconds: 5, visual_brief: "收尾推荐", spoken_line: "点左下角带走" },
+        ],
+      },
+    });
+
+    const [r1, r2, r3] = await Promise.all([
+      pkg.run({ action: "produce_clip", inputs: { product_id: "cream_01", video_no: "v01", clip_id: "c01" } }),
+      pkg.run({ action: "produce_clip", inputs: { product_id: "cream_01", video_no: "v01", clip_id: "c02" } }),
+      pkg.run({ action: "produce_clip", inputs: { product_id: "cream_01", video_no: "v01", clip_id: "c03" } }),
+    ]);
+    expect(r1.outputs.takeId).toBeTruthy();
+    expect(r2.outputs.takeId).toBeTruthy();
+    expect(r3.outputs.takeId).toBeTruthy();
+
+    const stored = await framework.store.get(videoStoreKey("cream_01", "v01"));
+    expect(stored.value.clips.c01.takes).toHaveLength(1);
+    expect(stored.value.clips.c02.takes).toHaveLength(1);
+    expect(stored.value.clips.c03.takes).toHaveLength(1);
+  });
 });
