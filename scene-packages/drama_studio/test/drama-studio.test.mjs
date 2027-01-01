@@ -110,10 +110,15 @@ function makeStandardHandlers() {
         outputs: [{ key: "result", type: "video_list", value: [`/media/${runId}.mp4`] }],
       };
     },
-    postproc: ({ runId }) => ({
+    upscale: ({ runId }) => ({
       runId,
       status: "completed",
-      outputs: [{ key: "upscaled", type: "video_list", value: [`/media/${runId}-1080p.mp4`] }],
+      outputs: [{ key: "result", type: "video_list", value: [`/media/${runId}-1080p.mp4`] }],
+    }),
+    interpolate: ({ runId }) => ({
+      runId,
+      status: "completed",
+      outputs: [{ key: "result", type: "video_list", value: [`/media/${runId}-fps.mp4`] }],
     }),
   };
 }
@@ -175,13 +180,15 @@ describe("drama_studio full pipeline", () => {
     });
     expect(seg2.outputs.segmentsSoFar).toEqual(["s01", "s02"]);
 
-    // Upscale s01
+    // Upscale s01 (without target_fps -> upscale only, no interpolate)
     const up1 = await pkg.run({
       action: "upscale_segment",
       inputs: { series: "雨夜来件", episode_no: "1", segment: "s01" },
       runId: "p-8",
     });
     expect(up1.outputs.result[0]).toContain("1080p.mp4");
+    expect(mock.sceneCalls.filter(c => c.scene === "upscale")).toHaveLength(1);
+    expect(mock.sceneCalls.filter(c => c.scene === "interpolate")).toHaveLength(0);
 
     // Assemble episode
     const merged = await pkg.run({

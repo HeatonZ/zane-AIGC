@@ -51,7 +51,8 @@ function createMockFramework() {
           { key: "video" },
           { key: "voice" },
           { key: "music" },
-          { key: "postproc" },
+          { key: "upscale" },
+          { key: "interpolate" },
         ];
       },
       async run({ scene, inputValues, title }) {
@@ -86,9 +87,9 @@ function createMockFramework() {
           };
         }
         return {
-          runId: `run_post_${seq}`,
+          runId: `run_${scene}_${seq}`,
           status: "completed",
-          outputs: [{ key: "videos", type: "video_list", value: [{ assetId: `post_${seq}`, assetVersion: 1, previewUrl: `/post/${seq}.mp4` }] }],
+          outputs: [{ key: "result", type: "video_list", value: [{ assetId: `${scene}_${seq}`, assetVersion: 1, previewUrl: `/${scene}/${seq}.mp4` }] }],
         };
       },
     },
