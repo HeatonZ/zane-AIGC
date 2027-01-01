@@ -131,6 +131,11 @@ interface ClipDoc {
     refWeight?: string;
     generationInput?: GenerationInputMeta;
     createdAt?: string;
+    postprocMode?: "both" | "upscale" | "interpolate";
+    isUpscaled?: boolean;
+    isInterpolated?: boolean;
+    upscaledFrom?: string;
+    targetFps?: number;
   }>;
   activeTakeId?: string | null;
 }
@@ -190,6 +195,14 @@ interface VideoDoc {
   mergedFile?: MediaLike | string | null;
   mergedClips?: string[];
   mergedAt?: string | null;
+  mergedUpscaled?: {
+    mode?: "both" | "upscale" | "interpolate";
+    isUpscaled?: boolean;
+    isInterpolated?: boolean;
+    targetFps?: number;
+    trimFrames?: number;
+    at?: string;
+  } | null;
 }
 
 interface SummaryDoc {
@@ -364,7 +377,8 @@ export function UgcCommerceWorkspace({
   const [vClipsJson, setVClipsJson] = useState("");
   const [postprocInterpolate, setPostprocInterpolate] = useState(false);
   const [postprocUpscale, setPostprocUpscale] = useState(false);
-
+  const [vPostprocMode, setVPostprocMode] = useState<"both" | "upscale" | "interpolate">("both");
+  const [vPostprocFps, setVPostprocFps] = useState(30);
   // BGM form
   const [bgmEnabled, setBgmEnabled] = useState(true);
   const [bgmVolume, setBgmVolume] = useState(0.2);
@@ -1671,6 +1685,15 @@ export function UgcCommerceWorkspace({
                                       {videoDoc.mergedResolution.label} · {videoDoc.mergedResolution.width}×{videoDoc.mergedResolution.height}
                                     </span>
                                   )}
+                                  {videoDoc.mergedUpscaled && (
+                                    <span className="ugc-tag is-accent">
+                                      {videoDoc.mergedUpscaled.mode === "interpolate"
+                                        ? `已补帧 · ${videoDoc.mergedUpscaled.targetFps || 30}fps`
+                                        : videoDoc.mergedUpscaled.mode === "upscale"
+                                          ? "已超分"
+                                          : `已超分补帧 · ${videoDoc.mergedUpscaled.targetFps || 30}fps`}
+                                    </span>
+                                  )}
                                   <span className={"ugc-tag " + (videoDoc.bgmEnabled !== false && bgmTakes.length ? "is-accent" : "")}>
                                     {videoDoc.bgmEnabled !== false && bgmTakes.length ? `BGM 开启 (${Math.round((videoDoc.bgmVolume ?? 0.2) * 100)}%)` : "无 BGM"}
                                   </span>
@@ -1694,6 +1717,20 @@ export function UgcCommerceWorkspace({
                                   >
                                     <Download size={14} /> 下载成片 MP4
                                   </a>
+                                  <button
+                                    type="button"
+                                    className="ugc-btn ugc-btn-sm"
+                                    disabled={isBusy}
+                                    onClick={() => void exec("upscale_video", {
+                                      product_id: videoDoc.productId,
+                                      video_no: videoDoc.videoNo,
+                                      upscale_scope: "merged",
+                                      postproc_mode: vPostprocMode,
+                                      ...(vPostprocMode !== "upscale" ? { target_fps: vPostprocFps } : {}),
+                                    }, vPostprocMode === "upscale" ? "成片超分" : vPostprocMode === "interpolate" ? `成片补帧 (${vPostprocFps}fps)` : `成片超分补帧 (${vPostprocFps}fps)`)}
+                                  >
+                                    <Sparkles size={14} /> {vPostprocMode === "upscale" ? "成片仅超分" : vPostprocMode === "interpolate" ? `成片仅补帧 (${vPostprocFps}fps)` : `成片超分补帧 (${vPostprocFps}fps)`}
+                                  </button>
                                   <button
                                     type="button"
                                     className="ugc-btn ugc-btn-sm"
@@ -1819,6 +1856,45 @@ export function UgcCommerceWorkspace({
                             >
                               合成成片 MP4
                             </button>
+                            <select
+                              className="ugc-select"
+                              style={{ width: "auto" }}
+                              aria-label="独立后处理模式"
+                              value={vPostprocMode}
+                              onChange={e => setVPostprocMode(e.target.value as "both" | "upscale" | "interpolate")}
+                            >
+                              <option value="both">超分 + 补帧</option>
+                              <option value="upscale">仅超分（原帧率）</option>
+                              <option value="interpolate">仅补帧（原分辨率）</option>
+                            </select>
+                            {vPostprocMode !== "upscale" && (
+                              <select
+                                className="ugc-select"
+                                style={{ width: "auto" }}
+                                aria-label="超分补帧目标帧率"
+                                value={String(vPostprocFps)}
+                                onChange={e => setVPostprocFps(Number(e.target.value) || 30)}
+                              >
+                                <option value="24">补帧 24fps</option>
+                                <option value="30">补帧 30fps（推荐）</option>
+                                <option value="60">补帧 60fps</option>
+                              </select>
+                            )}
+                            <button
+                              type="button"
+                              className="ugc-btn"
+                              disabled={isBusy}
+                              title="仅对已出片分镜执行独立超分/补帧后处理，不重新生成视频"
+                              onClick={() => void exec("upscale_video", {
+                                product_id: videoDoc.productId,
+                                video_no: videoDoc.videoNo,
+                                upscale_scope: "clips",
+                                postproc_mode: vPostprocMode,
+                                ...(vPostprocMode !== "upscale" ? { target_fps: vPostprocFps } : {}),
+                              }, vPostprocMode === "upscale" ? "批量仅超分" : vPostprocMode === "interpolate" ? `批量仅补帧 (${vPostprocFps}fps)` : `批量超分补帧 (${vPostprocFps}fps)`)}
+                            >
+                              <Sparkles size={14} /> {vPostprocMode === "upscale" ? "批量仅超分（不重出片）" : vPostprocMode === "interpolate" ? "批量仅补帧（不重出片）" : "批量超分补帧（不重出片）"}
+                            </button>
                           </div>
 
                           <div
@@ -1882,9 +1958,20 @@ export function UgcCommerceWorkspace({
                                   const vidUrl = mediaUrl(activeTake?.video);
                                   return (
                                     <div key={cid} className="ugc-clip-card">
-                                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                                         <strong>{cid} · {clip.durationSeconds || 5}s</strong>
-                                        <span className="ugc-tag">{clip.shotType || "talking_head"}</span>
+                                        <div style={{ display: "flex", gap: 4, alignItems: "center" }}>
+                                          {(activeTake?.isUpscaled || activeTake?.isInterpolated || activeTake?.upscaledFrom) && (
+                                            <span className="ugc-tag is-accent">
+                                              {activeTake.isUpscaled && activeTake.isInterpolated
+                                                ? `已超分 · ${activeTake.targetFps || 30}fps`
+                                                : activeTake.isInterpolated
+                                                  ? `已补帧 · ${activeTake.targetFps || 30}fps`
+                                                  : "已超分"}
+                                            </span>
+                                          )}
+                                          <span className="ugc-tag">{clip.shotType || "talking_head"}</span>
+                                        </div>
                                       </div>
                                       <div className="ugc-card-sub" style={{ margin: 0 }}>{clip.spokenLine || clip.visualBrief || "无台词"}</div>
                                       <div className="ugc-clip-media">
@@ -1940,9 +2027,26 @@ export function UgcCommerceWorkspace({
                                           </>
                                         )}
                                         {vidUrl && (
-                                          <a className="ugc-btn ugc-btn-sm" href={vidUrl} download={`${videoDoc.productId}_${videoDoc.videoNo}_${cid}.mp4`} target="_blank" rel="noreferrer">
-                                            <Download size={12} /> 下载视频
-                                          </a>
+                                          <>
+                                            <button
+                                              type="button"
+                                              className="ugc-btn ugc-btn-sm"
+                                              disabled={isBusy}
+                                              title="仅对当前单镜视频做独立超分/补帧后处理，不重新出片"
+                                              onClick={() => void exec("upscale_clip", {
+                                                product_id: videoDoc.productId,
+                                                video_no: videoDoc.videoNo,
+                                                clip_id: cid,
+                                                postproc_mode: vPostprocMode,
+                                                ...(vPostprocMode !== "upscale" ? { target_fps: vPostprocFps } : {}),
+                                              }, `${cid} ${vPostprocMode === "upscale" ? "仅超分" : vPostprocMode === "interpolate" ? `仅补帧 (${vPostprocFps}fps)` : `超分补帧 (${vPostprocFps}fps)`}`)}
+                                            >
+                                              <Sparkles size={12} /> {vPostprocMode === "upscale" ? "仅超分" : vPostprocMode === "interpolate" ? "仅补帧" : "超分补帧"}
+                                            </button>
+                                            <a className="ugc-btn ugc-btn-sm" href={vidUrl} download={`${videoDoc.productId}_${videoDoc.videoNo}_${cid}.mp4`} target="_blank" rel="noreferrer">
+                                              <Download size={12} /> 下载视频
+                                            </a>
+                                          </>
                                         )}
                                       </div>
                                       {(activeTake?.generationInput || activeKf?.generationInput) && (
@@ -1996,7 +2100,7 @@ export function UgcCommerceWorkspace({
                                                 take_id: t.takeId,
                                               }, `切换 ${cid} 成片版本`)}
                                             >
-                                              v{idx + 1}
+                                              v{idx + 1}{t.isUpscaled && t.isInterpolated ? " · 超分补帧" : t.isInterpolated ? " · 补帧" : (t.isUpscaled || t.upscaledFrom) ? " · 超分" : ""}
                                             </button>
                                           ))}
                                         </div>

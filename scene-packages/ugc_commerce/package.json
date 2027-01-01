@@ -70,6 +70,7 @@
           "render_video",
           "select_take",
           "upscale_clip",
+          "upscale_video",
           "synthesize_voice",
           "generate_bgm",
           "manage_bgm",
@@ -614,8 +615,47 @@
         "defaultValue": false
       },
       {
-        "key": "delete_videos",
+        "key": "postproc_mode",
+        "type": "select",
+        "label": "独立后处理模式（both=补帧+超分 / upscale=仅超分 / interpolate=仅补帧；留空时传 target_fps 走补帧+超分，否则仅超分）",
+        "required": false,
+        "options": ["both", "upscale", "interpolate"],
+        "defaultValue": "both"
+      },
+      {
+        "key": "target_fps",
+        "label": "超分补帧目标帧率（fps，1-120，默认 30，可选 24/30/60）",
+        "required": false,
+        "minimum": 1,
+        "maximum": 120,
+        "defaultValue": 30
+      },
+      {
+        "key": "trim_frames",
+        "type": "number",
+        "label": "超分补帧裁掉开头帧数（0-4096，默认 0）",
+        "required": false,
+        "minimum": 0,
+        "maximum": 4096,
+        "defaultValue": 0
+      },
+      {
+        "key": "upscale_scope",
+        "type": "select",
+        "label": "整条超分补帧范围（clips=批量超分已出片分镜 / merged=直接超分已合成成片）",
+        "required": false,
+        "options": ["clips", "merged"],
+        "defaultValue": "clips"
+      },
+      {
+        "key": "only_unupscaled",
         "type": "boolean",
+        "label": "批量超分时跳过已超分补帧的分镜（默认 true）",
+        "required": false,
+        "defaultValue": true
+      },
+      {
+        "key": "delete_videos",
         "label": "删除商品时是否同时删除其下全部视频（默认 false）",
         "required": false,
         "defaultValue": false
@@ -813,11 +853,21 @@
               },
               {
                 "action": "upscale_clip",
-                "label": "单镜超分增强",
-                "hint": "对已满意的单镜视频进行 RelayVSR 超分增强。",
-                "costHint": "按超分计费",
-                "cta": "超分增强该镜",
-                "fields": ["product_id", "video_no", "clip_id"]
+                "label": "单镜超分补帧",
+                "hint": "对已满意的单镜视频单独执行 RIFE 补帧和/或 RelayVSR 超分（不重新出片，节省算力）。",
+                "costHint": "仅后处理算力",
+                "cta": "超分补帧该镜",
+                "fields": ["product_id", "video_no", "clip_id", "postproc_mode", "target_fps"],
+                "advancedFields": ["take_id", "trim_frames"]
+              },
+              {
+                "action": "upscale_video",
+                "label": "整条超分补帧",
+                "hint": "对已出片分镜批量超分/补帧，或对已合成成片直接超分/补帧（绝不重新生成视频）。",
+                "costHint": "仅后处理算力",
+                "cta": "整条超分补帧",
+                "fields": ["product_id", "video_no", "upscale_scope", "postproc_mode", "target_fps"],
+                "advancedFields": ["only_unupscaled", "clip_ids", "trim_frames"]
               }
             ]
           },

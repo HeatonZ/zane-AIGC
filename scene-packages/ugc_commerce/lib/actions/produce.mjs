@@ -1,6 +1,6 @@
 /**
- * 首帧 + 参考 I2V 出片、整条批量出片、选版与超分动作
- * （produce_clip / render_video / select_take / upscale_clip）。
+ * 首帧 + 参考 I2V 出片、整条批量出片、选版与独立超分补帧动作
+ * （produce_clip / render_video / select_take / upscale_clip / upscale_video）。
  *
  * 固定主路线：first_frame + references 走 Tela Ref2VA（I2VA + Ref2VA 混合模式）。
  * 口播声音规则：默认跟随所选全局人物（人物带参考音色 -> audio="generate" + audio_reference；
@@ -413,6 +413,121 @@ export async function selectTake({ framework, inputs, log }) {
   };
 }
 
+function resolvePostprocOptions(inputs = {}) {
+  const hasFps = inputs.target_fps !== undefined && inputs.target_fps !== null && String(inputs.target_fps).trim() !== "";
+  const hasTrim = inputs.trim_frames !== undefined && inputs.trim_frames !== null && String(inputs.trim_frames).trim() !== "";
+  const rawMode = inputs.postproc_mode !== undefined && inputs.postproc_mode !== null ? String(inputs.postproc_mode).trim().toLowerCase() : "";
+  let mode;
+  if (rawMode) {
+    if (rawMode !== "both" && rawMode !== "upscale" && rawMode !== "interpolate") {
+      throw new Error(`postproc_mode 必须为 both / upscale / interpolate，收到：${String(inputs.postproc_mode)}`);
+    }
+    mode = rawMode;
+  } else {
+    mode = hasFps || hasTrim ? "both" : "upscale";
+  }
+
+  let targetFps = mode === "upscale" ? null : 30;
+  if (hasFps) {
+    const parsed = Number(inputs.target_fps);
+    if (!Number.isFinite(parsed) || parsed < 1 || parsed > 120) {
+      throw new Error(`target_fps 必须为 1-120 的有效帧率，收到：${String(inputs.target_fps)}`);
+    }
+    targetFps = Math.round(parsed);
+  }
+
+  let trimFrames = 0;
+  if (hasTrim) {
+    const parsed = Number(inputs.trim_frames);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 4096) {
+      throw new Error(`trim_frames 必须为 0-4096 的非负整数，收到：${String(inputs.trim_frames)}`);
+    }
+    trimFrames = Math.round(parsed);
+  }
+
+  return { mode, targetFps, trimFrames };
+}
+
+function pickFirstVideo(raw) {
+  if (!raw) return null;
+  if (Array.isArray(raw)) return raw.find(Boolean) || null;
+  return raw;
+}
+
+function extractStageVideo(res, stage) {
+  const byResultKey = pickFirstVideo(res.get?.("result"));
+  const byStageKey = pickFirstVideo(res.get?.(stage === "interpolate" ? "interpolated" : "upscaled"));
+  const mediaList = Array.isArray(res.media) ? res.media : [];
+  const byFilename = stage === "upscale"
+    ? mediaList.find((item) => /-upscaled\.(?:mp4|mov|webm|mkv)(?:[?#]|$)/i.test(mediaUrlOf(item)))
+    : null;
+  const fallback = mediaList[0] || null;
+  const picked = byResultKey || byStageKey || byFilename || fallback;
+  if (!picked) {
+    throw new Error(stage === "interpolate" ? "视频补帧完成但未返回补帧视频" : "视频超分完成但未返回超分视频");
+  }
+  return picked;
+}
+
+function isTakePostprocessedForMode(take, { mode, targetFps }) {
+  if (!take) return false;
+  const hasUpscale = take.isUpscaled === true || Boolean(take.upscaledFrom && take.postprocMode !== "interpolate");
+  const hasInterp = take.isInterpolated === true;
+  if (mode === "upscale") return hasUpscale;
+  if (mode === "interpolate") return hasInterp && (!targetFps || take.targetFps === targetFps);
+  return hasUpscale && hasInterp && (!targetFps || take.targetFps === targetFps);
+}
+
+async function runVideoPostprocPipeline(framework, { sourceVideo, mode, targetFps, trimFrames, titleBase, log }) {
+  let currentVideo = sourceVideo;
+  let interpolatedVideo = null;
+  let interpolateRunId = null;
+  let upscaledVideo = null;
+  let upscaleRunId = null;
+
+  if (mode === "interpolate" || mode === "both") {
+    const interpInputs = {
+      video: [currentVideo],
+      target_fps: targetFps,
+      trim_frames: trimFrames,
+    };
+    const interpRes = await runBoundScene(framework, {
+      scene: "interpolate",
+      inputValues: interpInputs,
+      title: `${titleBase} · 补帧 (${targetFps}fps)`,
+      expectType: "video_list",
+      log,
+    });
+    interpolatedVideo = extractStageVideo(interpRes, "interpolate");
+    interpolateRunId = interpRes.runId;
+    currentVideo = interpolatedVideo;
+  }
+
+  if (mode === "upscale" || mode === "both") {
+    const upRes = await runBoundScene(framework, {
+      scene: "upscale",
+      inputValues: {
+        video: [currentVideo],
+      },
+      title: mode === "both" ? `${titleBase} · 超分补帧 (${targetFps}fps)` : `${titleBase} · 超分`,
+      expectType: "video_list",
+      log,
+    });
+    upscaledVideo = extractStageVideo(upRes, "upscale");
+    upscaleRunId = upRes.runId;
+    currentVideo = upscaledVideo;
+  }
+
+  return {
+    finalVideo: currentVideo,
+    finalRunId: upscaleRunId || interpolateRunId,
+    interpolatedVideo,
+    interpolateRunId,
+    upscaledVideo,
+    upscaleRunId,
+  };
+}
+
 export async function upscaleClip({ framework, inputs, log }) {
   const bundle = await loadVideoBundle(framework, inputs);
   const clipId = normalizeId(inputs.clip_id, "clip_id");
@@ -420,32 +535,66 @@ export async function upscaleClip({ framework, inputs, log }) {
   if (!clip) {
     throw new Error(`视频 ${bundle.productId}/${bundle.videoNo} 不存在镜头：${clipId}`);
   }
-  const active = resolveActiveClipTake(clip);
-  if (!active?.video) {
-    throw new Error(`镜头 ${clipId} 尚未出片，无法超分`);
+  const requestedTakeId = inputs.take_id ? String(inputs.take_id).trim() : "";
+  const sourceTake = requestedTakeId
+    ? (clip.takes || []).find((t) => t && t.takeId === requestedTakeId)
+    : resolveActiveClipTake(clip);
+  if (requestedTakeId && !sourceTake) {
+    throw new Error(`镜头 ${clipId} 不存在指定的视频版本：${requestedTakeId}`);
+  }
+  if (!sourceTake?.video) {
+    throw new Error(`镜头 ${clipId} 尚未出片，无法超分补帧`);
   }
 
-  const res = await runBoundScene(framework, {
-    scene: "upscale",
-    inputValues: {
-      video: [active.video],
-    },
-    title: `UGC 超分 · ${bundle.product.name} ${bundle.videoNo} ${clipId}`,
-    expectType: "video_list",
+  const { mode, targetFps, trimFrames } = resolvePostprocOptions(inputs);
+  const didUpscale = mode === "upscale" || mode === "both";
+  const didInterpolate = mode === "interpolate" || mode === "both";
+  const res = await runVideoPostprocPipeline(framework, {
+    sourceVideo: sourceTake.video,
+    mode,
+    targetFps,
+    trimFrames,
+    titleBase: `UGC · ${bundle.product.name} ${bundle.videoNo} ${clipId}`,
     log,
   });
-  const upscaledVideo = res.media[0];
-  const takeId = makeTakeId("up");
+
+  const takeId = makeTakeId(mode === "interpolate" ? "interp" : "up");
+  if (!Array.isArray(clip.takes)) clip.takes = [];
   clip.takes.push({
-    ...active,
+    ...sourceTake,
     takeId,
-    video: upscaledVideo,
-    upscaledFrom: active.takeId,
-    sceneRunId: res.runId,
+    video: res.finalVideo,
+    postprocMode: mode,
+    isUpscaled: didUpscale || Boolean(sourceTake.isUpscaled),
+    isInterpolated: didInterpolate || Boolean(sourceTake.isInterpolated),
+    upscaledFrom: sourceTake.takeId,
+    ...(didInterpolate ? { targetFps, trimFrames } : {}),
+    ...(res.interpolateRunId ? { interpolateSceneRunId: res.interpolateRunId } : {}),
+    ...(res.upscaleRunId ? { upscaleSceneRunId: res.upscaleRunId } : {}),
+    sceneRunId: res.finalRunId,
     createdAt: new Date().toISOString(),
   });
   clip.activeTakeId = takeId;
   await saveDocCas(framework, bundle.vKey, bundle.video, bundle.vLoaded.revision);
+  const videoSummary = summarizeVideo(bundle.video, {
+    productName: bundle.product.name,
+    creatorName: bundle.creator?.name || bundle.video.creatorId,
+  });
+  await updateSummary(framework, (summary) => {
+    summary.videos[bundle.vKey] = videoSummary;
+  });
+
+  log?.("info", "单镜独立后处理完成", {
+    productId: bundle.productId,
+    videoNo: bundle.videoNo,
+    clipId,
+    takeId,
+    mode,
+    upscaledFrom: sourceTake.takeId,
+    targetFps,
+    trimFrames,
+    sceneRunId: res.finalRunId,
+  });
 
   return {
     outputs: {
@@ -454,8 +603,161 @@ export async function upscaleClip({ framework, inputs, log }) {
       videoNo: bundle.videoNo,
       clipId,
       takeId,
-      video: upscaledVideo,
-      videos: [upscaledVideo],
+      postprocMode: mode,
+      upscaledFrom: sourceTake.takeId,
+      ...(didInterpolate ? { targetFps, trimFrames } : {}),
+      sceneRunId: res.finalRunId,
+      ...(res.interpolateRunId ? { interpolateSceneRunId: res.interpolateRunId } : {}),
+      ...(res.upscaleRunId ? { upscaleSceneRunId: res.upscaleRunId } : {}),
+      video: res.finalVideo,
+      videos: [res.finalVideo],
+      ...(res.interpolatedVideo ? { interpolatedVideo: res.interpolatedVideo } : {}),
+      previewUrl: mediaUrlOf(res.finalVideo),
+      videoSummary,
+    },
+  };
+}
+
+export async function upscaleVideo({ framework, inputs, log }) {
+  const bundle = await loadVideoBundle(framework, inputs);
+  const { mode, targetFps, trimFrames } = resolvePostprocOptions(inputs);
+  const didUpscale = mode === "upscale" || mode === "both";
+  const didInterpolate = mode === "interpolate" || mode === "both";
+  const rawScope = String(inputs.upscale_scope || "clips").trim().toLowerCase();
+  const scope = rawScope === "merged" ? "merged" : "clips";
+
+  if (scope === "merged") {
+    if (!bundle.video.mergedFile) {
+      throw new Error(`视频 ${bundle.productId}/${bundle.videoNo} 尚未合成成片，请先合成成片或使用 clips 模式对已出片分镜超分补帧`);
+    }
+    const prevMerged = bundle.video.mergedFile;
+    const res = await runVideoPostprocPipeline(framework, {
+      sourceVideo: prevMerged,
+      mode,
+      targetFps,
+      trimFrames,
+      titleBase: `UGC 成片 · ${bundle.product.name} ${bundle.videoNo}`,
+      log,
+    });
+    const now = new Date().toISOString();
+    bundle.video.mergedFile = res.finalVideo;
+    bundle.video.mergedAt = now;
+    bundle.video.mergedUpscaled = {
+      mode,
+      isUpscaled: didUpscale || Boolean(bundle.video.mergedUpscaled?.isUpscaled),
+      isInterpolated: didInterpolate || Boolean(bundle.video.mergedUpscaled?.isInterpolated),
+      ...(didInterpolate ? { targetFps, trimFrames } : {}),
+      sourceFile: prevMerged,
+      sceneRunId: res.finalRunId,
+      ...(res.interpolateRunId ? { interpolateSceneRunId: res.interpolateRunId } : {}),
+      ...(res.upscaleRunId ? { upscaleSceneRunId: res.upscaleRunId } : {}),
+      at: now,
+    };
+    await saveDocCas(framework, bundle.vKey, bundle.video, bundle.vLoaded.revision);
+    const videoSummary = summarizeVideo(bundle.video, {
+      productName: bundle.product.name,
+      creatorName: bundle.creator?.name || bundle.video.creatorId,
+    });
+    await updateSummary(framework, (summary) => {
+      summary.videos[bundle.vKey] = videoSummary;
+    });
+    log?.("info", "整条成片独立后处理完成", {
+      productId: bundle.productId,
+      videoNo: bundle.videoNo,
+      mode,
+      targetFps,
+      trimFrames,
+      sceneRunId: res.finalRunId,
+    });
+    return {
+      outputs: {
+        action: "upscale_video",
+        scope: "merged",
+        postprocMode: mode,
+        productId: bundle.productId,
+        videoNo: bundle.videoNo,
+        ...(didInterpolate ? { targetFps, trimFrames } : {}),
+        sceneRunId: res.finalRunId,
+        ...(res.interpolateRunId ? { interpolateSceneRunId: res.interpolateRunId } : {}),
+        ...(res.upscaleRunId ? { upscaleSceneRunId: res.upscaleRunId } : {}),
+        file: res.finalVideo,
+        video: res.finalVideo,
+        videos: [res.finalVideo],
+        ...(res.interpolatedVideo ? { interpolatedVideo: res.interpolatedVideo } : {}),
+        previewUrl: mediaUrlOf(res.finalVideo),
+        videoSummary,
+      },
+    };
+  }
+
+  const onlyUnupscaled = inputs.only_unupscaled !== false;
+  const requestedIds = inputs.clip_ids
+    ? parseJsonArray(inputs.clip_ids, "clip_ids").map((x) => String(x).trim()).filter(Boolean)
+    : [];
+  const targetIds = requestedIds.length ? requestedIds : (bundle.video.clipOrder || []);
+  if (!targetIds.length) {
+    throw new Error(`视频 ${bundle.productId}/${bundle.videoNo} 尚未配置镜头表`);
+  }
+
+  const results = [];
+  const skippedClipIds = [];
+  const missingClipIds = [];
+  const videos = [];
+
+  for (const cid of targetIds) {
+    const clip = bundle.video.clips?.[cid];
+    if (!clip) {
+      throw new Error(`视频 ${bundle.productId}/${bundle.videoNo} 不存在镜头：${cid}`);
+    }
+    const active = resolveActiveClipTake(clip);
+    if (!active?.video) {
+      missingClipIds.push(cid);
+      continue;
+    }
+    if (onlyUnupscaled && isTakePostprocessedForMode(active, { mode, targetFps })) {
+      skippedClipIds.push(cid);
+      continue;
+    }
+    const res = await upscaleClip({
+      framework,
+      inputs: {
+        product_id: bundle.productId,
+        video_no: bundle.videoNo,
+        clip_id: cid,
+        postproc_mode: mode,
+        ...(didInterpolate ? { target_fps: targetFps, trim_frames: trimFrames } : {}),
+      },
+      log,
+    });
+    results.push({
+      clipId: cid,
+      takeId: res.outputs.takeId,
+      postprocMode: res.outputs.postprocMode,
+      upscaledFrom: res.outputs.upscaledFrom,
+      ...(didInterpolate ? { targetFps: res.outputs.targetFps } : {}),
+      sceneRunId: res.outputs.sceneRunId,
+      previewUrl: res.outputs.previewUrl || "",
+    });
+    if (res.outputs.video) videos.push(res.outputs.video);
+  }
+
+  if (results.length === 0 && skippedClipIds.length === 0 && missingClipIds.length > 0) {
+    throw new Error(`目标镜头均尚未出片，无法超分补帧：${missingClipIds.join("、")}`);
+  }
+
+  return {
+    outputs: {
+      action: "upscale_video",
+      scope: "clips",
+      postprocMode: mode,
+      productId: bundle.productId,
+      videoNo: bundle.videoNo,
+      ...(didInterpolate ? { targetFps, trimFrames } : {}),
+      upscaledCount: results.length,
+      skippedClipIds,
+      missingClipIds,
+      results,
+      videos,
     },
   };
 }

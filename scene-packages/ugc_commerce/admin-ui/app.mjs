@@ -358,6 +358,7 @@ function renderVideoDetail(video) {
           <div class="pill-row">
             <span class="pill pill-accent">首帧+参考 I2V</span>
             <span class="pill">${esc(VOICE_SOURCE_LABELS[activeTake?.voiceSource] || clip.audioMode || "auto")}</span>
+            ${(activeTake?.isUpscaled || activeTake?.isInterpolated || activeTake?.upscaledFrom) ? `<span class="pill pill-ok">${activeTake.isUpscaled && activeTake.isInterpolated ? `已超分 · ${esc(String(activeTake.targetFps || 30))}fps` : activeTake.isInterpolated ? `已补帧 · ${esc(String(activeTake.targetFps || 30))}fps` : "已超分"}</span>` : ""}
             <span class="pill">首帧 ${kfTakes.length} 版 · 视频 ${takes.length} 版</span>
           </div>
           <div class="clip-media-pair">
@@ -375,8 +376,8 @@ function renderVideoDetail(video) {
           <div class="clip-actions">
             <button type="button" class="btn btn-sm" data-run-kf="${esc(video.productId)}|${esc(video.videoNo)}|${esc(cid)}">重抽首帧</button>
             <button type="button" class="btn btn-sm" data-run-clip="${esc(video.productId)}|${esc(video.videoNo)}|${esc(cid)}">首帧+参考出片</button>
+            ${vidUrl ? `<button type="button" class="btn btn-sm" data-upscale-clip="${esc(video.productId)}|${esc(video.videoNo)}|${esc(cid)}">超分补帧</button>` : ""}
             ${vidUrl ? `<a class="btn btn-sm" href="${esc(vidUrl)}" download="${esc(video.productId)}_${esc(video.videoNo)}_${esc(cid)}.mp4">下载单镜 MP4</a>` : ""}
-            ${takeSwitchBtns}
           </div>
         </article>`;
     })
@@ -395,6 +396,7 @@ function renderVideoDetail(video) {
         <div class="item-sub" style="margin-top:6px">${esc(costText)}</div>
       </div>
       <div class="clip-actions">
+        <button type="button" class="btn btn-sm" data-upscale-video="${esc(video.productId)}|${esc(video.videoNo)}">批量超分补帧</button>
         <button type="button" class="btn btn-sm btn-primary" data-assemble="${esc(video.productId)}|${esc(video.videoNo)}">合成 30 秒成片</button>
         <button type="button" class="btn btn-sm" data-export-otio="${esc(video.productId)}|${esc(video.videoNo)}">导出 .otio 工程</button>
       </div>
@@ -497,6 +499,7 @@ function renderVideoDetail(video) {
                <div class="item-sub">镜头：${esc((video.mergedClips || []).join(" → "))}</div>
                <div class="clip-actions" style="margin-top:8px">
                  <a class="btn btn-sm btn-primary" href="${esc(mergedUrl)}" download="${esc(video.productId)}_${esc(video.videoNo)}_final.mp4">下载成片 MP4</a>
+                 <button type="button" class="btn btn-sm" data-upscale-merged="${esc(video.productId)}|${esc(video.videoNo)}">成片超分补帧</button>
                  <a class="btn btn-sm" href="${esc(mergedUrl)}" target="_blank" rel="noreferrer">新标签打开直链</a>
                </div>
              </div>
@@ -685,6 +688,26 @@ document.addEventListener("click", async (ev) => {
   if (clipBtn) {
     const [product_id, video_no, clip_id] = clipBtn.getAttribute("data-run-clip").split("|");
     await triggerAction("produce_clip", { product_id, video_no, clip_id }, `${clip_id} 首帧+参考出片`);
+    return;
+  }
+  const upscaleClipBtn = ev.target.closest("[data-upscale-clip]");
+  if (upscaleClipBtn) {
+    const [product_id, video_no, clip_id] = upscaleClipBtn.getAttribute("data-upscale-clip").split("|");
+    await triggerAction("upscale_clip", { product_id, video_no, clip_id, postproc_mode: "both", target_fps: 30 }, `${clip_id} 超分补帧`);
+    return;
+  }
+
+  const upscaleVideoBtn = ev.target.closest("[data-upscale-video]");
+  if (upscaleVideoBtn) {
+    const [product_id, video_no] = upscaleVideoBtn.getAttribute("data-upscale-video").split("|");
+    await triggerAction("upscale_video", { product_id, video_no, upscale_scope: "clips", postproc_mode: "both", target_fps: 30 }, `批量超分补帧 ${video_no}`);
+    return;
+  }
+
+  const upscaleMergedBtn = ev.target.closest("[data-upscale-merged]");
+  if (upscaleMergedBtn) {
+    const [product_id, video_no] = upscaleMergedBtn.getAttribute("data-upscale-merged").split("|");
+    await triggerAction("upscale_video", { product_id, video_no, upscale_scope: "merged", postproc_mode: "both", target_fps: 30 }, `成片超分补帧 ${video_no}`);
     return;
   }
 

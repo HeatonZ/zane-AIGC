@@ -6,7 +6,7 @@
  * - 商品库与多条 30 秒视频：upsert_product / delete_product / list_products / inspect_product /
  *   create_video / update_video / delete_video / inspect_video
  * - 首帧 + 参考 I2V 主路线：generate_keyframe / generate_keyframes / select_keyframe_take /
- *   produce_clip / render_video / select_take / upscale_clip
+ *   produce_clip / render_video / select_take / upscale_clip / upscale_video
  * - 音色/配乐与合片交付：synthesize_voice / generate_bgm / assemble_video / export_editing_plan
  */
 import { assembleVideo, exportEditingPlan, manageSubtitles } from "./lib/actions/assemble.mjs";
@@ -23,7 +23,7 @@ import {
   generateKeyframesBatch,
   selectKeyframeTake,
 } from "./lib/actions/keyframes.mjs";
-import { produceClip, renderVideoBatch, selectTake, upscaleClip } from "./lib/actions/produce.mjs";
+import { produceClip, renderVideoBatch, selectTake, upscaleClip, upscaleVideo } from "./lib/actions/produce.mjs";
 import {
   deleteProduct,
   generateProductAnchor,
@@ -59,6 +59,7 @@ export default function createPackage(framework) {
     render_video: (ctx) => renderVideoBatch(ctx),
     select_take: (ctx) => selectTake(ctx),
     upscale_clip: (ctx) => upscaleClip(ctx),
+    upscale_video: (ctx) => upscaleVideo(ctx),
     synthesize_voice: (ctx) => synthesizeVoice(ctx),
     generate_bgm: (ctx) => generateBgm(ctx),
     manage_bgm: (ctx) => manageBgm(ctx),

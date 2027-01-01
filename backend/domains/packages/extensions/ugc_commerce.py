@@ -29,6 +29,7 @@ UGC_ACTION_LABELS: dict[str, str] = {
     "render_video": "整条出片",
     "select_take": "视频选版",
     "upscale_clip": "超分增强",
+    "upscale_video": "整条超分补帧",
     "synthesize_voice": "生成音色/配音",
     "generate_bgm": "生成配乐",
     "assemble_video": "合成成片",
@@ -37,7 +38,7 @@ UGC_ACTION_LABELS: dict[str, str] = {
 
 _UGC_INPUT_COMPATIBILITY = InputCompatibilityPolicy(
     default_action="produce_clip",
-    numeric_text_fields=frozenset({"target_seconds", "duration_seconds"}),
+    numeric_text_fields=frozenset({"target_seconds", "duration_seconds", "target_fps", "trim_frames"}),
     json_text_fields=frozenset({"clips", "overlays", "selling_points"}),
     ratio_fields=frozenset({"ratio"}),
     empty_select_defaults={"export_backend": "concat"},

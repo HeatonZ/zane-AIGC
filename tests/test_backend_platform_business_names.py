@@ -74,6 +74,7 @@ UGC_ACTION_LABELS = {
     "render_video": "整条出片",
     "select_take": "视频选版",
     "upscale_clip": "超分增强",
+    "upscale_video": "整条超分补帧",
     "synthesize_voice": "生成音色/配音",
     "generate_bgm": "生成配乐",
     "assemble_video": "合成成片",
