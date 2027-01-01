@@ -61,6 +61,7 @@ interface GenerationInputMeta {
   model?: string;
   prompt?: string;
   firstFrame?: string;
+  lastFrame?: string;
   refImages?: string[];
   params?: Record<string, unknown>;
 }
@@ -138,6 +139,7 @@ interface ClipDoc {
     createdAt?: string;
   }>;
   activeKeyframeTakeId?: string | null;
+  lastFrameImage?: MediaLike | string | null;
   takes?: Array<{
     takeId: string;
     video?: MediaLike | string;
@@ -2317,13 +2319,19 @@ export function UgcCommerceWorkspace({
                               <div className="ugc-empty">暂无分镜，可展开下方「编辑镜头表」添加镜头。</div>
                             ) : (
                               <div className="ugc-clip-grid">
-                                {(videoDoc.clipOrder || []).map(cid => {
+                                {(videoDoc.clipOrder || []).map((cid, clipIdx) => {
                                   const clip = videoDoc.clips?.[cid];
                                   if (!clip) return null;
                                   const activeKf = clip.keyframeTakes?.find(t => t.takeId === clip.activeKeyframeTakeId) || clip.keyframeTakes?.[clip.keyframeTakes.length - 1];
                                   const activeTake = clip.takes?.find(t => t.takeId === clip.activeTakeId) || clip.takes?.[clip.takes.length - 1];
                                   const kfUrl = mediaUrl(activeKf?.image);
+                                  const lastFrameUrl = mediaUrl(clip.lastFrameImage);
                                   const vidUrl = mediaUrl(activeTake?.video);
+                                  const nextClipId = (videoDoc.clipOrder || [])[clipIdx + 1];
+                                  const nextClip = nextClipId ? videoDoc.clips?.[nextClipId] : null;
+                                  const nextActiveKf = nextClip
+                                    ? (nextClip.keyframeTakes?.find(t => t.takeId === nextClip.activeKeyframeTakeId) || nextClip.keyframeTakes?.[nextClip.keyframeTakes.length - 1])
+                                    : null;
                                   return (
                                     <div key={cid} className="ugc-clip-card">
                                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
@@ -2354,6 +2362,11 @@ export function UgcCommerceWorkspace({
                                                 : activeTake.isInterpolated
                                                   ? `已补帧 · ${activeTake.targetFps || 30}fps`
                                                   : "已超分"}
+                                            </span>
+                                          )}
+                                          {lastFrameUrl && (
+                                            <span className="ugc-tag is-accent" title="已绑定尾帧参考图，出片将走首尾帧平滑过渡">
+                                              首尾帧
                                             </span>
                                           )}
                                           <span className="ugc-tag">{clip.shotType || "talking_head"}</span>
@@ -2401,6 +2414,94 @@ export function UgcCommerceWorkspace({
                                             </button>
                                           )
                                         ) : <div className="ugc-empty" style={{ padding: 12 }}>未出片</div>}
+                                      </div>
+                                      <div
+                                        style={{
+                                          display: "flex",
+                                          alignItems: "center",
+                                          justifyContent: "space-between",
+                                          gap: 8,
+                                          flexWrap: "wrap",
+                                          padding: "6px 8px",
+                                          borderRadius: 8,
+                                          background: lastFrameUrl ? "rgba(249,115,22,0.08)" : "rgba(15,23,42,0.38)",
+                                          border: `1px solid ${lastFrameUrl ? "rgba(249,115,22,0.35)" : "rgba(148,163,184,0.16)"}`,
+                                          fontSize: 12,
+                                        }}
+                                      >
+                                        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                                          {lastFrameUrl ? (
+                                            <img
+                                              src={thumbUrl(lastFrameUrl, 160)}
+                                              alt={`${cid} 尾帧`}
+                                              title="当前尾帧参考图"
+                                              loading="lazy"
+                                              decoding="async"
+                                              style={{ width: 32, height: 44, objectFit: "cover", borderRadius: 4, border: "1px solid rgba(249,115,22,0.6)" }}
+                                            />
+                                          ) : null}
+                                          <span style={{ color: lastFrameUrl ? "#fdba74" : "#94a3b8" }}>
+                                            {lastFrameUrl ? "已设尾帧参考（出片首尾帧过渡）" : "尾帧参考（可选，不设则仅首帧参考）"}
+                                          </span>
+                                        </div>
+                                        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                          <label
+                                            className="ugc-btn ugc-btn-sm"
+                                            style={{ cursor: isBusy ? "not-allowed" : "pointer", opacity: isBusy ? 0.55 : 1, margin: 0 }}
+                                          >
+                                            <Upload size={12} /> {lastFrameUrl ? "换尾帧" : "上传尾帧"}
+                                            <input
+                                              type="file"
+                                              accept="image/*"
+                                              disabled={isBusy}
+                                              style={{ display: "none" }}
+                                              onChange={e => {
+                                                const files = e.target.files;
+                                                e.currentTarget.value = "";
+                                                void handleUpload("image", files, refs => {
+                                                  if (!refs.length) return;
+                                                  void exec("update_video", {
+                                                    product_id: videoDoc.productId,
+                                                    video_no: videoDoc.videoNo,
+                                                    clip_id: cid,
+                                                    last_frame_image: [refs[0]],
+                                                  }, `设置 ${cid} 尾帧参考`);
+                                                });
+                                              }}
+                                            />
+                                          </label>
+                                          {nextActiveKf?.image && (
+                                            <button
+                                              type="button"
+                                              className="ugc-btn ugc-btn-sm"
+                                              disabled={isBusy}
+                                              title={`直接把下一镜（${nextClipId}）的首帧设为本镜尾帧，实现无缝衔接`}
+                                              onClick={() => void exec("update_video", {
+                                                product_id: videoDoc.productId,
+                                                video_no: videoDoc.videoNo,
+                                                clip_id: cid,
+                                                last_frame_image: [nextActiveKf.image],
+                                              }, `用 ${nextClipId} 首帧作 ${cid} 尾帧`)}
+                                            >
+                                              用下镜首帧
+                                            </button>
+                                          )}
+                                          {lastFrameUrl && (
+                                            <button
+                                              type="button"
+                                              className="ugc-btn ugc-btn-sm"
+                                              disabled={isBusy}
+                                              onClick={() => void exec("update_video", {
+                                                product_id: videoDoc.productId,
+                                                video_no: videoDoc.videoNo,
+                                                clip_id: cid,
+                                                clear_last_frame: true,
+                                              }, `清空 ${cid} 尾帧参考`)}
+                                            >
+                                              清空尾帧
+                                            </button>
+                                          )}
+                                        </div>
                                       </div>
                                       {activeKf?.qaCheck && (activeKf.qaCheck.items?.length || activeKf.qaCheck.issues?.length) ? (
                                         <details style={{ fontSize: 12, margin: "4px 0", padding: "6px 8px", borderRadius: 8, background: activeKf.qaCheck.passed !== false ? "rgba(34,197,94,0.08)" : "rgba(239,68,68,0.12)", border: `1px solid ${activeKf.qaCheck.passed !== false ? "rgba(34,197,94,0.3)" : "rgba(239,68,68,0.4)"}` }}>
@@ -2522,10 +2623,13 @@ export function UgcCommerceWorkspace({
                                                     参数：{JSON.stringify(entry.meta.params)}
                                                   </div>
                                                 )}
-                                                {(entry.meta.firstFrame || (entry.meta.refImages && entry.meta.refImages.length > 0)) && (
+                                                {(entry.meta.firstFrame || entry.meta.lastFrame || (entry.meta.refImages && entry.meta.refImages.length > 0)) && (
                                                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
                                                     {entry.meta.firstFrame && (
                                                       <img src={thumbUrl(entry.meta.firstFrame, 160)} alt="首帧" title="首帧输入" loading="lazy" decoding="async" style={{ width: 40, height: 54, objectFit: "cover", borderRadius: 4, border: "1px solid #38bdf8" }} />
+                                                    )}
+                                                    {entry.meta.lastFrame && (
+                                                      <img src={thumbUrl(entry.meta.lastFrame, 160)} alt="尾帧" title="尾帧输入" loading="lazy" decoding="async" style={{ width: 40, height: 54, objectFit: "cover", borderRadius: 4, border: "1px solid #f97316" }} />
                                                     )}
                                                     {(entry.meta.refImages || []).map((ru, rIdx) => (
                                                       <img key={`${ru}-${rIdx}`} src={thumbUrl(ru, 160)} alt={`参考图${rIdx + 1}`} title={`参考图 #${rIdx + 1}`} loading="lazy" decoding="async" style={{ width: 40, height: 54, objectFit: "cover", borderRadius: 4 }} />
@@ -3135,10 +3239,13 @@ export function UgcCommerceWorkspace({
                                     {item.meta.params && (
                                       <div style={{ color: "#94a3b8", fontSize: 11 }}>参数：{JSON.stringify(item.meta.params)}</div>
                                     )}
-                                    {(item.meta.firstFrame || (item.meta.refImages && item.meta.refImages.length > 0)) && (
+                                    {(item.meta.firstFrame || item.meta.lastFrame || (item.meta.refImages && item.meta.refImages.length > 0)) && (
                                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                                         {item.meta.firstFrame && (
                                           <img src={thumbUrl(item.meta.firstFrame, 160)} alt="首帧" title="首帧" loading="lazy" decoding="async" style={{ width: 48, height: 64, objectFit: "cover", borderRadius: 4, border: "1px solid #38bdf8" }} />
+                                        )}
+                                        {item.meta.lastFrame && (
+                                          <img src={thumbUrl(item.meta.lastFrame, 160)} alt="尾帧" title="尾帧" loading="lazy" decoding="async" style={{ width: 48, height: 64, objectFit: "cover", borderRadius: 4, border: "1px solid #f97316" }} />
                                         )}
                                         {(item.meta.refImages || []).map((ru, idx) => (
                                           <img key={`${ru}-${idx}`} src={thumbUrl(ru, 160)} alt={`参考图${idx + 1}`} title={`参考图 #${idx + 1}`} loading="lazy" decoding="async" style={{ width: 48, height: 64, objectFit: "cover", borderRadius: 4 }} />

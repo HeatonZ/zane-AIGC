@@ -2,7 +2,7 @@
   "zaneScenePackage": {
     "title": "AI 真人 UGC 带货",
     "version": "1.0.0",
-    "summary": "面向 Agent 与运营的 30 秒内 AI 真人 UGC 带货工坊：包内全局人物库（锚点图+音色锁）、商品多角度资产库、一商品多条 30 秒视频矩阵、默认首帧+参考 I2V 出片、口播声音跟随人物音色（无音色默认 H3 原生）、多版选片、轻量合片与 .otio 剪辑工程导出。",
+    "summary": "面向 Agent 与运营的 30 秒内 AI 真人 UGC 带货工坊：包内全局人物库（锚点图+音色锁）、商品多角度资产库、一商品多条 30 秒视频矩阵、首帧/首尾帧+参考 I2V 出片、口播声音跟随人物音色（无音色默认 H3 原生）、多版选片、轻量合片与 .otio 剪辑工程导出。",
     "description": "纯工具化 AI 真人 UGC 带货生产工坊（不代写带货脚本，所有能力均可单步或组合调用）：\n1. 包内全局人物库（upsert_creator / generate_creator_anchor / select_creator_anchor / list_creators / delete_creator）：人物资产在场景包内全局通用，不绑定单个商品或视频；沉淀真人手机实拍锚点图与固定参考音色。\n2. 商品库与多视频矩阵（upsert_product / inspect_product / list_products / create_video / update_video / inspect_video）：一个商品建一次档（多角度商品实拍图 + 外观硬约束），其下可挂任意多条 30 秒内带货视频（v01/v02/v03...），每条视频自由切换全局人物与镜头表。\n3. 首帧 + 参考 I2V 主路线（generate_keyframe / generate_keyframes / select_keyframe_take / produce_clip / render_video / select_take）：先融合「人物锚点图 + 商品实拍图 + 居家/手持实拍场景」生成 9:16 首帧并支持单镜重抽选版；出片阶段将首帧硬锁为 first_frame，同时挂人物锚点图与商品参考图进 Tela Ref2VA。\n4. 声音规则（跟随人物）：口播镜默认跟随所选人物——人物已绑定参考音色时走 H3 原生对白 + 人物参考音色（<Audio 1>）；人物未绑定音色时默认走 H3 原生默认声音；也支持单镜显式切换 forced（audio.cpp 外轨驱动）或 silent（B-roll 商品特写静音 + 画外音）。\n5. 合片与交接（synthesize_voice / generate_bgm / assemble_video / export_editing_plan）：30 秒内短片直出 MP4（含字幕压屏与轻 BGM），或零渲染导出 zane.editing_plan/v1 与 .otio 工程交剪映/DaVinci 精剪。",
     "adminRuns": {
       "enabled": true,
@@ -321,6 +321,20 @@
         "label": "外部指定单镜首帧图（可选，覆盖已生成首帧）",
         "required": false,
         "maximum": 1
+      },
+      {
+        "key": "last_frame_image",
+        "type": "image_list",
+        "label": "外部指定单镜尾帧图（可选，开启首尾帧参考过渡）",
+        "required": false,
+        "maximum": 1
+      },
+      {
+        "key": "clear_last_frame",
+        "type": "boolean",
+        "label": "清空单镜已绑定的尾帧参考图（默认 false）",
+        "required": false,
+        "defaultValue": false
       },
       {
         "key": "take_id",
@@ -834,11 +848,11 @@
               {
                 "action": "update_video",
                 "label": "修改视频/镜头表",
-                "hint": "更新镜头台词、画面描述、达人或场景设定。",
+                "hint": "更新镜头台词、画面描述、尾帧参考、达人或场景设定。",
                 "costHint": "0 积分",
                 "cta": "保存视频修改",
                 "fields": ["product_id", "video_no", "clips", "title"],
-                "advancedFields": ["creator_id", "hook_angle", "setting", "outfit_override", "ratio", "video_resolution", "target_seconds"]
+                "advancedFields": ["creator_id", "hook_angle", "setting", "outfit_override", "ratio", "video_resolution", "target_seconds", "clip_id", "last_frame_image", "clear_last_frame"]
               },
               {
                 "action": "inspect_video",
@@ -857,11 +871,11 @@
               {
                 "action": "produce_clip",
                 "label": "单镜出片",
-                "hint": "先出首帧再生成该镜视频，B-roll 带台词会自动配达人画外音。",
+                "hint": "先出首帧再生成该镜视频，支持可选尾帧做首尾帧过渡；B-roll 带台词会自动配达人画外音。",
                 "costHint": "≈ 0.40 积分/镜",
                 "cta": "生成该镜视频",
                 "fields": ["product_id", "video_no", "clip_id", "video_resolution", "image_mp"],
-                "advancedFields": ["video_mp", "audio_mode", "director_notes", "dry_run"]
+                "advancedFields": ["keyframe_image", "last_frame_image", "clear_last_frame", "video_mp", "audio_mode", "director_notes", "dry_run"]
               },
               {
                 "action": "render_video",

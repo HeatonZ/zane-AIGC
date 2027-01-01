@@ -2,7 +2,7 @@
  * 商品下的多条 30 秒带货视频管理动作（create_video / update_video / delete_video / inspect_video）。
  */
 import { normalizeRefWeight, resolveClipAudioPlan } from "../prompts.mjs";
-import { normalizeStandardResolution, parseJsonArray } from "../sdk.mjs";
+import { normalizeSingleMedia, normalizeStandardResolution, parseJsonArray } from "../sdk.mjs";
 import {
   createEmptyProduct,
   createEmptyVideo,
@@ -15,6 +15,7 @@ import {
   productStoreKey,
   resolveActiveClipKeyframe,
   resolveActiveClipTake,
+  resolveClipLastFrame,
   saveDocCas,
   summarizeProduct,
   summarizeVideo,
@@ -37,6 +38,13 @@ function normalizeClipInput(raw, index, existing = null) {
   const audioModeRaw = String(raw.audio_mode || raw.audioMode || existing?.audioMode || "auto").trim().toLowerCase();
   const audioMode = VALID_AUDIO_MODES.has(audioModeRaw) ? audioModeRaw : "auto";
   const isBRoll = role === "product_demo" || role === "comparison";
+  const clearLastFrame = raw.clear_last_frame === true || raw.clearLastFrame === true;
+  const hasExplicitLastFrame = raw.last_frame_image !== undefined || raw.lastFrameImage !== undefined;
+  const lastFrameImage = clearLastFrame
+    ? null
+    : (hasExplicitLastFrame
+      ? (normalizeSingleMedia(raw.last_frame_image ?? raw.lastFrameImage) || null)
+      : (existing?.lastFrameImage || null));
 
   return {
     clipId,
@@ -54,6 +62,7 @@ function normalizeClipInput(raw, index, existing = null) {
     audioMode,
     keyframeTakes: Array.isArray(existing?.keyframeTakes) ? existing.keyframeTakes : [],
     activeKeyframeTakeId: existing?.activeKeyframeTakeId || null,
+    lastFrameImage,
     takes: Array.isArray(existing?.takes) ? existing.takes : [],
     activeTakeId: existing?.activeTakeId || null,
     voiceTrack: existing?.voiceTrack || null,
@@ -157,6 +166,21 @@ export async function createVideo({ framework, inputs, log }) {
 
   const clipMeta = inputs.clips !== undefined ? applyClipsToVideo(video, inputs.clips) : { warnings: [] };
 
+  const hasSingleClipLastFrameOp = inputs.clip_id
+    && (inputs.clear_last_frame === true || inputs.last_frame_image !== undefined || inputs.last_frame !== undefined);
+  if (hasSingleClipLastFrameOp) {
+    const targetClipId = normalizeId(inputs.clip_id, "clip_id");
+    const targetClip = video.clips?.[targetClipId];
+    if (!targetClip) {
+      throw new Error(`视频 ${productId}/${videoNo} 不存在镜头：${targetClipId}`);
+    }
+    if (inputs.clear_last_frame === true) {
+      targetClip.lastFrameImage = null;
+    } else {
+      targetClip.lastFrameImage = normalizeSingleMedia(inputs.last_frame_image ?? inputs.last_frame) || null;
+    }
+  }
+
   await saveDocCas(framework, vKey, video, vLoaded.revision);
 
   if (!Array.isArray(product.videoNos)) product.videoNos = [];
@@ -256,9 +280,11 @@ export async function inspectVideo({ framework, inputs }) {
       durationSeconds: clip.durationSeconds,
       visualBrief: clip.visualBrief,
       spokenLine: clip.spokenLine,
-      audioMode: clip.audioMode,
-      resolvedAudioMode: audioPlan.effectiveMode,
-      resolvedVoiceSource: audioPlan.voiceSource,
+      keyframeTakeCount: (clip.keyframeTakes || []).length,
+      activeKeyframeTakeId: kf?.takeId || null,
+      hasLastFrame: Boolean(resolveClipLastFrame(clip)),
+      lastFrameImage: resolveClipLastFrame(clip),
+      videoTakeCount: (clip.takes || []).length,
       keyframeTakeCount: (clip.keyframeTakes || []).length,
       activeKeyframeTakeId: kf?.takeId || null,
       videoTakeCount: (clip.takes || []).length,
