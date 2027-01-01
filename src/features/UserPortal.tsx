@@ -957,25 +957,53 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                 )
               }
               runAction={async (action, inputValues, label) => {
-                // 严格串行化 POST /runs 提交阶段：等待上一次 receipts.submit 返回并释放 localStorage 槽位后再发下一次，
-                // 提交成功后立刻释放门闩，让多镜头轮询与服务端生成真正并行，彻底避免并行批量时的「执行阶段未确认」自阻塞。
+                // 轻量状态保存走同步模式（~100ms 直接返回 completed），重型生成任务走 asyncMode: true（<50ms 建单返回并释放槽位），
+                // 彻底避免 30s 同步超时和并行批量时的「执行阶段未确认」自阻塞。
+                const fastSyncActions = new Set([
+                  "upsert_creator", "select_creator_anchor", "delete_creator", "list_creators",
+                  "upsert_product", "lock_product_image", "delete_product", "inspect_product",
+                  "create_video", "update_video", "delete_video", "inspect_video",
+                  "select_keyframe_take", "select_take",
+                  "manage_bgm", "manage_subtitles",
+                ]);
+                const isFastSync = fastSyncActions.has(action);
+                // 执行锁改队列：并发提交自动排队串行受理，建单返回并释放槽位后立即放行下一条，不报错拦截。
                 const prev = ugcSubmitQueueRef.current;
                 let releaseGate!: () => void;
                 ugcSubmitQueueRef.current = new Promise<void>(resolve => { releaseGate = resolve; });
                 await prev.catch(() => undefined);
                 let accepted: ServiceRunDetail | undefined;
                 try {
-                  accepted = await receipts.submit(activePackage.packageId, "run_stage", { action, inputValues });
+                  const stalePending = receipts.pending.filter(
+                    item => item.packageId === activePackage.packageId && item.operation === "run_stage",
+                  );
+                  for (const stale of stalePending) {
+                    await receipts.reconcile(stale, { releaseIfMissing: true }).catch(() => undefined);
+                  }
+                  accepted = await receipts.submit(activePackage.packageId, "run_stage", {
+                    action,
+                    inputValues,
+                    asyncMode: !isFastSync,
+                  });
                 } finally {
                   releaseGate();
                 }
                 if (!accepted) {
                   throw new Error((label || action) + "提交状态未确认，请点击上方「核对原编号状态」或「解除锁定」后重试。");
                 }
+                if (accepted.status === "completed") {
+                  void loadPackageRuns().catch(() => undefined);
+                  return true;
+                }
+                if (["failed", "cancelled"].includes(accepted.status)) {
+                  await Promise.all([loadPackageRuns().catch(() => undefined), loadCredits().catch(() => undefined)]);
+                  const errDetail = accepted.error ? `：${accepted.error}` : `：${receiptStatus(accepted)}`;
+                  throw new Error((label || action) + "失败" + errDetail);
+                }
                 void loadPackageRuns();
-                // 单镜视频生成通常需要 4-8 分钟，最长轮询 25 分钟；绝不在仍在运行或超时时误报成功。
+                // 单镜视频生成通常需要 4-8 分钟，最长轮询 25 分钟；前 5 次快速轮询（600ms），之后每 2 秒轮询。
                 for (let attempt = 0; attempt < 750; attempt += 1) {
-                  await new Promise(resolve => setTimeout(resolve, 2000));
+                  await new Promise(resolve => setTimeout(resolve, attempt < 5 ? 600 : 2000));
                   const detail = await receipts.readKnown(activePackage.packageId, accepted.packageRunId).catch(() => undefined);
                   if (detail?.packageRunId === accepted.packageRunId) {
                     if (detail.status === "completed") {

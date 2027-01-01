@@ -1019,4 +1019,101 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     expect(stored.value.clips.c02.takes).toHaveLength(1);
     expect(stored.value.clips.c03.takes).toHaveLength(1);
   });
+
+  test("商品细节负面约束全链路强制注入 & 首帧商品核对清单自动重抽 & 成片实测时长落盘", async () => {
+    const { framework, sceneCalls } = createMockFramework();
+    let qaAttempt = 0;
+    framework.qa = {
+      async checkKeyframe({ checklist }) {
+        qaAttempt += 1;
+        if (qaAttempt === 1) {
+          return {
+            passed: false,
+            items: checklist.map((f, idx) => ({
+              feature: f,
+              passed: idx !== 0,
+              note: idx === 0 ? "检测到杯底可见刀片" : "符合",
+            })),
+            issues: ["画面出现可见刀片，违反无可见刀片约束"],
+          };
+        }
+        return {
+          passed: true,
+          items: checklist.map((f) => ({ feature: f, passed: true, note: "特征完全一致" })),
+          issues: [],
+        };
+      },
+    };
+    const origWritePlan = framework.localExport.writePlan;
+    framework.localExport.writePlan = async (plan) => {
+      const res = await origWritePlan(plan);
+      return { ...res, qc: { probe: { durationSec: 32.1 } } };
+    };
+
+    const pkg = createPackage(framework);
+
+    // 1. 保存商品负面约束 + 自定义核对清单
+    const up = await pkg.run({
+      action: "upsert_product",
+      inputs: {
+        product_id: "juicer_01",
+        product_name: "便携榨汁杯",
+        appearance_lock: "磨砂奶白杯身，顶部隐藏式提手",
+        negative_constraints: "无可见刀片；刻度只要横线不要水滴图标",
+        feature_checklist: ["无可见刀片", "刻度只要横线不要水滴图标"],
+      },
+    });
+    expect(up.outputs.productDoc.negativeConstraints).toBe("无可见刀片；刻度只要横线不要水滴图标");
+    expect(up.outputs.productDoc.featureChecklist).toEqual(["无可见刀片", "刻度只要横线不要水滴图标"]);
+
+    // 2. 多角度商品图提示词必须强注入负面约束
+    sceneCalls.length = 0;
+    await pkg.run({
+      action: "generate_product_anchor",
+      inputs: { product_id: "juicer_01", angles: ["front"] },
+    });
+    expect(sceneCalls[0].inputValues.prompt).toContain("商品细节负面硬约束");
+    expect(sceneCalls[0].inputValues.prompt).toContain("无可见刀片；刻度只要横线不要水滴图标");
+
+    // 3. 首帧生成后自动触发核对清单：第 1 次失败 -> 自动带问题原因重抽第 2 次通过
+    await pkg.run({
+      action: "create_video",
+      inputs: {
+        product_id: "juicer_01",
+        video_no: "v01",
+        target_seconds: 30,
+        clips: [
+          { clip_id: "c01", role: "hook", duration_seconds: 15, visual_brief: "手持榨汁杯展示侧面刻度", spoken_line: "出门带这一杯就够了" },
+          { clip_id: "c02", role: "cta", duration_seconds: 15, visual_brief: "展示奶白杯身细节", spoken_line: "点下方链接直接带走" },
+        ],
+      },
+    });
+
+    sceneCalls.length = 0;
+    const kfRes = await pkg.run({
+      action: "generate_keyframe",
+      inputs: { product_id: "juicer_01", video_no: "v01", clip_id: "c01" },
+    });
+    expect(qaAttempt).toBe(2);
+    expect(sceneCalls.filter((c) => c.scene === "image")).toHaveLength(2);
+    expect(sceneCalls[0].inputValues.prompt).toContain("无可见刀片；刻度只要横线不要水滴图标");
+    expect(sceneCalls[1].inputValues.prompt).toContain("画面出现可见刀片，违反无可见刀片约束");
+    expect(kfRes.outputs.qaCheck.passed).toBe(true);
+    expect(kfRes.outputs.qaCheck.attempts).toBe(2);
+
+    // 4. 出片 I2V 提示词同样强制注入负面约束
+    sceneCalls.length = 0;
+    await pkg.run({ action: "produce_clip", inputs: { product_id: "juicer_01", video_no: "v01", clip_id: "c01" } });
+    const vidCall = sceneCalls.find((c) => c.scene === "video");
+    expect(vidCall.inputValues.prompt).toContain("商品细节负面硬约束");
+    expect(vidCall.inputValues.prompt).toContain("无可见刀片；刻度只要横线不要水滴图标");
+
+    await pkg.run({ action: "produce_clip", inputs: { product_id: "juicer_01", video_no: "v01", clip_id: "c02" } });
+
+    // 5. 合片应记录实测时长 32.1 秒（而非死写计划的 30 秒）
+    const asm = await pkg.run({ action: "assemble_video", inputs: { product_id: "juicer_01", video_no: "v01" } });
+    expect(asm.outputs.durationSeconds).toBe(32.1);
+    const vDoc = await framework.store.get(videoStoreKey("juicer_01", "v01"));
+    expect(vDoc.value.mergedDurationSeconds).toBe(32.1);
+  });
 });

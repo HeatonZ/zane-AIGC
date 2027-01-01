@@ -388,11 +388,20 @@ export async function assembleVideo({ framework, inputs, log }) {
   };
   current.value.mergedPostproc = postprocApplied;
   if (result.qc) current.value.mergedQc = result.qc;
+  const probedSumSec = Math.round(prep.clipsMeta.reduce((s, c) => s + Number(c.durationSeconds || 0), 0) * 10) / 10;
+  const actualMergedSec = Number(result.qc?.probe?.durationSec || 0) > 0
+    ? Math.round(Number(result.qc.probe.durationSec) * 10) / 10
+    : probedSumSec;
+
+  current.value.mergedFile = mergedUrl;
+  current.value.mergedAt = new Date().toISOString();
+  current.value.mergedClips = prep.order;
+  current.value.mergedDurationSeconds = actualMergedSec;
+  current.value.outputResolution = effectiveResolution.resolution;
   if (result.editingPlan) {
     current.value.lastEditingPlan = result.editingPlan;
     current.value.lastEditingPlanAt = current.value.mergedAt;
   }
-
   await saveDocCas(framework, prep.vKey, current.value, prep.vLoaded.revision);
   const pLoaded = await loadDoc(framework, productStoreKey(prep.productId));
   const cLoaded = current.value.creatorId
@@ -421,11 +430,12 @@ export async function assembleVideo({ framework, inputs, log }) {
       file: mergedUrl,
       videos: mergedUrl ? [mergedUrl] : [],
       clipCount: prep.order.length,
+      clipCount: prep.order.length,
+      durationSeconds: actualMergedSec,
       resolution: effectiveResolution,
       postproc: postprocApplied,
       bgm: prep.bgmInfo,
       subtitleStyle: prep.subtitleStyle,
-      srt: prep.srt,
       qc: result.qc || null,
       editingPlan: result.editingPlan || null,
       videoSummary,

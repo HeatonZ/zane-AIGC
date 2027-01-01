@@ -167,6 +167,34 @@
         "required": false
       },
       {
+        "key": "negative_constraints",
+        "type": "textarea",
+        "label": "商品细节负面约束（严禁出现的元素，例如：无可见刀片；刻度只要横线不要水滴图标）",
+        "required": false
+      },
+      {
+        "key": "feature_checklist",
+        "type": "json",
+        "label": "首帧商品关键特征核对清单（可选 JSON 字符串数组；留空时自动从外观硬约束与负面约束提取）",
+        "required": false
+      },
+      {
+        "key": "auto_qa_keyframe",
+        "type": "boolean",
+        "label": "首帧生成后自动核对商品关键特征（不符自动重抽，默认开启）",
+        "required": false,
+        "defaultValue": true
+      },
+      {
+        "key": "qa_max_retries",
+        "type": "number",
+        "label": "首帧特征核对不通过时的自动重抽次数上限（0-3，默认 2）",
+        "required": false,
+        "minimum": 0,
+        "maximum": 3,
+        "defaultValue": 2
+      },
+      {
         "key": "selling_points",
         "type": "json",
         "label": "商品核心卖点数组（可选 JSON 字符串数组）",
