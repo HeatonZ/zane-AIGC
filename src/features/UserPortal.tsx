@@ -98,6 +98,8 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
     setPackageState(previous => latestPackageState(previous, state));
   }
   const packageActionLock = useRef(false);
+  /** 仅串行化 UGC 工作区并行出片时的 POST /runs 受理阶段，提交返回释放 localStorage 槽位后立即放行下一镜，轮询仍并行。 */
+  const ugcSubmitQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const packageView = useRef({ id: activePackage?.packageId, selectedEpisode, selectedSegment });
   packageView.current = { id: activePackage?.packageId, selectedEpisode, selectedSegment };
   function beginPackageAction() {
@@ -955,7 +957,18 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                 )
               }
               runAction={async (action, inputValues, label) => {
-                const accepted = await receipts.submit(activePackage.packageId, "run_stage", { action, inputValues });
+                // 严格串行化 POST /runs 提交阶段：等待上一次 receipts.submit 返回并释放 localStorage 槽位后再发下一次，
+                // 提交成功后立刻释放门闩，让多镜头轮询与服务端生成真正并行，彻底避免并行批量时的「执行阶段未确认」自阻塞。
+                const prev = ugcSubmitQueueRef.current;
+                let releaseGate!: () => void;
+                ugcSubmitQueueRef.current = new Promise<void>(resolve => { releaseGate = resolve; });
+                await prev.catch(() => undefined);
+                let accepted: ServiceRunDetail | undefined;
+                try {
+                  accepted = await receipts.submit(activePackage.packageId, "run_stage", { action, inputValues });
+                } finally {
+                  releaseGate();
+                }
                 if (!accepted) {
                   throw new Error((label || action) + "提交状态未确认，请点击上方「核对原编号状态」或「解除锁定」后重试。");
                 }
