@@ -735,6 +735,7 @@ class AssetService:
         if_none_match: str | None,
         cache_control: str | None,
         method: str,
+        preview_width: int | None = None,
     ) -> OperationResult:
         if version < 1:
             raise ApiError(400, "INVALID_ASSET_REQUEST", "素材版本无效")
@@ -776,6 +777,8 @@ class AssetService:
             if_none_match=if_none_match,
             cache_control=cache_control,
             method=method,
+            preview_width=preview_width,
+            immutable_cache=True,
         )
 
     @staticmethod

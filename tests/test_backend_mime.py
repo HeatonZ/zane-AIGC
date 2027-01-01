@@ -94,5 +94,27 @@ class MediaResponseTests(unittest.TestCase):
                         self.assertEqual(result.media_type, "video/mp4")
 
 
+    def test_webp_thumbnail_and_immutable_cache(self):
+        from PIL import Image
+        from backend.core.media import IMMUTABLE_CACHE_CONTROL, parse_preview_width
+
+        self.assertIsNone(parse_preview_width(None))
+        self.assertIsNone(parse_preview_width("abc"))
+        self.assertEqual(parse_preview_width("16"), 64)
+        self.assertEqual(parse_preview_width("320"), 320)
+        self.assertEqual(parse_preview_width("9999"), 1600)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary) / "large.png"
+            Image.new("RGB", (1200, 1800), (120, 160, 200)).save(target, format="PNG")
+            res = serve_media_file(target, preview_width=320, immutable_cache=True)
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.media_type, "image/webp")
+            self.assertEqual(res.headers["Cache-Control"], IMMUTABLE_CACHE_CONTROL)
+            self.assertIsNotNone(res.raw_body)
+            self.assertTrue(res.raw_body.startswith(b"RIFF"))
+            self.assertLess(len(res.raw_body), target.stat().st_size)
+
+
 if __name__ == "__main__":
     unittest.main()

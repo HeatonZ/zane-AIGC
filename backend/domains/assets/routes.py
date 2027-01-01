@@ -5,6 +5,7 @@ import json
 
 from backend.contracts.registry import OperationRegistry, OperationResult
 from backend.core.errors import ApiError
+from backend.core.media import parse_preview_width
 from backend.core.security import RequestContext
 
 from .models import (
@@ -254,8 +255,8 @@ def register_asset_routes(registry: OperationRegistry, service: AssetService) ->
             if_none_match=ctx.if_none_match,
             cache_control=ctx.cache_control,
             method=ctx.method,
+            preview_width=parse_preview_width(ctx.query_params.get("w")),
         )
-
     # Self user-portal assets (must register static subpaths before {asset_id})
     @registry.operation(
         op_id="list_own_assets",
