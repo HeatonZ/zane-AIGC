@@ -1116,4 +1116,103 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     const vDoc = await framework.store.get(videoStoreKey("juicer_01", "v01"));
     expect(vDoc.value.mergedDurationSeconds).toBe(32.1);
   });
+  test("支持首尾帧参考：update_video / produce_clip 可选尾帧透传、提示词平滑过渡、溯源记录与清空恢复", async () => {
+    const { framework, sceneCalls } = createMockFramework();
+    const pkg = createPackage(framework);
+
+    await pkg.run({
+      action: "upsert_product",
+      inputs: {
+        product_id: "serum_fl",
+        product_name: "透亮精华",
+        appearance_lock: "透明玻璃滴管瓶",
+      },
+    });
+    await pkg.run({
+      action: "create_video",
+      inputs: {
+        product_id: "serum_fl",
+        video_no: "v01",
+        clips: [
+          { clip_id: "c01", role: "hook", duration_seconds: 5, visual_brief: "举起精华瓶展示", spoken_line: "早起一滴透亮" },
+          { clip_id: "c02", role: "cta", duration_seconds: 5, visual_brief: "特写滴管滴落", spoken_line: "点下方链接" },
+        ],
+      },
+    });
+
+    const lastImg1 = { previewUrl: "/mock/last-frame-1.png", mimeType: "image/png" };
+    const lastImg2 = { previewUrl: "/mock/last-frame-2.png", mimeType: "image/png" };
+
+    // 1. update_video 单镜绑定尾帧（不覆盖其它镜头）
+    await pkg.run({
+      action: "update_video",
+      inputs: {
+        product_id: "serum_fl",
+        video_no: "v01",
+        clip_id: "c01",
+        last_frame_image: [lastImg1],
+      },
+    });
+
+    const inspected = await pkg.run({
+      action: "inspect_video",
+      inputs: { product_id: "serum_fl", video_no: "v01" },
+    });
+    expect(inspected.outputs.clips).toHaveLength(2);
+    expect(inspected.outputs.clips[0].hasLastFrame).toBe(true);
+    expect(inspected.outputs.clips[0].lastFrameImage.previewUrl).toBe("/mock/last-frame-1.png");
+    expect(inspected.outputs.clips[1].hasLastFrame).toBe(false);
+
+    // 2. dry_run 验证首尾帧路线、last_frame 透传与过渡提示词
+    const dry = await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "serum_fl", video_no: "v01", clip_id: "c01", dry_run: true },
+    });
+    expect(dry.outputs.productionRoute).toBe("first_last_frame_refs");
+    expect(dry.outputs.hasLastFrame).toBe(true);
+    expect(dry.outputs.videoInputsPreview.last_frame).toEqual([lastImg1]);
+    expect(dry.outputs.videoInputsPreview.prompt).toContain("首尾帧硬锁");
+    expect(dry.outputs.videoInputsPreview.prompt).toContain("last_frame");
+
+    // 3. 正式出片：透传 last_frame 并记录 generationInput.lastFrame
+    sceneCalls.length = 0;
+    const prod = await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "serum_fl", video_no: "v01", clip_id: "c01" },
+    });
+    const vidCall = sceneCalls.find((c) => c.scene === "video");
+    expect(vidCall.inputValues.first_frame).toHaveLength(1);
+    expect(vidCall.inputValues.last_frame).toEqual([lastImg1]);
+    expect(prod.outputs.receipt.hasLastFrame).toBe(true);
+    expect(prod.outputs.receipt.productionRoute).toBe("first_last_frame_refs");
+    const vDoc1 = await framework.store.get(videoStoreKey("serum_fl", "v01"));
+    const take1 = vDoc1.value.clips.c01.takes[0];
+    expect(take1.generationInput.lastFrame).toBe("/mock/last-frame-1.png");
+    expect(take1.generationInput.params.hasLastFrame).toBe(true);
+
+    // 4. produce_clip 传入新 last_frame_image 覆盖并持久化
+    sceneCalls.length = 0;
+    await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "serum_fl", video_no: "v01", clip_id: "c01", last_frame_image: [lastImg2] },
+    });
+    const vidCall2 = sceneCalls.find((c) => c.scene === "video");
+    expect(vidCall2.inputValues.last_frame).toEqual([lastImg2]);
+    const vDoc2 = await framework.store.get(videoStoreKey("serum_fl", "v01"));
+    expect(vDoc2.value.clips.c01.lastFrameImage.previewUrl).toBe("/mock/last-frame-2.png");
+
+    // 5. clear_last_frame 清空尾帧后，恢复纯首帧路线且不传 last_frame
+    await pkg.run({
+      action: "update_video",
+      inputs: { product_id: "serum_fl", video_no: "v01", clip_id: "c01", clear_last_frame: true },
+    });
+    const dryCleared = await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "serum_fl", video_no: "v01", clip_id: "c01", dry_run: true },
+    });
+    expect(dryCleared.outputs.productionRoute).toBe("first_frame_refs");
+    expect(dryCleared.outputs.hasLastFrame).toBe(false);
+    expect(dryCleared.outputs.videoInputsPreview.last_frame).toBeUndefined();
+    expect(dryCleared.outputs.videoInputsPreview.prompt).not.toContain("首尾帧硬锁");
+  });
 });

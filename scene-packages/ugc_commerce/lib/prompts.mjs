@@ -285,6 +285,7 @@ export function buildI2vRefPrompt({
   creatorRefIndex,
   productRefIndices,
   refWeight = "high",
+  hasLastFrame = false,
   directorNotes = "",
 }) {
   const parts = [];
@@ -320,7 +321,9 @@ export function buildI2vRefPrompt({
     parts.push(`【参考图一致性约束 · 权重：${weightSpec.label}】${refHints.join("；")}。${weightSpec.rule}`);
   }
   parts.push(
-    "【首帧硬锁 + 参考图 I2V（真人 UGC 实拍）】本镜 0.00s 起帧已硬锁为 first_frame，请 100% 顺应首帧构图、光线、人物姿态与商品位置自然起势动作，严禁开场跳切或变形。",
+    hasLastFrame
+      ? "【首尾帧硬锁 + 参考图 I2V（真人 UGC 实拍）】本镜 0.00s 起帧已硬锁为 first_frame，结尾落帧已硬锁为 last_frame；请 100% 顺应首帧构图、光线、人物姿态与商品位置自然起势动作，并在本镜时长内平滑连续过渡到尾帧构图、姿态与商品落位，严禁生硬跳切或中途变形。"
+      : "【首帧硬锁 + 参考图 I2V（真人 UGC 实拍）】本镜 0.00s 起帧已硬锁为 first_frame，请 100% 顺应首帧构图、光线、人物姿态与商品位置自然起势动作，严禁开场跳切或变形。",
   );
   const dur = Number(clip.durationSeconds || 5);
   parts.push(`【本镜动作与表演（约 ${dur} 秒）】${clip.visualBrief || "达人自然面向镜头展示并讲解商品。"}`);

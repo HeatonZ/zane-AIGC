@@ -122,8 +122,7 @@ export function createEmptyVideo(productId, videoNo) {
     videoNo: vno,
     title: `${pid} ${vno}`,
     creatorId: "",
-    hookAngle: "",
-    setting: "居家自然窗光环境，手机前置或手持近景实拍，真实生活感背景",
+    ratio: "9:16",
     outfitOverride: "",
     ratio: "9:16",
     ratio: "9:16",
@@ -215,6 +214,11 @@ export function resolveActiveClipKeyframe(clip) {
     ? clip.keyframeTakes.find((t) => t && t.takeId === clip.activeKeyframeTakeId)
     : null;
   return active || clip.keyframeTakes[clip.keyframeTakes.length - 1] || null;
+}
+
+export function resolveClipLastFrame(clip) {
+  if (!clip || typeof clip !== "object") return null;
+  return clip.lastFrameImage || null;
 }
 
 export function listBgmTakes(video) {
