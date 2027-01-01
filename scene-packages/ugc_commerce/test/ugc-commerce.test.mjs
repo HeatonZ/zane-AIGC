@@ -603,4 +603,59 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     });
     expect(rem.outputs.refCount).toBe(0);
   });
+  test("支持 480P / 720P / 1080P / 2K 标准分辨率映射与合片目标尺寸透传", async () => {
+    const { framework, sceneCalls, exportCalls } = createMockFramework();
+    const pkg = createPackage(framework);
+
+    await pkg.run({
+      action: "upsert_product",
+      inputs: { product_id: "res_prod", product_name: "清晰度测试品" },
+    });
+    await pkg.run({
+      action: "create_video",
+      inputs: {
+        product_id: "res_prod",
+        video_no: "v01",
+        ratio: "9:16",
+        video_resolution: "2k",
+        clips: [{ clip_id: "c01", role: "hook", duration_seconds: 5, visual_brief: "测试画面", spoken_line: "测试清晰度" }],
+      },
+    });
+
+    // dry_run 验证 480p / 720p / 1080p / 2k 映射到对应 mp 与标准宽高
+    const cases = [
+      { res: "480p", mp: "0.5", w: 480, h: 854 },
+      { res: "720p", mp: "1", w: 720, h: 1280 },
+      { res: "1080p", mp: "2", w: 1080, h: 1920 },
+      { res: "2k", mp: "2", w: 1440, h: 2560 },
+    ];
+    for (const c of cases) {
+      const dry = await pkg.run({
+        action: "produce_clip",
+        inputs: { product_id: "res_prod", video_no: "v01", clip_id: "c01", video_resolution: c.res, dry_run: true },
+      });
+      expect(dry.outputs.videoInputsPreview.mp).toBe(c.mp);
+      expect(dry.outputs.resolution.width).toBe(c.w);
+      expect(dry.outputs.resolution.height).toBe(c.h);
+    }
+
+    // 实际出片后按 2K 合片，验证 targetWidth/targetHeight/scaleMode 透传
+    sceneCalls.length = 0;
+    await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "res_prod", video_no: "v01", clip_id: "c01", video_resolution: "2k" },
+    });
+    exportCalls.length = 0;
+    const asm = await pkg.run({
+      action: "assemble_video",
+      inputs: { product_id: "res_prod", video_no: "v01", video_resolution: "2k" },
+    });
+    const ep = exportCalls.find((c) => c.kind === "episode-video");
+    expect(ep.targetWidth).toBe(1440);
+    expect(ep.targetHeight).toBe(2560);
+    expect(ep.scaleMode).toBe("cover");
+    expect(asm.outputs.resolution.label).toBe("2K");
+    expect(asm.outputs.resolution.width).toBe(1440);
+    expect(asm.outputs.resolution.height).toBe(2560);
+  });
 });

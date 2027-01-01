@@ -321,16 +321,29 @@
         "defaultValue": "1"
       },
       {
+        "key": "video_resolution",
+        "type": "select",
+        "label": "标准输出清晰度（480P / 720P / 1080P / 2K，按画面比例输出标准像素）",
+        "required": false,
+        "options": [
+          "480p",
+          "720p",
+          "1080p",
+          "2k"
+        ],
+        "defaultValue": "1080p"
+      },
+      {
         "key": "video_mp",
         "type": "select",
-        "label": "视频分辨率（9:16 下 0.5MP≈544×960 草稿 / 1MP≈768×1344 高清 / 2MP=1080×1920 1080p自动超分；16:9 宽高对调）",
+        "label": "底层模型采样档位（兼容旧参数；优先使用 video_resolution）",
         "required": false,
         "options": [
           "0.5",
           "1",
           "2"
         ],
-        "defaultValue": "1"
+        "defaultValue": "2"
       },
       {
         "key": "bgm_style",
@@ -694,7 +707,7 @@
                 "hint": "为商品新建一条视频（如 v01/v02），选定达人并编排 3–5 段镜头。",
                 "costHint": "0 积分",
                 "cta": "创建带货视频",
-                "fields": ["product_id", "video_no", "creator_id", "title", "ratio", "target_seconds", "clips"],
+                "fields": ["product_id", "video_no", "creator_id", "title", "ratio", "video_resolution", "target_seconds", "clips"],
                 "advancedFields": ["hook_angle", "setting", "outfit_override"]
               },
               {
@@ -704,7 +717,7 @@
                 "costHint": "0 积分",
                 "cta": "保存视频修改",
                 "fields": ["product_id", "video_no", "clips", "title"],
-                "advancedFields": ["creator_id", "hook_angle", "setting", "outfit_override", "ratio", "target_seconds"]
+                "advancedFields": ["creator_id", "hook_angle", "setting", "outfit_override", "ratio", "video_resolution", "target_seconds"]
               },
               {
                 "action": "inspect_video",
@@ -726,8 +739,8 @@
                 "hint": "先出首帧再生成该镜视频，B-roll 带台词会自动配达人画外音。",
                 "costHint": "≈ 0.40 积分/镜",
                 "cta": "生成该镜视频",
-                "fields": ["product_id", "video_no", "clip_id", "video_mp", "image_mp"],
-                "advancedFields": ["audio_mode", "director_notes", "dry_run"]
+                "fields": ["product_id", "video_no", "clip_id", "video_resolution", "image_mp"],
+                "advancedFields": ["video_mp", "audio_mode", "director_notes", "dry_run"]
               },
               {
                 "action": "render_video",
@@ -735,8 +748,8 @@
                 "hint": "一键顺序生成当前视频下所有未完成的镜头。",
                 "costHint": "≈ 0.40 积分 × 镜数",
                 "cta": "批量生成整条视频",
-                "fields": ["product_id", "video_no", "video_mp", "image_mp", "only_missing"],
-                "advancedFields": ["audio_mode", "director_notes"]
+                "fields": ["product_id", "video_no", "video_resolution", "image_mp", "only_missing"],
+                "advancedFields": ["video_mp", "audio_mode", "director_notes"]
               },
               {
                 "action": "generate_keyframes",
@@ -773,7 +786,7 @@
                 "action": "assemble_video",
                 "label": "合成 30 秒成片 MP4",
                 "hint": "把所有镜头、配音、BGM 与粗体大字幕合成为可交付的 MP4 成片。",
-                "costHint": "0 积分 · 约 2 秒",
+                "fields": ["product_id", "video_no", "video_resolution", "auto_subtitles", "subtitle_size", "subtitle_position", "subtitle_style", "use_bgm", "bgm_volume"],
                 "cta": "合成 30 秒成片 MP4",
                 "fields": ["product_id", "video_no", "auto_subtitles", "subtitle_size", "subtitle_position", "subtitle_style", "use_bgm", "bgm_volume"],
                 "advancedFields": ["overlays", "export_backend", "emit_editing_plan", "emit_otio"]

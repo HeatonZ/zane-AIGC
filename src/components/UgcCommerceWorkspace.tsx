@@ -122,6 +122,13 @@ interface VideoDoc {
   hookAngle?: string;
   setting?: string;
   ratio?: string;
+  outputResolution?: string;
+  mergedResolution?: {
+    resolution?: string;
+    label?: string;
+    width?: number;
+    height?: number;
+  } | null;
   targetSeconds?: number;
   clipOrder?: string[];
   clips?: Record<string, ClipDoc>;
@@ -154,6 +161,43 @@ interface SummaryDoc {
   products?: Record<string, ProductSummary>;
   videos?: Record<string, VideoSummary>;
   updatedAt?: string;
+}
+
+const STANDARD_RES_TABLE: Record<string, Array<{ value: string; label: string; dims: string; note: string }>> = {
+  "9:16": [
+    { value: "480p", label: "480P", dims: "480×854", note: "流畅预览" },
+    { value: "720p", label: "720P", dims: "720×1280", note: "标清交付" },
+    { value: "1080p", label: "1080P", dims: "1080×1920", note: "全高清，推荐" },
+    { value: "2k", label: "2K", dims: "1440×2560", note: "超清母版" },
+  ],
+  "16:9": [
+    { value: "480p", label: "480P", dims: "854×480", note: "流畅预览" },
+    { value: "720p", label: "720P", dims: "1280×720", note: "标清交付" },
+    { value: "1080p", label: "1080P", dims: "1920×1080", note: "全高清，推荐" },
+    { value: "2k", label: "2K", dims: "2560×1440", note: "超清母版" },
+  ],
+  "1:1": [
+    { value: "480p", label: "480P", dims: "480×480", note: "流畅预览" },
+    { value: "720p", label: "720P", dims: "720×720", note: "标清交付" },
+    { value: "1080p", label: "1080P", dims: "1080×1080", note: "全高清，推荐" },
+    { value: "2k", label: "2K", dims: "1440×1440", note: "超清母版" },
+  ],
+  "3:4": [
+    { value: "480p", label: "480P", dims: "480×640", note: "流畅预览" },
+    { value: "720p", label: "720P", dims: "720×960", note: "标清交付" },
+    { value: "1080p", label: "1080P", dims: "1080×1440", note: "全高清，推荐" },
+    { value: "2k", label: "2K", dims: "1440×1920", note: "超清母版" },
+  ],
+};
+
+function getResolutionOptions(ratio?: string) {
+  return STANDARD_RES_TABLE[String(ratio || "9:16").trim()] || STANDARD_RES_TABLE["9:16"];
+}
+
+function normalizeUiResolution(raw?: string) {
+  const v = String(raw || "").trim().toLowerCase();
+  if (v === "480p" || v === "720p" || v === "1080p" || v === "2k") return v;
+  return "1080p";
 }
 
 function mediaUrl(item: MediaLike | string | null | undefined): string {
@@ -279,7 +323,7 @@ export function UgcCommerceWorkspace({
   const [vSetting, setVSetting] = useState("");
   const [vRatio, setVRatio] = useState("9:16");
   const [vTargetSec, setVTargetSec] = useState(24);
-  const [vVideoMp, setVVideoMp] = useState("2");
+  const [vResolution, setVResolution] = useState("1080p");
   const [vClipsJson, setVClipsJson] = useState("");
 
   // BGM form
@@ -436,6 +480,7 @@ export function UgcCommerceWorkspace({
         setVHook(doc.hookAngle || "");
         setVSetting(doc.setting || "");
         setVRatio(doc.ratio || "9:16");
+        setVResolution(normalizeUiResolution(doc.outputResolution));
         setVTargetSec(Number(doc.targetSeconds || 24));
         setBgmEnabled(doc.bgmEnabled !== false);
         const sc = doc.subtitleConfig || {};
@@ -582,6 +627,7 @@ export function UgcCommerceWorkspace({
     setVHook("");
     setVSetting("居家自然窗光环境，手机前置或手持近景实拍，真实生活感背景");
     setVRatio("9:16");
+    setVResolution("1080p");
     setVTargetSec(24);
   }
 
@@ -1337,6 +1383,17 @@ export function UgcCommerceWorkspace({
                                 <option value="9:16">9:16 竖屏（抖音/Reels/TikTok）</option>
                                 <option value="16:9">16:9 横屏</option>
                                 <option value="1:1">1:1 方形</option>
+                                <option value="3:4">3:4 竖版</option>
+                              </select>
+                            </div>
+                            <div className="ugc-field">
+                              <label>出品清晰度</label>
+                              <select className="ugc-select" value={vResolution} onChange={e => setVResolution(e.target.value)}>
+                                {getResolutionOptions(vRatio).map(opt => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label} · {opt.dims}（{opt.note}）
+                                  </option>
+                                ))}
                               </select>
                             </div>
                             <div className="ugc-field is-full">
@@ -1361,6 +1418,7 @@ export function UgcCommerceWorkspace({
                                 hook_angle: vHook.trim(),
                                 setting: vSetting.trim(),
                                 ratio: vRatio,
+                                video_resolution: vResolution,
                                 target_seconds: vTargetSec,
                               }, "新建商品视频", () => setCreatingVideo(false))}
                             >
@@ -1383,6 +1441,11 @@ export function UgcCommerceWorkspace({
                                   合成时间：{formatTime(videoDoc.mergedAt)} · 镜头数：{(videoDoc.mergedClips || []).length}
                                 </div>
                                 <div className="ugc-item-tags">
+                                  {videoDoc.mergedResolution?.label && (
+                                    <span className="ugc-tag is-accent">
+                                      {videoDoc.mergedResolution.label} · {videoDoc.mergedResolution.width}×{videoDoc.mergedResolution.height}
+                                    </span>
+                                  )}
                                   <span className={"ugc-tag " + (videoDoc.bgmEnabled !== false && bgmTakes.length ? "is-accent" : "")}>
                                     {videoDoc.bgmEnabled !== false && bgmTakes.length ? `BGM 开启 (${Math.round((videoDoc.bgmVolume ?? 0.2) * 100)}%)` : "无 BGM"}
                                   </span>
@@ -1434,11 +1497,13 @@ export function UgcCommerceWorkspace({
                               </select>
                             </div>
                             <div className="ugc-field">
-                              <label>出片清晰度</label>
-                              <select className="ugc-select" value={vVideoMp} onChange={e => setVVideoMp(e.target.value)}>
-                                <option value="2">2MP · 1080×1920（1080p 自动超分，推荐）</option>
-                                <option value="1">1MP · 768×1344（720p 轻量预览）</option>
-                                <option value="0.5">0.5MP · 544×960（草稿快速预览）</option>
+                              <label>出品清晰度</label>
+                              <select className="ugc-select" value={vResolution} onChange={e => setVResolution(e.target.value)}>
+                                {getResolutionOptions(videoDoc.ratio || vRatio).map(opt => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label} · {opt.dims}（{opt.note}）
+                                  </option>
+                                ))}
                               </select>
                             </div>
                             <div className="ugc-field">
@@ -1458,6 +1523,7 @@ export function UgcCommerceWorkspace({
                                 title: vTitle.trim(),
                                 creator_id: vCreatorId,
                                 hook_angle: vHook.trim(),
+                                video_resolution: vResolution,
                               }, "保存视频配置")}
                             >
                               保存配置
@@ -1480,7 +1546,7 @@ export function UgcCommerceWorkspace({
                               onClick={() => void exec("render_video", {
                                 product_id: videoDoc.productId,
                                 video_no: videoDoc.videoNo,
-                                video_mp: String(vVideoMp),
+                                video_resolution: vResolution,
                               }, "提交批量出片")}
                             >
                               <Film size={14} /> 整条批量出片
@@ -1492,6 +1558,7 @@ export function UgcCommerceWorkspace({
                               onClick={() => void exec("assemble_video", {
                                 product_id: videoDoc.productId,
                                 video_no: videoDoc.videoNo,
+                                video_resolution: vResolution,
                               }, "合成 30 秒成片")}
                             >
                               合成成片 MP4
@@ -1544,7 +1611,7 @@ export function UgcCommerceWorkspace({
                                             product_id: videoDoc.productId,
                                             video_no: videoDoc.videoNo,
                                             clip_id: cid,
-                                            video_mp: String(vVideoMp),
+                                            video_resolution: vResolution,
                                           }, `生成 ${cid} 视频`)}
                                         >
                                           出本镜
@@ -1788,6 +1855,7 @@ export function UgcCommerceWorkspace({
                               onClick={() => void exec("assemble_video", {
                                 product_id: videoDoc.productId,
                                 video_no: videoDoc.videoNo,
+                                video_resolution: vResolution,
                               }, "用当前 BGM 重新合成成片")}
                             >
                               重新合成成片
@@ -2077,6 +2145,7 @@ export function UgcCommerceWorkspace({
                               onClick={() => void exec("assemble_video", {
                                 product_id: videoDoc.productId,
                                 video_no: videoDoc.videoNo,
+                                video_resolution: vResolution,
                               }, "用当前字幕重新合成成片")}
                             >
                               重新合成成片

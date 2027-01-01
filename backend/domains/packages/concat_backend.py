@@ -58,6 +58,8 @@ def unsupported_feature(plan: dict[str, Any]) -> str | None:
     for field in ("bgmAudio", "sfxTracks", "dubTracks", "fxEvents"):
         if plan.get(field):
             return field
+    if plan.get("targetWidth") or plan.get("targetHeight"):
+        return "targetResolution"
     for segment in plan.get("segments", []):
         if not isinstance(segment, dict):
             continue
