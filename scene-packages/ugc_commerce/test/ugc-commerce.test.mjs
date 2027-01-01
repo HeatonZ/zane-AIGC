@@ -541,4 +541,66 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     expect(styledEp.overlays[0].text).toBe("12小时持久锁冷！");
     expect(styledEp.overlays[0].type).toBe("ugc_caption");
   });
+  test("生成商品锚点图后可一键保存/锁定为商品图，并支持设为主图、仅锁此图与移除", async () => {
+    const { framework } = createMockFramework();
+    const pkg = createPackage(framework);
+
+    await pkg.run({
+      action: "upsert_product",
+      inputs: {
+        product_id: "blender_01",
+        product_name: "便携榨汁杯",
+        appearance_lock: "透明圆柱杯身，白色旋盖底座",
+      },
+    });
+
+    const anc1 = await pkg.run({
+      action: "generate_product_anchor",
+      inputs: { product_id: "blender_01", director_notes: "自然窗光桌面正面特写" },
+    });
+    expect(anc1.outputs.takeId).toMatch(/^panc_/);
+    expect(anc1.outputs.product.anchorTakeCount).toBe(1);
+    expect(anc1.outputs.product.refCount).toBe(0);
+
+    // 一键保存并锁定为商品图
+    const lock1 = await pkg.run({
+      action: "lock_product_image",
+      inputs: { product_id: "blender_01", take_id: anc1.outputs.takeId, lock_mode: "append" },
+    });
+    expect(lock1.outputs.refCount).toBe(1);
+    expect(lock1.outputs.product.primaryImagePreview).toBeTruthy();
+
+    // 再生成一张并追加锁定（新锁的成为主图）
+    const anc2 = await pkg.run({
+      action: "generate_product_anchor",
+      inputs: { product_id: "blender_01" },
+    });
+    const lock2 = await pkg.run({
+      action: "lock_product_image",
+      inputs: { product_id: "blender_01", take_id: anc2.outputs.takeId, lock_mode: "append" },
+    });
+    expect(lock2.outputs.refCount).toBe(2);
+
+    // 设第 2 张为主图
+    const prim = await pkg.run({
+      action: "lock_product_image",
+      inputs: { product_id: "blender_01", lock_mode: "set_primary", image_index: 1 },
+    });
+    expect(prim.outputs.refCount).toBe(2);
+    expect(prim.outputs.product.primaryImagePreview).toBe(lock1.outputs.product.primaryImagePreview);
+
+    // 仅锁此图（replace）
+    const rep = await pkg.run({
+      action: "lock_product_image",
+      inputs: { product_id: "blender_01", take_id: anc2.outputs.takeId, lock_mode: "replace" },
+    });
+    expect(rep.outputs.refCount).toBe(1);
+
+    // 移除已锁定商品图
+    const rem = await pkg.run({
+      action: "lock_product_image",
+      inputs: { product_id: "blender_01", lock_mode: "remove", image_index: 0 },
+    });
+    expect(rem.outputs.refCount).toBe(0);
+  });
 });

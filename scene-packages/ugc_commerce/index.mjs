@@ -26,8 +26,10 @@ import {
 import { produceClip, renderVideoBatch, selectTake, upscaleClip } from "./lib/actions/produce.mjs";
 import {
   deleteProduct,
+  generateProductAnchor,
   inspectProduct,
   listProducts,
+  lockProductImage,
   upsertProduct,
 } from "./lib/actions/products.mjs";
 import { createVideo, deleteVideo, inspectVideo, updateVideo } from "./lib/actions/videos.mjs";
@@ -42,8 +44,9 @@ export default function createPackage(framework) {
     delete_creator: (ctx) => deleteCreator(ctx),
     list_creators: (ctx) => listCreators(ctx),
     upsert_product: (ctx) => upsertProduct(ctx),
+    generate_product_anchor: (ctx) => generateProductAnchor(ctx),
+    lock_product_image: (ctx) => lockProductImage(ctx),
     delete_product: (ctx) => deleteProduct(ctx),
-    list_products: (ctx) => listProducts(ctx),
     inspect_product: (ctx) => inspectProduct(ctx),
     create_video: (ctx) => createVideo(ctx),
     update_video: (ctx) => updateVideo(ctx),
