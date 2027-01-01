@@ -55,8 +55,29 @@ _STANDARD_DELIVERY_SIZES: frozenset[tuple[int, int]] = frozenset(
 )
 _STANDARD_GRID_ASPECT_TOLERANCE = 0.04
 _TELA_KEY = "tela"
-_PLAN_FIELDS = frozenset({"schemaVersion", "operation", "source", "trimStartFrames", "targetFps", "output"})
+_PLAN_MODES = frozenset({"both", "interpolate", "upscale"})
+_PLAN_FIELDS = frozenset({"schemaVersion", "operation", "source", "mode", "trimStartFrames", "targetFps", "output"})
 _OUTPUT_FIELDS = frozenset({"width", "height", "keepAudio"})
+_RIFE_SETTING_FIELDS: tuple[str, ...] = ("pythonPath", "runnerPath", "rifeRoot", "rifeModelPath", "ffprobePath")
+_RIFE_CHECK_CODES = frozenset(
+    {
+        "VIDEO_POSTPROC_PYTHON_MISSING",
+        "VIDEO_POSTPROC_RUNNER_MISSING",
+        "VIDEO_POSTPROC_FFPROBE_MISSING",
+        "VIDEO_POSTPROC_RIFE_MISSING",
+    }
+)
+_UPSCALE_CHECK_CODES = frozenset(
+    {
+        "VIDEO_POSTPROC_FFPROBE_MISSING",
+        "VIDEO_POSTPROC_RELAYVSR_MODELS_MISSING",
+        "VIDEO_POSTPROC_TELA_EXECUTABLE_MISSING",
+        "VIDEO_POSTPROC_RELAYVSR_DIT_MISSING",
+        "VIDEO_POSTPROC_RELAYVSR_VAE_MISSING",
+        "VIDEO_POSTPROC_TELA_VERSION_CHECK_FAILED",
+        "VIDEO_POSTPROC_TELA_VERSION_UNSUPPORTED",
+    }
+)
 # The sandbox owes `plan`; `interpolated`/`upscaled` are filled by the host.
 REQUIRED_OUTPUT_PORTS: tuple[tuple[str, str], ...] = (
     ("plan", "json"),
@@ -136,28 +157,60 @@ def parse_video_postproc_plan(value: Any) -> dict[str, Any]:
         raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：operation 必须是 video_postprocess")
     if value.get("source") != "video":
         raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：source 必须是 video")
+    mode = value.get("mode", "both")
+    if not isinstance(mode, str) or mode not in _PLAN_MODES:
+        raise ApiError(
+            400,
+            "INVALID_CODE_OUTPUT",
+            "video_postprocess 处理计划无效：mode 必须是 both、interpolate 或 upscale",
+        )
     trim_start_frames = _plan_integer(value.get("trimStartFrames", 0), "trimStartFrames", 0, 10_000_000)
-    target_fps = _plan_integer(value.get("targetFps"), "targetFps", 1, 120)
+    if mode == "upscale":
+        if trim_start_frames > 0:
+            raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：upscale 模式不支持 trimStartFrames")
+        if value.get("targetFps") is not None:
+            raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：upscale 模式不支持 targetFps")
+        target_fps: int | None = None
+    else:
+        target_fps = _plan_integer(value.get("targetFps"), "targetFps", 1, 120)
     output = value.get("output")
     parsed_output: dict[str, Any] | None = None
     if output is not None:
         if not isinstance(output, dict) or not set(output) <= _OUTPUT_FIELDS:
             raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：output 只能包含 width/height/keepAudio")
-        width = _plan_integer(output.get("width"), "output.width", 64, 7680)
-        height = _plan_integer(output.get("height"), "output.height", 64, 7680)
-        if width % 2 or height % 2:
-            raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：output 宽高必须是偶数")
+        has_width = output.get("width") is not None
+        has_height = output.get("height") is not None
+        if has_width != has_height:
+            raise ApiError(
+                400,
+                "INVALID_CODE_OUTPUT",
+                "video_postprocess 处理计划无效：output.width 与 output.height 必须同时提供或同时省略",
+            )
+        if has_width:
+            if mode == "interpolate":
+                raise ApiError(
+                    400,
+                    "INVALID_CODE_OUTPUT",
+                    "video_postprocess 处理计划无效：interpolate 模式不支持指定 output.width/height",
+                )
+            width = _plan_integer(output.get("width"), "output.width", 64, 7680)
+            height = _plan_integer(output.get("height"), "output.height", 64, 7680)
+            if width % 2 or height % 2:
+                raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：output 宽高必须是偶数")
         keep_audio = output.get("keepAudio", True)
         if not isinstance(keep_audio, bool):
             raise ApiError(400, "INVALID_CODE_OUTPUT", "video_postprocess 处理计划无效：output.keepAudio 必须是布尔值")
-        parsed_output = {"width": width, "height": height, "keepAudio": keep_audio}
+        if has_width:
+            parsed_output = {"width": width, "height": height, "keepAudio": keep_audio}
+        else:
+            parsed_output = {"keepAudio": keep_audio}
     return {
         "schemaVersion": int(schema_version),
+        "mode": mode,
         "trimStartFrames": trim_start_frames,
         "targetFps": target_fps,
         "output": parsed_output,
     }
-
 
 def _positive_dimension(value: Any, name: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
@@ -198,7 +251,7 @@ def resolve_video_postproc_target(
 ) -> dict[str, int]:
     """Default to a 1080 short side; an explicit size must keep the source aspect ratio."""
     source_short = min(_positive_dimension(source_width, "源视频宽度"), _positive_dimension(source_height, "源视频高度"))
-    if requested is None:
+    if requested is None or (requested.get("width") is None and requested.get("height") is None):
         target_short = max(VIDEO_POSTPROC_DEFAULT_SHORT_SIDE, source_short + (source_short % 2))
         return relay_vsr_target_dimensions(source_width, source_height, target_short)
     width = _even_dimension(requested.get("width"), "目标宽度")
@@ -767,7 +820,7 @@ class VideoPostprocessHost:
         work_directory: Path,
         width: int,
         height: int,
-        fps: int,
+        fps: float,
         expected_frames: int,
         expected_duration: float,
         source_has_audio: bool,
@@ -795,10 +848,38 @@ class VideoPostprocessHost:
             if abs(audio_duration - expected_duration) > max(0.25, 2 / fps):
                 raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "视频后处理输出音轨时长不符")
 
+    @staticmethod
+    def _assert_stage_ready(
+        mode: str,
+        settings: dict[str, Any],
+        tela: dict[str, Any],
+        readiness: dict[str, Any],
+    ) -> None:
+        if mode == "both":
+            if not settings["configured"]:
+                raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "视频后处理尚未配置")
+            blocker = next((check for check in readiness["checks"] if check["status"] == "fail"), None)
+        elif mode == "interpolate":
+            if not all(bool(settings.get(field)) for field in _RIFE_SETTING_FIELDS):
+                raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "视频补帧所需的 RIFE/ffprobe 尚未配置")
+            blocker = next(
+                (check for check in readiness["checks"] if check["status"] == "fail" and check["code"] in _RIFE_CHECK_CODES),
+                None,
+            )
+        else:
+            if not (settings.get("ffprobePath") and tela.get("executablePath") and tela.get("modelsPath")):
+                raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "视频超分所需的 Tela/ffprobe 尚未配置")
+            blocker = next(
+                (check for check in readiness["checks"] if check["status"] == "fail" and check["code"] in _UPSCALE_CHECK_CODES),
+                None,
+            )
+        if blocker is not None:
+            raise ApiError(409, str(blocker["code"]), str(blocker["message"]))
+
     async def execute(
         self, ctx: ProviderContext, declaration: dict[str, Any], plan_value: Any
-    ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Run both stages and return the two archived `video_list` values."""
+    ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Run the requested post-processing stage(s) and return archived `video_list` values."""
         if declaration.get("version") != 2:
             raise ApiError(
                 409,
@@ -812,11 +893,10 @@ class VideoPostprocessHost:
                 "VIDEO_POSTPROC_VALIDATION_BLOCKED",
                 "旧 v1 RelayVSR 计划因本机蓝屏事件永久停用；请显式迁移到 v2 RelayVSR",
             )
+        mode = str(plan["mode"])
         settings, tela = await self._load_settings()
         if not settings["enabled"]:
             raise ApiError(409, "VIDEO_POSTPROC_DISABLED", "视频后处理未启用")
-        if not settings["configured"]:
-            raise ApiError(409, "VIDEO_POSTPROC_NOT_CONFIGURED", "视频后处理尚未配置")
         if self._artifacts_root is None:
             raise ApiError(503, "ARTIFACTS_UNAVAILABLE", "运行归档目录未配置")
         artifacts_root = self._artifacts_root.resolve()
@@ -826,9 +906,7 @@ class VideoPostprocessHost:
         source = self._resolve_source(ctx, run_dir)
 
         readiness = await inspect_video_postproc(settings, tela, version_prober=self._version_prober)
-        blocker = next((check for check in readiness["checks"] if check["status"] == "fail"), None)
-        if blocker is not None:
-            raise ApiError(409, str(blocker["code"]), str(blocker["message"]))
+        self._assert_stage_ready(mode, settings, tela, readiness)
 
         ffprobe = str(settings["ffprobePath"])
         ffmpeg = self._ffmpeg_for(ffprobe)
@@ -842,17 +920,96 @@ class VideoPostprocessHost:
             input_path = work_directory / "input.mp4"
             shutil.copyfile(source, input_path)
             source_probe = await self._probe(ffprobe, input_path, timeout_seconds=timeout_seconds, cancel_event=ctx.cancel_event)
+            base = f"video-postproc-{_safe_name(ctx.step_id)}-{slot}"
+            media_dir = run_dir / "outputs" / "media"
+            media_dir.mkdir(parents=True, exist_ok=True)
+
+            interpolated_path = work_directory / INTERPOLATED_NAME
+            upscaled_path = work_directory / UPSCALED_NAME
+
+            if mode == "upscale":
+                target = resolve_video_postproc_target(source_probe["width"], source_probe["height"], plan["output"])
+                stage2_input = input_path
+                if not keep_audio and source_probe["hasAudio"]:
+                    stage2_input = work_directory / "stripped.mp4"
+                    await self._strip_audio(
+                        ffmpeg=ffmpeg,
+                        source=input_path,
+                        destination=stage2_input,
+                        timeout_seconds=timeout_seconds,
+                        cancel_event=ctx.cancel_event,
+                    )
+                raw_path = work_directory / "relayvsr-x2.mp4"
+                await self._upscale(
+                    tela=tela,
+                    interpolated=stage2_input,
+                    raw=raw_path,
+                    timeout_seconds=timeout_seconds,
+                    cancel_event=ctx.cancel_event,
+                    ffmpeg=ffmpeg,
+                    duration_seconds=source_probe["durationSeconds"],
+                    has_audio=bool(keep_audio and source_probe["hasAudio"]),
+                )
+                self._assert_output_file(raw_path, work_directory)
+                raw_probe = await self._probe(ffprobe, raw_path, timeout_seconds=timeout_seconds, cancel_event=ctx.cancel_event)
+                if raw_probe["width"] == target["width"] and raw_probe["height"] == target["height"]:
+                    raw_path.replace(upscaled_path)
+                else:
+                    await self._resize(
+                        ffmpeg=ffmpeg,
+                        source=raw_path,
+                        destination=upscaled_path,
+                        width=target["width"],
+                        height=target["height"],
+                        has_audio=bool(raw_probe["hasAudio"]),
+                        timeout_seconds=timeout_seconds,
+                        cancel_event=ctx.cancel_event,
+                    )
+                await self._validate_output(
+                    ffprobe=ffprobe,
+                    path=upscaled_path,
+                    work_directory=work_directory,
+                    width=target["width"],
+                    height=target["height"],
+                    fps=source_probe["fps"],
+                    expected_frames=source_probe["frameCount"],
+                    expected_duration=source_probe["durationSeconds"],
+                    source_has_audio=source_probe["hasAudio"],
+                    keep_audio=keep_audio,
+                    timeout_seconds=timeout_seconds,
+                    cancel_event=ctx.cancel_event,
+                    max_frame_delta=4,
+                )
+                archived: list[Path] = []
+                try:
+                    name = f"{base}-upscaled.mp4"
+                    destination = media_dir / name
+                    self._publish(upscaled_path, destination)
+                    archived.append(destination)
+                    provenance = self._write_provenance(ctx, source, destination)
+                    archived.append(provenance)
+                except OSError as exc:
+                    for path in archived:
+                        with contextlib.suppress(OSError):
+                            path.unlink()
+                    raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "无法发布视频后处理输出") from exc
+                return None, _video_media_value(name, ctx.run_id)
+
             if plan["trimStartFrames"] >= source_probe["frameCount"] - 1:
                 raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "裁头帧数超过输入可用范围")
             if plan["targetFps"] + 0.01 < source_probe["fps"]:
                 raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "目标帧率不能低于输入帧率")
-            target = resolve_video_postproc_target(source_probe["width"], source_probe["height"], plan["output"])
+            if mode == "both":
+                target = resolve_video_postproc_target(source_probe["width"], source_probe["height"], plan["output"])
+                rife_output_width, rife_output_height = target["width"], target["height"]
+            else:
+                rife_output_width = max(64, source_probe["width"] - (source_probe["width"] % 2))
+                rife_output_height = max(64, source_probe["height"] - (source_probe["height"] % 2))
             kept_frames = source_probe["frameCount"] - plan["trimStartFrames"]
             expected_frames = round(kept_frames * plan["targetFps"] / source_probe["fps"])
             expected_duration = kept_frames / source_probe["fps"]
 
             needs_rife = plan["trimStartFrames"] > 0 or abs(plan["targetFps"] - source_probe["fps"]) > 0.01
-            interpolated_path = work_directory / INTERPOLATED_NAME
             if needs_rife:
                 if self._serve_manager is not None:
                     await self._serve_manager.yield_gpu()
@@ -867,7 +1024,7 @@ class VideoPostprocessHost:
                         "ffprobePath": ffprobe,
                         "trimStartFrames": plan["trimStartFrames"],
                         "targetFps": plan["targetFps"],
-                        "output": {"width": target["width"], "height": target["height"], "keepAudio": keep_audio},
+                        "output": {"width": rife_output_width, "height": rife_output_height, "keepAudio": keep_audio},
                     },
                     work_directory=work_directory,
                     timeout_seconds=timeout_seconds,
@@ -898,12 +1055,23 @@ class VideoPostprocessHost:
                 cancel_event=ctx.cancel_event,
             )
 
-            base = f"video-postproc-{_safe_name(ctx.step_id)}-{slot}"
-            media_dir = run_dir / "outputs" / "media"
-            media_dir.mkdir(parents=True, exist_ok=True)
+            if mode == "interpolate":
+                archived = []
+                try:
+                    name = f"{base}-interpolated.mp4"
+                    destination = media_dir / name
+                    self._publish(interpolated_path, destination)
+                    archived.append(destination)
+                    provenance = self._write_provenance(ctx, source, destination)
+                    archived.append(provenance)
+                except OSError as exc:
+                    for path in archived:
+                        with contextlib.suppress(OSError):
+                            path.unlink()
+                    raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "无法发布视频后处理输出") from exc
+                return _video_media_value(name, ctx.run_id), None
 
             raw_path = work_directory / "relayvsr-x2.mp4"
-            upscaled_path = work_directory / UPSCALED_NAME
             try:
                 await self._upscale(
                     tela=tela,
@@ -960,7 +1128,7 @@ class VideoPostprocessHost:
                     ) from stage2_exc
                 raise
 
-            archived: list[Path] = []
+            archived = []
             names: list[str] = []
             try:
                 for path, suffix in ((interpolated_path, "interpolated"), (upscaled_path, "upscaled")):

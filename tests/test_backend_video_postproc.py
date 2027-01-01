@@ -413,6 +413,34 @@ class VideoPostprocPlanTests(unittest.TestCase):
         parsed = parse_video_postproc_plan({**base, "targetFps": 30, "output": {"width": 1920, "height": 1080}})
         self.assertEqual(parsed["output"], {"width": 1920, "height": 1080, "keepAudio": True})
         self.assertEqual(parsed["trimStartFrames"], 0)
+        self.assertEqual(parsed["mode"], "both")
+
+    def test_plan_supports_interpolate_and_upscale_modes(self) -> None:
+        base = {"schemaVersion": 2, "operation": "video_postprocess", "source": "video"}
+        interp = parse_video_postproc_plan({**base, "mode": "interpolate", "targetFps": 30, "output": {"keepAudio": False}})
+        self.assertEqual(interp["mode"], "interpolate")
+        self.assertEqual(interp["targetFps"], 30)
+        self.assertEqual(interp["output"], {"keepAudio": False})
+
+        up_default = parse_video_postproc_plan({**base, "mode": "upscale"})
+        self.assertEqual(up_default["mode"], "upscale")
+        self.assertIsNone(up_default["targetFps"])
+        self.assertIsNone(up_default["output"])
+
+        up_audio_only = parse_video_postproc_plan({**base, "mode": "upscale", "output": {"keepAudio": False}})
+        self.assertEqual(up_audio_only["output"], {"keepAudio": False})
+        self.assertEqual(resolve_video_postproc_target(720, 1280, up_audio_only["output"]), {"width": 1080, "height": 1920})
+
+        for bad in (
+            {**base, "mode": "unknown", "targetFps": 30},
+            {**base, "mode": "upscale", "targetFps": 30},
+            {**base, "mode": "upscale", "trimStartFrames": 2},
+            {**base, "mode": "interpolate", "targetFps": 30, "output": {"width": 1920, "height": 1080}},
+            {**base, "mode": "upscale", "output": {"width": 1920}},
+        ):
+            with self.assertRaises(ApiError) as raised:
+                parse_video_postproc_plan(bad)
+            self.assertEqual(raised.exception.code, "INVALID_CODE_OUTPUT")
 
     def test_target_geometry_defaults_to_1080_short_side(self) -> None:
         self.assertEqual(relay_vsr_target_dimensions(320, 240, 1080), {"width": 1440, "height": 1080})
@@ -731,6 +759,72 @@ class HostOperationTests(unittest.TestCase):
             asyncio.run(host.execute(ctx, {"type": "video_postprocess", "version": 2}, ctx.inputs["plan"]))
         self.assertEqual(raised.exception.code, "VIDEO_POSTPROC_INPUT_INVALID")
 
+    def test_host_interpolate_only_skips_upscale_and_does_not_require_tela(self) -> None:
+        tmp, root, _models, settings, _tela = self._fixture()
+        self.addCleanup(tmp.cleanup)
+        run_dir = root / "runs" / str(uuid4())
+        plan = {
+            "schemaVersion": 2,
+            "operation": "video_postprocess",
+            "mode": "interpolate",
+            "source": "video",
+            "trimStartFrames": 0,
+            "targetFps": 20,
+            "output": {"keepAudio": True},
+        }
+        ctx, _source = self._context(run_dir, plan=plan)
+        serve_calls: list[dict[str, Any]] = []
+        empty_tela = {"enabled": False, "executablePath": "", "modelsPath": "", "device": 0, "serveEnabled": False}
+        host = self._host(root, settings=settings, tela=empty_tela, probes=self._probes(), serve_calls=serve_calls)
+
+        interpolated, upscaled = asyncio.run(host.execute(ctx, {"type": "video_postprocess", "version": 2}, plan))
+
+        self.assertEqual(serve_calls, [])
+        self.assertIsNone(upscaled)
+        self.assertIsNotNone(interpolated)
+        media_dir = run_dir / "outputs" / "media"
+        filename = interpolated["items"][0]["filename"]
+        self.assertTrue(filename.endswith("-interpolated.mp4"))
+        self.assertTrue((media_dir / filename).is_file())
+
+    def test_host_upscale_only_skips_rife_and_does_not_require_rife(self) -> None:
+        tmp, root, _models, settings, tela = self._fixture()
+        self.addCleanup(tmp.cleanup)
+        run_dir = root / "runs" / str(uuid4())
+        plan = {
+            "schemaVersion": 2,
+            "operation": "video_postprocess",
+            "mode": "upscale",
+            "source": "video",
+            "output": {"keepAudio": True},
+        }
+        ctx, _source = self._context(run_dir, plan=plan)
+        serve_calls: list[dict[str, Any]] = []
+        no_rife_settings = {
+            **settings,
+            "pythonPath": "",
+            "runnerPath": "",
+            "rifeRoot": "",
+            "rifeModelPath": "",
+        }
+        probes = {
+            "input.mp4": _stream(320, 240, 10, 20, 2.0, audio=True),
+            "relayvsr-x2.mp4": _stream(640, 480, 10, 20, 2.0, audio=True),
+            "resized.mp4": _stream(1440, 1080, 10, 20, 2.0, audio=True),
+            "upscaled.mp4": _stream(1440, 1080, 10, 20, 2.0, audio=True),
+        }
+        host = self._host(root, settings=no_rife_settings, tela=tela, probes=probes, serve_calls=serve_calls)
+
+        interpolated, upscaled = asyncio.run(host.execute(ctx, {"type": "video_postprocess", "version": 2}, plan))
+
+        self.assertIsNone(interpolated)
+        self.assertIsNotNone(upscaled)
+        self.assertEqual(len(serve_calls), 1)
+        self.assertTrue(serve_calls[0]["upload_path"].endswith("input.mp4"))
+        media_dir = run_dir / "outputs" / "media"
+        filename = upscaled["items"][0]["filename"]
+        self.assertTrue(filename.endswith("-upscaled.mp4"))
+        self.assertTrue((media_dir / filename).is_file())
 
 class ProviderBranchTests(unittest.TestCase):
     def _ctx(self, *, declaration: Any, ports: tuple[dict[str, Any], ...] = OUTPUT_PORTS) -> ProviderContext:
@@ -778,6 +872,72 @@ class ProviderBranchTests(unittest.TestCase):
         with self.assertRaises(ApiError) as raised:
             asyncio.run(provider.validate_config({"code": "x", "videoPostprocess": {"type": "video_postprocess"}}))
         self.assertEqual(raised.exception.code, "INVALID_CODE_CONFIG")
+
+    def test_single_stage_ports_match_plan_mode(self) -> None:
+        interp_plan = {
+            "schemaVersion": 2,
+            "operation": "video_postprocess",
+            "mode": "interpolate",
+            "source": "video",
+            "targetFps": 30,
+        }
+        up_plan = {
+            "schemaVersion": 2,
+            "operation": "video_postprocess",
+            "mode": "upscale",
+            "source": "video",
+        }
+        fake_host = mock.Mock()
+        fake_host.execute = mock.AsyncMock(return_value=({"kind": "media", "items": [{"filename": "a.mp4"}]}, None))
+        provider = CodeWorkerProvider(js_worker=_FakeJsWorker(interp_plan), video_postprocess=fake_host)
+        ok_interp = asyncio.run(
+            provider.execute(
+                self._ctx(
+                    declaration={"type": "video_postprocess", "version": 2},
+                    ports=({"key": "plan", "type": "json"}, {"key": "interpolated", "type": "video_list"}),
+                )
+            )
+        )
+        self.assertEqual(ok_interp.status, "completed")
+        self.assertIn("interpolated", ok_interp.outputs)
+        self.assertNotIn("upscaled", ok_interp.outputs)
+
+        mismatch = asyncio.run(
+            provider.execute(
+                self._ctx(
+                    declaration={"type": "video_postprocess", "version": 2},
+                    ports=({"key": "plan", "type": "json"}, {"key": "upscaled", "type": "video_list"}),
+                )
+            )
+        )
+        self.assertEqual(mismatch.status, "failed")
+        self.assertEqual(mismatch.error_code, "INVALID_CODE_CONFIG")
+
+        fake_host_up = mock.Mock()
+        fake_host_up.execute = mock.AsyncMock(return_value=(None, {"kind": "media", "items": [{"filename": "b.mp4"}]}))
+        provider_up = CodeWorkerProvider(js_worker=_FakeJsWorker(up_plan), video_postprocess=fake_host_up)
+        ok_up = asyncio.run(
+            provider_up.execute(
+                self._ctx(
+                    declaration={"type": "video_postprocess", "version": 2},
+                    ports=({"key": "plan", "type": "json"}, {"key": "upscaled", "type": "video_list"}),
+                )
+            )
+        )
+        self.assertEqual(ok_up.status, "completed")
+        self.assertIn("upscaled", ok_up.outputs)
+        self.assertNotIn("interpolated", ok_up.outputs)
+
+    def test_split_example_scene_templates_are_well_formed(self) -> None:
+        root = Path(__file__).resolve().parents[1] / "examples" / "scenes"
+        interp = json.loads((root / "video-interpolate-rife.json").read_text(encoding="utf-8"))
+        upscale = json.loads((root / "video-upscale-relayvsr.json").read_text(encoding="utf-8"))
+        self.assertEqual(interp["scene"]["id"], "video_interpolate")
+        self.assertEqual(upscale["scene"]["id"], "video_upscale")
+        self.assertEqual(interp["workflow"]["steps"][0]["capabilityConfig"]["videoPostprocess"], {"type": "video_postprocess", "version": 2})
+        self.assertEqual(upscale["workflow"]["steps"][0]["capabilityConfig"]["videoPostprocess"], {"type": "video_postprocess", "version": 2})
+        self.assertIn("mode: 'interpolate'", interp["workflow"]["steps"][0]["capabilityConfig"]["code"])
+        self.assertIn("mode: 'upscale'", upscale["workflow"]["steps"][0]["capabilityConfig"]["code"])
 
 
 if __name__ == "__main__":
