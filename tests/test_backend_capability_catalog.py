@@ -29,8 +29,8 @@ def _builtin_core_ids() -> tuple[str, ...]:
 
 class CapabilityCatalogConsistencyTest(unittest.TestCase):
     def test_core_execution_ids_metadata_and_frontend_builtin_agree(self) -> None:
-        self.assertEqual(len(CORE_CAPABILITY_IDS), 11)
-        self.assertEqual(len(set(CORE_CAPABILITY_IDS)), 11)
+        self.assertEqual(len(CORE_CAPABILITY_IDS), 12)
+        self.assertEqual(len(set(CORE_CAPABILITY_IDS)), 12)
         self.assertEqual(set(_CAPABILITY_METADATA), set(CORE_CAPABILITY_IDS))
         self.assertEqual(set(_builtin_core_ids()).intersection(CORE_CAPABILITY_IDS), set(CORE_CAPABILITY_IDS))
     def test_qwen_settings_operations_and_capability_ids_are_absent(self) -> None:
@@ -43,6 +43,7 @@ class CapabilityCatalogConsistencyTest(unittest.TestCase):
         registered_ids = core.build_default_provider_registry().registered_ids
         self.assertIn("core.audiocpp_tts", registered_ids)
         self.assertIn("core.audiocpp_asr", registered_ids)
+        self.assertIn("core.video_interpolate", registered_ids)
         for ids in (CORE_CAPABILITY_IDS, tuple(_CAPABILITY_METADATA), registered_ids, _builtin_core_ids()):
             self.assertNotIn("core.qwen_tts", ids)
         for op in operations:

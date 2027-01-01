@@ -24,11 +24,12 @@
         "id": "interpolate",
         "name": "RIFE 视频补帧",
         "kind": "capability",
-        "capabilityId": "core.code",
+        "capabilityId": "core.video_interpolate",
         "capabilityVersion": "1",
         "capabilityConfig": {
-          "videoPostprocess": { "type": "video_postprocess", "version": 2 },
-          "code": "const trimStartFrames = Number(inputs.trim_frames ?? 0);\nconst targetFps = Number(inputs.target_fps ?? 30);\nconst keepAudio = inputs.keep_audio === undefined ? true : Boolean(inputs.keep_audio);\nreturn { plan: { schemaVersion: 2, operation: 'video_postprocess', mode: 'interpolate', source: 'video', trimStartFrames, targetFps, output: { keepAudio } } };"
+          "targetFps": 30,
+          "trimStartFrames": 0,
+          "keepAudio": true
         },
         "inputs": [
           { "key": "video", "label": "输入视频", "sourceRef": "input.video", "referenceType": "video_list" },
@@ -37,7 +38,6 @@
           { "key": "keep_audio", "label": "保留原音轨", "sourceRef": "input.keep_audio" }
         ],
         "outputs": [
-          { "key": "plan", "label": "处理计划", "type": "json" },
           { "key": "interpolated", "label": "补帧视频", "type": "video_list" }
         ]
       }

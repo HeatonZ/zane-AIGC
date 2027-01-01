@@ -854,7 +854,10 @@ def _h3_raw_source(host, run, delivered: Path | None):
             break
         if (link.get("operation") != "video_postprocess" or link.get("runId") != run.runId
                 or link.get("sha256") != sha256(original.read_bytes()).hexdigest()
-                or not _recorded_step(run, link.get("stepId"), "core.code")):
+                or not (
+                    _recorded_step(run, link.get("stepId"), "core.code")
+                    or _recorded_step(run, link.get("stepId"), "core.video_interpolate")
+                )):
             raise ApiError(400, "H3_RAW_SOURCE_UNVERIFIED", "后处理回链不匹配本次后端记录")
         source = host._archive_file(f"/api/v1/self/runs/{run.runId}/media/{link.get('sourceFilename', '')}", run.runId, "video")
         if source is None or link.get("sourceSha256") != sha256(source.read_bytes()).hexdigest():

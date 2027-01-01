@@ -804,10 +804,10 @@ UI/HTTP/MCP复用权威素材服务；assetId+assetVersion固定版本解析为�
 | `list_run_critiques` | read |
 | `get_run_critique` | read |
 | `update_run_critique` | write |
-
-### video-postprocess
-
-独立视频超分场景（video_upscale）使用原生 core.tela（role='upscale'），不再使用 core.code 自定义代码，静态独占 GPU 锁且内置源/目标像素、时长与帧数 GPU 密集计算护栏。core.code 仍保留 {type:'video_postprocess',version:2} 兼容与独立 RIFE 补帧（video_interpolate），旧 version:1 RelayVSR 计划因蓝屏事件保持停用。
+独立视频补帧场景（video_interpolate）使用原生独立能力 core.video_interpolate（gpu_mode=exclusive，纳入全局 GPU 步骤池并在执行前强制释放 Tela/ComfyUI 显存），独立视频超分场景（video_upscale）使用原生 core.tela（role='upscale'，静态独占 GPU 锁且内置源/目标像素、时长与帧数 GPU 密集计算护栏），两者均不再使用 core.code 自定义代码。core.code 仍保留 {type:'video_postprocess',version:2} 兼容历史快照，旧 version:1 RelayVSR 计划因蓝屏事件保持停用。
+=======
+视频补帧（video_interpolate）使用独立能力 core.video_interpolate（原生 GPU 独占锁，执行前释放 Tela/ComfyUI 显存，无需 core.code 自定义代码）。视频超分（video_upscale）与历史合体快照仍通过 core.code 声明 {type:'video_postprocess',version:2}，支持 mode='both'（默认，RIFE 补帧 + Tela 0.5.19 原生 RelayVSR x2 超分）、mode='interpolate'（仅 RIFE 补帧）与 mode='upscale'（仅 RelayVSR x2 超分），按需归档对应视频。旧 version:1 RelayVSR 计划因蓝屏事件保持停用。
+>>>>>>> a27ecbf4 (feat(video-interpolate): add native GPU-exclusive core.video_interpolate capability (v0.18.15))
 
 | 工具 | 副作用 |
 | --- | --- |

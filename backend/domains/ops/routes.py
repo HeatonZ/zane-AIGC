@@ -223,6 +223,14 @@ _CAPABILITY_METADATA: dict[str, dict[str, Any]] = {
         "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": False},
         "result": {"renderer": "media"},
     },
+    "core.video_interpolate": {
+        "label": "视频补帧 (RIFE)",
+        "description": "通过本机 RIFE 对视频执行 GPU 独占补帧（可选裁头帧与保留原音轨），纳入全局 GPU 并发限制并在执行前释放 Tela/ComfyUI 显存。",
+        "category": "模型",
+        "legacy": {"kind": "capability"},
+        "editor": {"inputs": "ports", "outputs": "ports", "editablePorts": True, "editableInputs": True, "editableOutputs": False},
+        "result": {"renderer": "media"},
+    },
     "core.blender": {
         "label": "Blender 白模预演",
         "description": "通过本机无头 Blender Workbench 按结构化 JSON 渲染 3D 多色灰模预演视频、关键帧与自检拼图。",

@@ -296,6 +296,29 @@ export const builtinCapabilities: CapabilityDefinition[] = [
     result: { renderer: "text" },
   },
   {
+    id: "core.video_interpolate", version: "1",
+    usage: { whenToUse: "本机 RIFE 视频补帧（可选裁掉开头帧、默认保留原音轨）；原生独占 GPU 锁，纳入全局 GPU 步骤并发限制并在执行前自动释放 Tela/ComfyUI 显存，无需 core.code 自定义代码。" },
+    label: "视频补帧 (RIFE)",
+    description: "通过本机 RIFE 对已归档视频执行帧率插值补帧（保持原分辨率、可选裁头帧与保留原音轨）。属于 GPU 密集计算步骤：使用原生独占 GPU 锁，纳入全局 GPU 并发上限并在执行前强制释放 Tela 与 ComfyUI 显存。",
+    category: "模型", legacy: { kind: "capability" },
+    inputs: [
+      { key: "video", label: "输入视频", type: "video_list", required: true, description: "恰好一条当前运行或授权来源运行的已归档视频。" },
+      { key: "target_fps", label: "目标帧率（fps）", type: "number", description: "1–120 的整数，留空使用步骤默认目标帧率（默认 30）。" },
+      { key: "trim_frames", label: "裁掉开头帧数", type: "number", description: "可选，0–4096 的整数，留空使用步骤默认值（默认 0）。" },
+      { key: "keep_audio", label: "保留原音轨", type: "boolean", description: "可选，默认 true。" },
+    ],
+    outputs: [
+      { key: "interpolated", label: "补帧视频", type: "video_list" },
+    ],
+    config: [
+      { key: "targetFps", label: "默认目标帧率（fps）", type: "number", defaultValue: 30, valueSchema: { type: "integer", minimum: 1, maximum: 120 }, description: "1–120 的整数，步骤输入 target_fps 留空时生效。" },
+      { key: "trimStartFrames", label: "默认裁头帧数", type: "number", defaultValue: 0, valueSchema: { type: "integer", minimum: 0, maximum: 4096 }, description: "0–4096 的整数，步骤输入 trim_frames 留空时生效。" },
+      { key: "keepAudio", label: "默认保留原音轨", type: "boolean", defaultValue: true },
+    ],
+    editor: { inputs: "ports", outputs: "ports", editablePorts: true, editableInputs: true, editableOutputs: false },
+    result: { renderer: "media" },
+  },
+  {
     id: "core.blender", version: "1",
     usage: { whenToUse: "使用本机无头 Blender Workbench 引擎按结构化镜头与走位 JSON 快速渲染 3D 多色灰模预演视频，用于复杂运镜/切镜预演或作为下游 Ref2VA 运动参考。" },
     label: "Blender 白模预演",
