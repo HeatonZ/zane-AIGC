@@ -143,29 +143,19 @@ def make_depth_pair(
     bg_out.parent.mkdir(parents=True, exist_ok=True)
 
     full = _fill_crop(Image.open(src_path).convert("RGB"), width, height)
-    bg = full.filter(ImageFilter.GaussianBlur(radius=4.5))
-    bg = ImageEnhance.Brightness(bg).enhance(0.84)
-    bg.save(bg_out, optimize=True)
-
     if _try_external_rembg(src_path, fg_out):
+        bg = full.filter(ImageFilter.GaussianBlur(radius=4.5))
+        bg = ImageEnhance.Brightness(bg).enhance(0.84)
+        bg.save(bg_out, optimize=True)
         fg_raw = Image.open(fg_out).convert("RGBA")
         if fg_raw.size != (width, height):
             fg_raw = _fill_crop(fg_raw, width, height)
             fg_raw.save(fg_out, optimize=True)
         return fg_out, bg_out
 
-    # Pure PIL/NumPy fallback: keep lower-center subject via soft elliptical matte combined with border contrast
-    arr = np.asarray(full, dtype=np.uint8)
-    border_alpha = _studio_border_alpha_mask(arr, tol=30.0).astype(np.float32) / 255.0
-    yy, xx = np.mgrid[0:height, 0:width].astype(np.float32)
-    nx = (xx / float(width) - 0.5) / 0.44
-    ny = (yy / float(height) - 0.62) / 0.44
-    radial = np.clip(1.0 - np.maximum(0.0, nx * nx + ny * ny - 0.55) / 0.45, 0.0, 1.0)
-    fg_alpha = np.clip(np.maximum(border_alpha * 0.9, radial * 0.85), 0.0, 1.0)
-    # Keep top band transparent so behind-character depth typography reads clearly
-    top_fade = np.clip((yy / float(height) - 0.14) / 0.16, 0.0, 1.0)
-    fg_alpha = fg_alpha * top_fade
-    fg_alpha_img = Image.fromarray((fg_alpha * 255.0).astype(np.uint8), mode="L").filter(ImageFilter.GaussianBlur(radius=2.0))
-    rgba = np.dstack([arr, np.asarray(fg_alpha_img, dtype=np.uint8)])
-    Image.fromarray(rgba, mode="RGBA").save(fg_out, optimize=True)
+    # Without a real matting model (VOX_REMBG_CMD), never fabricate a blurred elliptical
+    # fallback that smears hairlines/top bands; keep the background crisp and un-darkened
+    # with a fully transparent foreground layer so frames render sharply.
+    full.save(bg_out, optimize=True)
+    Image.new("RGBA", (width, height), (0, 0, 0, 0)).save(fg_out, optimize=True)
     return fg_out, bg_out
