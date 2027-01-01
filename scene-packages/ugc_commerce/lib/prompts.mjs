@@ -13,6 +13,18 @@ export const UGC_REALISM_DIRECTIVE =
 export const A_ROLL_ROLES = new Set(["hook", "talking_head", "cta"]);
 export const B_ROLL_ROLES = new Set(["product_demo", "comparison"]);
 
+export const MOUTH_CONTACT_REGEX =
+  /(喝|饮|抿|品尝|尝一口|吃|咬|嚼|舔|吞|咽|涂口红|抹口红|润唇|唇釉|唇膏|涂抹嘴|刷牙|漱口)/;
+
+export const MOUTH_CONTACT_AVOIDANCE_DIRECTIVE =
+  "【嘴部接触防穿帮约束】严禁拍摄杯口、吸管、食物或刷头直接接触嘴唇、张嘴咬合或吞咽咀嚼的特写画面；请改为自然举杯靠近镜头、展示质感/质地、手背试色或轻拿展示等安全动作，保持面部与口型干净自然。";
+
+export function hasMouthContactAction(clip) {
+  if (!clip || clip.creatorInFrame === false) return false;
+  const text = `${String(clip.visualBrief || "")} ${String(clip.spokenLine || "")}`;
+  return MOUTH_CONTACT_REGEX.test(text);
+}
+
 export function isSpokenARollClip(clip) {
   const role = String(clip?.role || "talking_head").trim().toLowerCase();
   const hasLine = Boolean(String(clip?.spokenLine || "").trim());
@@ -197,7 +209,6 @@ export function buildKeyframePrompt({
   if (roleFramingHint) {
     parts.push(`景别与差异化要求：${roleFramingHint}。`);
   }
-  parts.push(`【单镜静态首帧（0.00s 起势画面）】镜头 ${clip.clipId}（${clip.role || "talking_head"}）`);
   if (clip.visualBrief) {
     parts.push(`画面内容：${clip.visualBrief}`);
   }
@@ -213,8 +224,12 @@ export function buildKeyframePrompt({
   }
   if (product && clip.productInFrame !== false) {
     if (product.appearanceLock) {
+      parts.push(`商品外观硬约束：${product.appearanceLock}`);
     }
     parts.push("手部持握商品自然真实（五指结构正常），商品主体清晰完整、保持闭合形态不强行拆解，无多余文字乱码，切勿遮挡人物嘴部与面部。");
+  }
+  if (hasMouthContactAction(clip)) {
+    parts.push(MOUTH_CONTACT_AVOIDANCE_DIRECTIVE);
   }
   parts.push(UGC_REALISM_DIRECTIVE);
   parts.push("单张完整竖屏实拍画面，严禁拼格、严禁字幕条、严禁贴纸或水印。");
@@ -284,6 +299,9 @@ export function buildI2vRefPrompt({
   }
   if (product && clip.productInFrame !== false && product.appearanceLock) {
     parts.push(`【商品细节保护】${product.appearanceLock}`);
+  }
+  if (hasMouthContactAction(clip)) {
+    parts.push(MOUTH_CONTACT_AVOIDANCE_DIRECTIVE);
   }
 
   const spokenLine = String(clip.spokenLine || "").trim();

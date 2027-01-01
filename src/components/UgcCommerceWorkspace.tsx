@@ -161,6 +161,10 @@ interface VideoDoc {
     width?: number;
     height?: number;
   } | null;
+  mergedPostproc?: {
+    interpolate60fps?: boolean;
+    upscale2k?: boolean;
+  } | null;
   targetSeconds?: number;
   clipOrder?: string[];
   clips?: Record<string, ClipDoc>;
@@ -358,6 +362,8 @@ export function UgcCommerceWorkspace({
   const [vResolution, setVResolution] = useState("1080p");
   const [vRefWeight, setVRefWeight] = useState("high");
   const [vClipsJson, setVClipsJson] = useState("");
+  const [postprocInterpolate, setPostprocInterpolate] = useState(false);
+  const [postprocUpscale, setPostprocUpscale] = useState(false);
 
   // BGM form
   const [bgmEnabled, setBgmEnabled] = useState(true);
@@ -516,6 +522,8 @@ export function UgcCommerceWorkspace({
         setVResolution(normalizeUiResolution(doc.outputResolution));
         setVRefWeight(doc.refWeight === "low" || doc.refWeight === "medium" ? doc.refWeight : "high");
         setVTargetSec(Number(doc.targetSeconds || 24));
+        setPostprocInterpolate(Boolean(doc.mergedPostproc?.interpolate60fps));
+        setPostprocUpscale(Boolean(doc.mergedPostproc?.upscale2k));
         setBgmEnabled(doc.bgmEnabled !== false);
         const sc = doc.subtitleConfig || {};
         setSubEnabled(sc.enabled !== false);
@@ -849,7 +857,7 @@ export function UgcCommerceWorkspace({
         <div className="ugc-status-bar">
           {actionBusy && <div className="ugc-banner is-info">正在执行：{actionBusy}…</div>}
           {localNotice && <div className="ugc-banner is-good"><span>{localNotice}</span><button type="button" className="ugc-btn ugc-btn-sm" onClick={() => setLocalNotice("")}>关闭</button></div>}
-          {localError && <div className="ugc-banner is-bad"><span>{localError}</span><button type="button" className="ugc-btn ugc-btn-sm" onClick={() => setLocalError("")}>关闭</button></div>}
+          {localError && <div className="ugc-banner is-bad"><span>{localError}（失败不扣费）</span><button type="button" className="ugc-btn ugc-btn-sm" onClick={() => setLocalError("")}>关闭</button></div>}
         </div>
       )}
 
@@ -1533,6 +1541,33 @@ export function UgcCommerceWorkspace({
                       {creatingVideo ? (
                         <div>
                           <h4 style={{ margin: "0 0 10px" }}>新建商品视频</h4>
+                          {(productDoc?.referenceImages?.length || 0) === 0 && (
+                            <div
+                              style={{
+                                marginBottom: 12,
+                                padding: "10px 12px",
+                                borderRadius: 10,
+                                background: "rgba(245, 158, 11, 0.14)",
+                                border: "1px solid rgba(245, 158, 11, 0.4)",
+                                color: "#fde68a",
+                                fontSize: 12,
+                                display: "flex",
+                                justifyContent: "space-between",
+                                alignItems: "center",
+                                gap: 10,
+                                flexWrap: "wrap",
+                              }}
+                            >
+                              <span>提醒：当前商品尚未锁定商品参考图，直接出片容易导致商品外观变形。建议先在上方锁定 1–4 张多角度商品图。</span>
+                              <button
+                                type="button"
+                                className="ugc-btn ugc-btn-sm"
+                                onClick={() => setCreatingVideo(false)}
+                              >
+                                先去锁定商品图
+                              </button>
+                            </div>
+                          )}
                           <div className="ugc-form-grid">
                             <div className="ugc-field">
                               <label>视频编号</label>
@@ -1552,6 +1587,17 @@ export function UgcCommerceWorkspace({
                                   </option>
                                 ))}
                               </select>
+                              {vCreatorId && (() => {
+                                const dupVideos = productVideos
+                                  .filter(([, v]) => v.creatorId && v.creatorId === vCreatorId)
+                                  .map(([, v]) => v.videoNo);
+                                if (!dupVideos.length) return null;
+                                return (
+                                  <div style={{ marginTop: 4, fontSize: 11, color: "#fbbf24" }}>
+                                    提示：当前商品下 {dupVideos.join("、")} 已使用该达人，建议换人避免多条视频撞脸。
+                                  </div>
+                                );
+                              })()}
                             </div>
                             <div className="ugc-field">
                               <label>画面比例</label>
@@ -1631,6 +1677,12 @@ export function UgcCommerceWorkspace({
                                   <span className={"ugc-tag " + (videoDoc.subtitleConfig?.enabled !== false ? "is-accent" : "")}>
                                     {videoDoc.subtitleConfig?.enabled !== false ? "字幕开启" : "无字幕"}
                                   </span>
+                                  {videoDoc.mergedPostproc?.interpolate60fps && (
+                                    <span className="ugc-tag is-accent">60fps 补帧（算法后处理）</span>
+                                  )}
+                                  {videoDoc.mergedPostproc?.upscale2k && (
+                                    <span className="ugc-tag is-accent">2K AI 超分（算法后处理）</span>
+                                  )}
                                 </div>
                                 <div className="ugc-actions" style={{ marginTop: 6 }}>
                                   <a
@@ -1673,6 +1725,17 @@ export function UgcCommerceWorkspace({
                                   </option>
                                 ))}
                               </select>
+                              {vCreatorId && (() => {
+                                const dupVideos = productVideos
+                                  .filter(([, v]) => v.videoNo !== videoDoc.videoNo && v.creatorId && v.creatorId === vCreatorId)
+                                  .map(([, v]) => v.videoNo);
+                                if (!dupVideos.length) return null;
+                                return (
+                                  <div style={{ marginTop: 4, fontSize: 11, color: "#fbbf24" }}>
+                                    提示：当前商品下 {dupVideos.join("、")} 已使用该达人，建议换人避免多条视频撞脸。
+                                  </div>
+                                );
+                              })()}
                             </div>
                             <div className="ugc-field">
                               <label>出品清晰度</label>
@@ -1741,15 +1804,66 @@ export function UgcCommerceWorkspace({
                               onClick={() => {
                                 const plannedSec = Math.round((videoDoc.clipOrder || []).reduce((s, cid) => s + Number(videoDoc.clips?.[cid]?.durationSeconds || 0), 0) * 10) / 10;
                                 const secLabel = plannedSec > 0 ? `${plannedSec} 秒` : "";
+                                const postTags = [
+                                  postprocInterpolate ? "60fps补帧" : "",
+                                  postprocUpscale ? "2K超分" : "",
+                                ].filter(Boolean).join("+");
                                 void exec("assemble_video", {
                                   product_id: videoDoc.productId,
                                   video_no: videoDoc.videoNo,
                                   video_resolution: vResolution,
-                                }, `合成${secLabel}成片`);
+                                  postproc_interpolate: postprocInterpolate,
+                                  postproc_upscale: postprocUpscale,
+                                }, `合成${secLabel}成片${postTags ? `（${postTags}）` : ""}`);
                               }}
                             >
                               合成成片 MP4
                             </button>
+                          </div>
+
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              gap: 14,
+                              flexWrap: "wrap",
+                              padding: "8px 12px",
+                              borderRadius: 10,
+                              background: "rgba(15, 23, 42, 0.45)",
+                              border: "1px solid rgba(148, 163, 184, 0.16)",
+                              fontSize: 12,
+                              color: "#cbd5e1",
+                            }}
+                          >
+                            <span style={{ color: "#94a3b8", fontWeight: 600 }}>交付后处理（可选 · 算法后处理）：</span>
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                              <input
+                                type="checkbox"
+                                checked={postprocInterpolate}
+                                onChange={e => setPostprocInterpolate(e.target.checked)}
+                              />
+                              <span>60fps 补帧（RIFE）</span>
+                            </label>
+                            <label style={{ display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
+                              <input
+                                type="checkbox"
+                                checked={postprocUpscale}
+                                onChange={e => setPostprocUpscale(e.target.checked)}
+                              />
+                              <span>2K AI 超分（RelayVSR）</span>
+                            </label>
+                            {(() => {
+                              const order = videoDoc.clipOrder || [];
+                              const missingKf = order.filter(cid => !(videoDoc.clips?.[cid]?.keyframeTakes?.length)).length;
+                              const missingVid = order.filter(cid => !(videoDoc.clips?.[cid]?.takes?.length)).length;
+                              const kfTargets = missingKf || order.length;
+                              const vidTargets = missingVid || order.length;
+                              return (
+                                <span style={{ marginLeft: "auto", color: "#94a3b8", fontSize: 11 }}>
+                                  积分预估：首帧 ≈ {(kfTargets * 0.05).toFixed(2)}（{kfTargets}镜） · 批量出片 ≈ {(vidTargets * 0.4).toFixed(2)}（{vidTargets}镜） · 合片 0{postprocInterpolate || postprocUpscale ? "+后处理" : ""} · 失败不扣费
+                                </span>
+                              );
+                            })()}
                           </div>
 
                           {/* 分镜卡片区 */}
@@ -2079,6 +2193,8 @@ export function UgcCommerceWorkspace({
                                 product_id: videoDoc.productId,
                                 video_no: videoDoc.videoNo,
                                 video_resolution: vResolution,
+                                postproc_interpolate: postprocInterpolate,
+                                postproc_upscale: postprocUpscale,
                               }, "用当前 BGM 重新合成成片")}
                             >
                               重新合成成片
@@ -2369,6 +2485,8 @@ export function UgcCommerceWorkspace({
                                 product_id: videoDoc.productId,
                                 video_no: videoDoc.videoNo,
                                 video_resolution: vResolution,
+                                postproc_interpolate: postprocInterpolate,
+                                postproc_upscale: postprocUpscale,
                               }, "用当前字幕重新合成成片")}
                             >
                               重新合成成片

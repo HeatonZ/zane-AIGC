@@ -85,6 +85,20 @@ function createMockFramework() {
             status: "completed",
             outputs: [{ key: "audios", type: "audio_list", value: [{ assetId: `bgm_${seq}`, assetVersion: 1, previewUrl: `/bgm/${seq}.wav` }] }],
           };
+        if (scene === "interpolate") {
+          return {
+            runId: `run_interp_${seq}`,
+            status: "completed",
+            outputs: [{ key: "result", type: "video_list", value: [{ assetId: `interp_${seq}`, assetVersion: 1, previewUrl: `/interp/${seq}.mp4` }] }],
+          };
+        }
+        if (scene === "upscale") {
+          return {
+            runId: `run_up_${seq}`,
+            status: "completed",
+            outputs: [{ key: "result", type: "video_list", value: [{ assetId: `up_${seq}`, assetVersion: 1, previewUrl: `/upscale/${seq}.mp4` }] }],
+          };
+        }
         }
         return {
           runId: `run_${scene}_${seq}`,
@@ -728,5 +742,74 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     expect(batch.outputs.skippedClipIds).toEqual(["c01"]);
     expect(batch.outputs.renderedCount).toBe(1);
     expect(batch.outputs.failedCount).toBe(0);
+  });
+
+  test("P1：嘴部接触自动防穿帮注入 & 成片可选 60fps 补帧与 2K AI 超分后处理", async () => {
+    const { framework, sceneCalls } = createMockFramework();
+    const pkg = createPackage(framework);
+
+    await pkg.run({
+      action: "upsert_product",
+      inputs: {
+        product_id: "drink_01",
+        product_name: "冷泡果茶",
+        appearance_lock: "磨砂透明瓶身，橙色瓶盖",
+      },
+    });
+    await pkg.run({
+      action: "create_video",
+      inputs: {
+        product_id: "drink_01",
+        video_no: "v01",
+        ratio: "9:16",
+        video_resolution: "1080p",
+        clips: [
+          { clip_id: "c01", role: "hook", duration_seconds: 5, visual_brief: "达人举杯喝一口果茶", spoken_line: "每天早起喝一杯超清爽" },
+          { clip_id: "c02", role: "product_demo", duration_seconds: 5, creator_in_frame: false, visual_brief: "桌面近景展示透明瓶身", spoken_line: "配料干净无负担" },
+        ],
+      },
+    });
+
+    // 1. c01 包含嘴部动作“喝”，首帧和 I2V 提示词均应自动注入嘴部防穿帮约束；c02 无人物且无嘴部动作则不注入
+    sceneCalls.length = 0;
+    await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "drink_01", video_no: "v01", clip_id: "c01" },
+    });
+    const c01Kf = sceneCalls.find((c) => c.scene === "image");
+    const c01Vid = sceneCalls.find((c) => c.scene === "video");
+    expect(c01Kf.inputValues.prompt).toContain("嘴部接触防穿帮约束");
+    expect(c01Vid.inputValues.prompt).toContain("嘴部接触防穿帮约束");
+
+    sceneCalls.length = 0;
+    await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "drink_01", video_no: "v01", clip_id: "c02" },
+    });
+    const c02Kf = sceneCalls.find((c) => c.scene === "image");
+    const c02Vid = sceneCalls.find((c) => c.scene === "video");
+    expect(c02Kf.inputValues.prompt).not.toContain("嘴部接触防穿帮约束");
+    expect(c02Vid.inputValues.prompt).not.toContain("嘴部接触防穿帮约束");
+
+    // 2. 合片开启 60fps 补帧 + 2K AI 超分后处理，按顺序调用 interpolate -> upscale 并更新分辨率与记录
+    sceneCalls.length = 0;
+    const asm = await pkg.run({
+      action: "assemble_video",
+      inputs: {
+        product_id: "drink_01",
+        video_no: "v01",
+        video_resolution: "1080p",
+        postproc_interpolate: true,
+        postproc_upscale: true,
+      },
+    });
+    expect(sceneCalls.map((c) => c.scene)).toEqual(["interpolate", "upscale"]);
+    expect(sceneCalls[0].inputValues.target_fps).toBe(60);
+    expect(sceneCalls[0].inputValues.keep_audio).toBe(true);
+    expect(sceneCalls[1].inputValues.target_width).toBe(1440);
+    expect(sceneCalls[1].inputValues.target_height).toBe(2560);
+    expect(asm.outputs.postproc).toEqual({ interpolate60fps: true, upscale2k: true });
+    expect(asm.outputs.resolution.resolution).toBe("2k");
+    expect(asm.outputs.file.previewUrl).toContain("/upscale/");
   });
 });
