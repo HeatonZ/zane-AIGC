@@ -42,6 +42,17 @@ test("retired Qwen capability is absent and audio.cpp has optional reference and
   const familyField = audio.config?.find((field) => field.key === "family");
   assert.deepEqual(familyField?.options, ["auto", "voxcpm2", "ming3_tts"]);
   assert.equal(familyField?.defaultValue, "auto");
+
+  const tela = builtinCapabilities.find((cap) => cap.id === "core.tela");
+  assert.ok(tela);
+  const roleField = tela.config?.find((field) => field.key === "role");
+  assert.ok(roleField?.options?.includes("upscale"));
+  for (const key of ["maxSourcePixels", "maxTargetPixels", "maxDurationSeconds", "maxFrames"]) {
+    assert.ok(tela.config?.some((field) => field.key === key), `missing core.tela GPU guard config: ${key}`);
+  }
+  for (const key of ["video", "target_width", "target_height", "keep_audio"]) {
+    assert.ok(tela.inputs?.some((port) => port.key === key), `missing core.tela upscale input: ${key}`);
+  }
 });
 
 test("first-paint builtin catalog covers every core execution capability", () => {

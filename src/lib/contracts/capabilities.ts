@@ -156,9 +156,9 @@ const bindings = { inputs: "bindings", outputs: "bindings", bindings: true } as 
 
 const telaCapability: CapabilityDefinition = {
   id: "core.tela", version: "1",
-  usage: { whenToUse: "MiniMax H3 的本地图片、文生视频、参考图视频和首尾帧视频生成；使用管理员配置的常驻 Tela serve、模型和可选 LoRA。" },
+  usage: { whenToUse: "MiniMax H3 的本地图片、文生视频、参考图视频、首尾帧视频生成，以及 RelayVSR x2 独立视频超分（role=upscale，静态独占 GPU 锁与算力护栏）；使用管理员配置的常驻 Tela serve、模型和可选 LoRA。" },
   label: "Tela H3",
-  description: "通过本机受管 tela serve 生成一个 PNG 或 MP4；不提供 one-shot CLI 或 shots/storyboard 分镜。模型和角色 LoRA 由管理员在系统设置中选择。参考图、首尾帧、视频和音频按输入顺序以 data URI 传给 serve。audio_input 是一条外部强制音轨，配合 forced 使用；audio_reference 是声线/说话人参考。运行计入 ComfyUI GPU 池，预检不生成媒体。",
+  description: "通过本机受管 tela serve 执行图片/视频生成（fl2va/ref2va/image）或 RelayVSR x2 视频超分（upscale）；不提供 one-shot CLI 或 shots/storyboard 分镜。静态独占 GPU 锁，超分模式内置源/目标分辨率、时长与帧数算力护栏。",
   category: "模型", legacy: { kind: "capability" },
   inputs: [
     { key: "prompt", label: "提示词", type: "text" },
@@ -173,10 +173,14 @@ const telaCapability: CapabilityDefinition = {
     { key: "audio_reference", label: "参考音频（<Audio 1..N>）", type: "audio_list", description: "Ref2VA 音频参考，最多 16 项；按顺序作为 --ref 传入，提示词写 <Audio 1>、<Audio 2>…（仅配合 generate 模式，与强制音轨 audio_input 不同）。" },
     { key: "first_frame", label: "首帧", type: "image_list" },
     { key: "last_frame", label: "尾帧", type: "image_list" },
+    { key: "video", label: "输入视频（upscale 模式）", type: "video_list" },
+    { key: "target_width", label: "目标宽度（upscale 模式可选）", type: "number" },
+    { key: "target_height", label: "目标高度（upscale 模式可选）", type: "number" },
+    { key: "keep_audio", label: "保留原音轨（upscale 模式）", type: "boolean" },
   ],
   outputs: [{ key: "result", label: "结果", type: "video_list" }],
   config: [
-    { key: "role", label: "生成角色", type: "select", required: true, options: ["fl2va", "ref2va", "image"], defaultValue: "fl2va" },
+    { key: "role", label: "生成角色", type: "select", required: true, options: ["fl2va", "ref2va", "image", "upscale"], defaultValue: "fl2va" },
     { key: "sampler", label: "采样器", type: "select", options: ["lcm", "euler", "piflow"] },
     { key: "steps", label: "步数", type: "number" },
     { key: "cfg", label: "CFG", type: "number" },
@@ -199,6 +203,10 @@ const telaCapability: CapabilityDefinition = {
     { key: "referenceMegapixels", label: "参考图上限（MP）", type: "number", defaultValue: 1, description: "范围 0.05–4，默认 1 MP；按原比例缩小每张参考图，不放大，引导视频不受影响。显式设置可调整。" },
     { key: "vramBudget", label: "显存预算", type: "select", options: ["auto", "6gb", "8gb", "12gb", "14gb", "16gb"] },
     { key: "knots", label: "Sigma 节点", type: "json", description: "可选，从 1 严格递减到 0，例如 [1,0.8,0.4,0]；步数如有设置，须等于节点数减一。", valueSchema: { type: "array", minItems: 2, maxItems: 201, items: { type: "number", minimum: 0, maximum: 1 } } },
+    { key: "maxSourcePixels", label: "超分源像素上限（GPU 护栏）", type: "number", defaultValue: 2100000, description: "仅 role=upscale：源视频单帧像素上限（默认 2100000 ≈ 1080p，上限 8300000），超过直接拒绝以防爆显存。" },
+    { key: "maxTargetPixels", label: "超分目标像素上限（GPU 护栏）", type: "number", defaultValue: 8300000, description: "仅 role=upscale：超分目标单帧像素上限（默认 8300000 ≈ 4K，上限 33177600），超过直接拒绝。" },
+    { key: "maxDurationSeconds", label: "超分最大时长（秒，GPU 护栏）", type: "number", defaultValue: 180, description: "仅 role=upscale：单次超分允许的源视频最长时长（默认 180 秒，上限 1800 秒）。" },
+    { key: "maxFrames", label: "超分最大总帧数（GPU 护栏）", type: "number", defaultValue: 5400, description: "仅 role=upscale：单次超分允许的源视频最大总帧数（默认 5400 帧，上限 54000 帧）。" },
   ],
   editor: { inputs: "ports", outputs: "ports", editablePorts: true, editableOutputs: true, editableInputs: true },
   result: { renderer: "media" },

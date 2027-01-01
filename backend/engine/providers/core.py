@@ -64,7 +64,19 @@ def build_default_provider_registry(
     ))
     reg.register(HttpRequestProvider(http_client, artifacts_root=artifacts_root, http_client_factory=http_client_factory))
     reg.register(McpToolProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
-    reg.register(TelaProvider(settings_repo=settings_repo, artifacts_root=artifacts_root, serve_manager=tela_serve_manager))
+    video_postprocess_host = VideoPostprocessHost(
+        settings_repo=settings_repo,
+        artifacts_root=artifacts_root,
+        serve_manager=tela_serve_manager,
+    )
+    reg.register(
+        TelaProvider(
+            settings_repo=settings_repo,
+            artifacts_root=artifacts_root,
+            serve_manager=tela_serve_manager,
+            video_postprocess=video_postprocess_host,
+        )
+    )
     reg.register(MusicProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(AudioCppTtsProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
     reg.register(AudioCppAsrProvider(settings_repo=settings_repo, artifacts_root=artifacts_root))
@@ -73,11 +85,7 @@ def build_default_provider_registry(
     reg.register(
         CodeWorkerProvider(
             js_worker=js_worker,
-            video_postprocess=VideoPostprocessHost(
-                settings_repo=settings_repo,
-                artifacts_root=artifacts_root,
-                serve_manager=tela_serve_manager,
-            ),
+            video_postprocess=video_postprocess_host,
             image_process=ImageProcessHost(artifacts_root=artifacts_root),
         )
     )

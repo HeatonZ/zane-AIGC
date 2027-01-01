@@ -2,7 +2,7 @@
 from __future__ import annotations
 from io import BytesIO
 from PIL import Image
-from .video_postproc import run_process
+from .video_postproc import VideoPostprocessHost, run_process
 
 import asyncio
 import base64
@@ -66,10 +66,12 @@ class TelaProvider:
         settings_repo: Any | None = None,
         artifacts_root: Path | None = None,
         serve_manager: Any | None = None,
+        video_postprocess: VideoPostprocessHost | None = None,
     ) -> None:
         self._settings = settings_repo
         self._artifacts_root = artifacts_root
         self._serve_manager = serve_manager
+        self._video_postprocess = video_postprocess
 
     async def validate_config(self, config: dict[str, Any]) -> None:
         report = preflight_tela_config(config)
@@ -333,6 +335,8 @@ class TelaProvider:
                 active_config = {**active_config, "latentUpscaler": latent_upscaler_override.strip()}
             await self.validate_config(active_config)
             role = str(active_config.get("role") or "fl2va")
+            if role == "upscale":
+                return await self._execute_upscale(ctx, active_config, active_inputs, slot=slot)
             settings = await self._settings_snapshot()
             exe = Path(str(settings.get("executablePath") or "")).resolve()
             models = Path(str(settings.get("modelsPath") or "")).resolve()
@@ -640,3 +644,68 @@ class TelaProvider:
                 outcome_unknown=submitted,
                 external_id=f"tela:{slot}" if submitted else None,
             )
+
+    @staticmethod
+    def _parse_optional_upscale_dimension(raw: Any, name: str) -> int | None:
+        if raw is None or raw == "":
+            return None
+        if isinstance(raw, bool):
+            raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", f"{name} 必须是整数")
+        if isinstance(raw, int):
+            return raw
+        if isinstance(raw, float) and raw.is_integer():
+            return int(raw)
+        if isinstance(raw, str) and raw.strip():
+            try:
+                val = float(raw.strip())
+            except ValueError as exc:
+                raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", f"{name} 必须是整数") from exc
+            if val.is_integer():
+                return int(val)
+        raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", f"{name} 必须是整数")
+
+    async def _execute_upscale(
+        self,
+        ctx: ProviderContext,
+        active_config: dict[str, Any],
+        active_inputs: dict[str, Any],
+        *,
+        slot: str,
+    ) -> ProviderOutcome:
+        """Execute RelayVSR x2 video upscaling natively under `core.tela` (static exclusive GPU lock)."""
+        try:
+            await self._settings_snapshot()
+            target_width = self._parse_optional_upscale_dimension(active_inputs.get("target_width"), "目标宽度")
+            target_height = self._parse_optional_upscale_dimension(active_inputs.get("target_height"), "目标高度")
+            if (target_width is None) != (target_height is None):
+                raise ApiError(400, "VIDEO_POSTPROC_INPUT_INVALID", "target_width 与 target_height 必须同时提供或同时省略")
+            raw_keep_audio = active_inputs.get("keep_audio")
+            keep_audio = True if raw_keep_audio is None else bool(raw_keep_audio)
+            gpu_limits = {
+                key: active_config[key]
+                for key in ("maxSourcePixels", "maxTargetPixels", "maxDurationSeconds", "maxFrames")
+                if active_config.get(key) is not None
+            }
+            host = self._video_postprocess or VideoPostprocessHost(
+                settings_repo=self._settings,
+                artifacts_root=self._artifacts_root,
+                serve_manager=self._serve_manager,
+            )
+            upscaled = await host.execute_upscale(
+                ctx,
+                target_width=target_width,
+                target_height=target_height,
+                keep_audio=keep_audio,
+                gpu_limits=gpu_limits,
+            )
+            return ProviderOutcome(
+                status="completed",
+                outputs={"result": upscaled},
+                external_id=f"tela:upscale:{slot}",
+            )
+        except TelaServeUnavailable as err:
+            return _provider_failure(err.code, _safe_provider_message(err), outcome_unknown=err.outcome_unknown)
+        except ApiError as err:
+            return _provider_failure(str(err.code), str(err.message))
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError) as err:
+            return _provider_failure("VIDEO_POSTPROC_PROCESS_FAILED", _safe_provider_message(err))

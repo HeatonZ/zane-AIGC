@@ -43,6 +43,11 @@ INTERPOLATED_NAME = "interpolated.mp4"
 UPSCALED_NAME = "upscaled.mp4"
 RELAY_VSR_CHUNK_THRESHOLD_SECONDS = 45.0
 RELAY_VSR_CHUNK_SECONDS = 30.0
+# GPU-intensive computation guardrails for RelayVSR x2 upscaling.
+DEFAULT_UPSCALE_MAX_SOURCE_PIXELS = 2_100_000   # ~1080p (1920x1080 = 2,073,600)
+DEFAULT_UPSCALE_MAX_TARGET_PIXELS = 8_300_000   # ~4K (3840x2160 = 8,294,400)
+DEFAULT_UPSCALE_MAX_DURATION_SECONDS = 180.0    # 3 minutes
+DEFAULT_UPSCALE_MAX_FRAMES = 5400               # 180s @ 30fps / 90s @ 60fps
 _STANDARD_DELIVERY_SIZES: frozenset[tuple[int, int]] = frozenset(
     {
         (1920, 1080), (1080, 1920),
@@ -279,6 +284,54 @@ def resolve_video_postproc_target(
             f"目标宽高必须保持源视频宽高比；期望 {expected['width']}×{expected['height']}",
         )
     return expected
+
+
+def enforce_upscale_gpu_limits(
+    source_probe: dict[str, Any],
+    target: dict[str, int],
+    *,
+    limits: dict[str, Any] | None = None,
+) -> None:
+    """Enforce GPU-intensive computation guardrails before invoking RelayVSR x2."""
+    cfg = limits if isinstance(limits, dict) else {}
+    max_source_pixels = int(cfg.get("maxSourcePixels") or DEFAULT_UPSCALE_MAX_SOURCE_PIXELS)
+    max_target_pixels = int(cfg.get("maxTargetPixels") or DEFAULT_UPSCALE_MAX_TARGET_PIXELS)
+    max_duration_seconds = float(cfg.get("maxDurationSeconds") or DEFAULT_UPSCALE_MAX_DURATION_SECONDS)
+    max_frames = int(cfg.get("maxFrames") or DEFAULT_UPSCALE_MAX_FRAMES)
+
+    src_w, src_h = int(source_probe["width"]), int(source_probe["height"])
+    src_pixels = src_w * src_h
+    if src_pixels > max_source_pixels:
+        raise ApiError(
+            400,
+            "GPU_COMPUTE_LIMIT_EXCEEDED",
+            f"源视频分辨率 {src_w}×{src_h}（{src_pixels / 1_000_000:.2f} MP）超过 GPU 密集超分上限（{max_source_pixels / 1_000_000:.2f} MP），为防止显存溢出已拒绝执行",
+        )
+
+    tgt_w, tgt_h = int(target["width"]), int(target["height"])
+    tgt_pixels = tgt_w * tgt_h
+    if tgt_pixels > max_target_pixels:
+        raise ApiError(
+            400,
+            "GPU_COMPUTE_LIMIT_EXCEEDED",
+            f"目标超分分辨率 {tgt_w}×{tgt_h}（{tgt_pixels / 1_000_000:.2f} MP）超过 GPU 密集超分上限（{max_target_pixels / 1_000_000:.2f} MP），为防止显存溢出已拒绝执行",
+        )
+
+    duration = float(source_probe["durationSeconds"])
+    if duration > max_duration_seconds:
+        raise ApiError(
+            400,
+            "GPU_COMPUTE_LIMIT_EXCEEDED",
+            f"源视频时长 {duration:.1f}s 超过 GPU 密集超分上限（{max_duration_seconds:.0f}s），请先分段后再超分",
+        )
+
+    frame_count = int(source_probe["frameCount"])
+    if frame_count > max_frames:
+        raise ApiError(
+            400,
+            "GPU_COMPUTE_LIMIT_EXCEEDED",
+            f"源视频总帧数 {frame_count} 超过 GPU 密集超分上限（{max_frames} 帧），请先分段或降低帧率后再超分",
+        )
 
 
 def _parse_rate(value: Any) -> float:
@@ -929,6 +982,7 @@ class VideoPostprocessHost:
 
             if mode == "upscale":
                 target = resolve_video_postproc_target(source_probe["width"], source_probe["height"], plan["output"])
+                enforce_upscale_gpu_limits(source_probe, target)
                 stage2_input = input_path
                 if not keep_audio and source_probe["hasAudio"]:
                     stage2_input = work_directory / "stripped.mp4"
@@ -1073,6 +1127,15 @@ class VideoPostprocessHost:
 
             raw_path = work_directory / "relayvsr-x2.mp4"
             try:
+                enforce_upscale_gpu_limits(
+                    {
+                        "width": source_probe["width"],
+                        "height": source_probe["height"],
+                        "durationSeconds": expected_duration,
+                        "frameCount": expected_frames,
+                    },
+                    target,
+                )
                 await self._upscale(
                     tela=tela,
                     interpolated=interpolated_path,
@@ -1145,6 +1208,123 @@ class VideoPostprocessHost:
                         path.unlink()
                 raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "无法发布视频后处理输出") from exc
             return _video_media_value(names[0], ctx.run_id), _video_media_value(names[1], ctx.run_id)
+        finally:
+            shutil.rmtree(work_directory, ignore_errors=True)
+
+    async def execute_upscale(
+        self,
+        ctx: ProviderContext,
+        *,
+        target_width: int | None = None,
+        target_height: int | None = None,
+        keep_audio: bool = True,
+        gpu_limits: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Direct RelayVSR x2 upscale entrypoint for `core.tela` (`role='upscale'`) without `core.code`."""
+        settings, tela = await self._load_settings()
+        if not settings.get("ffprobePath"):
+            fallback_ffprobe = os.environ.get("FFPROBE_PATH") or shutil.which("ffprobe") or ""
+            if fallback_ffprobe:
+                settings = {**settings, "ffprobePath": fallback_ffprobe}
+        if self._artifacts_root is None:
+            raise ApiError(503, "ARTIFACTS_UNAVAILABLE", "运行归档目录未配置")
+        artifacts_root = self._artifacts_root.resolve()
+        run_dir = (artifacts_root / str(ctx.run_id)).resolve()
+        if not run_dir.is_relative_to(artifacts_root):
+            raise ApiError(500, "ARTIFACTS_UNAVAILABLE", "运行归档目录越界")
+        source = self._resolve_source(ctx, run_dir)
+
+        readiness = await inspect_video_postproc(settings, tela, version_prober=self._version_prober)
+        self._assert_stage_ready("upscale", settings, tela, readiness)
+
+        ffprobe = str(settings["ffprobePath"])
+        ffmpeg = self._ffmpeg_for(ffprobe)
+        timeout_seconds = float(settings.get("timeoutSeconds") or 3600)
+        output_spec: dict[str, Any] = {"keepAudio": keep_audio}
+        if target_width is not None or target_height is not None:
+            output_spec["width"] = target_width
+            output_spec["height"] = target_height
+
+        slot = sha256(json.dumps([ctx.step_id, ctx.item_key], ensure_ascii=False).encode("utf-8")).hexdigest()[:24]
+        work_root = run_dir / "video-postproc"
+        work_root.mkdir(parents=True, exist_ok=True)
+        work_directory = Path(tempfile.mkdtemp(prefix=f"{slot}-", dir=str(work_root)))
+        try:
+            input_path = work_directory / "input.mp4"
+            shutil.copyfile(source, input_path)
+            source_probe = await self._probe(ffprobe, input_path, timeout_seconds=timeout_seconds, cancel_event=ctx.cancel_event)
+            target = resolve_video_postproc_target(source_probe["width"], source_probe["height"], output_spec)
+            enforce_upscale_gpu_limits(source_probe, target, limits=gpu_limits)
+
+            stage2_input = input_path
+            if not keep_audio and source_probe["hasAudio"]:
+                stage2_input = work_directory / "stripped.mp4"
+                await self._strip_audio(
+                    ffmpeg=ffmpeg,
+                    source=input_path,
+                    destination=stage2_input,
+                    timeout_seconds=timeout_seconds,
+                    cancel_event=ctx.cancel_event,
+                )
+            raw_path = work_directory / "relayvsr-x2.mp4"
+            await self._upscale(
+                tela=tela,
+                interpolated=stage2_input,
+                raw=raw_path,
+                timeout_seconds=timeout_seconds,
+                cancel_event=ctx.cancel_event,
+                ffmpeg=ffmpeg,
+                duration_seconds=source_probe["durationSeconds"],
+                has_audio=bool(keep_audio and source_probe["hasAudio"]),
+            )
+            self._assert_output_file(raw_path, work_directory)
+            raw_probe = await self._probe(ffprobe, raw_path, timeout_seconds=timeout_seconds, cancel_event=ctx.cancel_event)
+            upscaled_path = work_directory / UPSCALED_NAME
+            if raw_probe["width"] == target["width"] and raw_probe["height"] == target["height"]:
+                raw_path.replace(upscaled_path)
+            else:
+                await self._resize(
+                    ffmpeg=ffmpeg,
+                    source=raw_path,
+                    destination=upscaled_path,
+                    width=target["width"],
+                    height=target["height"],
+                    has_audio=bool(raw_probe["hasAudio"]),
+                    timeout_seconds=timeout_seconds,
+                    cancel_event=ctx.cancel_event,
+                )
+            await self._validate_output(
+                ffprobe=ffprobe,
+                path=upscaled_path,
+                work_directory=work_directory,
+                width=target["width"],
+                height=target["height"],
+                fps=source_probe["fps"],
+                expected_frames=source_probe["frameCount"],
+                expected_duration=source_probe["durationSeconds"],
+                source_has_audio=source_probe["hasAudio"],
+                keep_audio=keep_audio,
+                timeout_seconds=timeout_seconds,
+                cancel_event=ctx.cancel_event,
+                max_frame_delta=4,
+            )
+            base = f"tela-upscale-{_safe_name(ctx.step_id)}-{slot}"
+            media_dir = run_dir / "outputs" / "media"
+            media_dir.mkdir(parents=True, exist_ok=True)
+            archived: list[Path] = []
+            try:
+                name = f"{base}-upscaled.mp4"
+                destination = media_dir / name
+                self._publish(upscaled_path, destination)
+                archived.append(destination)
+                provenance = self._write_provenance(ctx, source, destination)
+                archived.append(provenance)
+            except OSError as exc:
+                for path in archived:
+                    with contextlib.suppress(OSError):
+                        path.unlink()
+                raise ApiError(502, "VIDEO_POSTPROC_OUTPUT_INVALID", "无法发布视频超分输出") from exc
+            return _video_media_value(name, ctx.run_id)
         finally:
             shutil.rmtree(work_directory, ignore_errors=True)
 
