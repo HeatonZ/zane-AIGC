@@ -38,6 +38,12 @@ export function normalizeMpOption(value, fallback = "1") {
   return ["1", "2", "4"].includes(raw) ? raw : fallback;
 }
 
+export function normalizeImageProvider(value, fallback = "gpt") {
+  const raw = String(value ?? "").trim().toLowerCase();
+  if (raw === "gpt" || raw === "local" || raw === "auto") return raw;
+  return fallback;
+}
+
 export function normalizeBool(value, fallback = false) {
   if (value === undefined || value === null || value === "") return fallback;
   if (typeof value === "boolean") return value;
@@ -220,6 +226,7 @@ export function createEmptySeries(series) {
     symbolic_prop_mode: false,
     ratio: "9:16 (Portrait Widescreen)",
     image_mp: "1",
+    image_provider: "gpt",
     voice: DEFAULT_AUDIOCPP_VOICE_DESCRIPTION,
     voice_instruct: DEFAULT_VOICE_INSTRUCT,
     voice_reference: [],
@@ -277,6 +284,7 @@ export function createEmptyStory(series, episodeNo) {
     symbolic_prop_mode: null,
     ratio: "",
     image_mp: "",
+    image_provider: "",
     voice: "",
     voice_instruct: "",
     voice_reference: [],
@@ -579,6 +587,7 @@ export function resolveInheritedContext(seriesDoc, storyDoc, inputs = {}) {
     inherit_prev_frame: pickBool("inherit_prev_frame", false),
     ratio: normalizeRatioOption(pickStr("ratio", "9:16 (Portrait Widescreen)")),
     image_mp: normalizeMpOption(pickStr("image_mp", "1")),
+    image_provider: normalizeImageProvider(pickStr("image_provider", "gpt"), "gpt"),
     voice: pickStr("voice", DEFAULT_AUDIOCPP_VOICE_DESCRIPTION),
     voice_instruct: pickStr("voice_instruct", DEFAULT_VOICE_INSTRUCT),
     voice_reference: voiceReference,
@@ -661,6 +670,7 @@ export async function syncSeriesSummary(framework, seriesDoc, log) {
       style_preset: seriesDoc.style_preset,
       image_style: seriesDoc.image_style,
       ratio: seriesDoc.ratio,
+      image_provider: normalizeImageProvider(seriesDoc.image_provider, "gpt"),
       voice: seriesDoc.voice,
       symbolic_prop_mode: Boolean(seriesDoc.symbolic_prop_mode),
       inherit_prev_frame: Boolean(seriesDoc.inherit_prev_frame),

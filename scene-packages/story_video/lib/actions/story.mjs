@@ -18,6 +18,7 @@ import {
   normalizeBool,
   normalizeExportBackend,
   normalizeExportBackendFallback,
+  normalizeImageProvider,
   normalizeMpOption,
   normalizeRatioOption,
   normalizeVoxSpec,
@@ -85,6 +86,9 @@ function applyStoryFields(doc, seriesDoc, inputs) {
   }
   if (inputs.image_mp !== undefined && String(inputs.image_mp).trim()) {
     doc.image_mp = normalizeMpOption(inputs.image_mp);
+  }
+  if (inputs.image_provider !== undefined && String(inputs.image_provider).trim()) {
+    doc.image_provider = normalizeImageProvider(inputs.image_provider);
   }
   if (inputs.voice !== undefined && String(inputs.voice).trim()) doc.voice = String(inputs.voice).trim();
   if (inputs.voice_instruct !== undefined && String(inputs.voice_instruct).trim()) {

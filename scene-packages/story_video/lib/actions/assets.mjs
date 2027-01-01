@@ -54,6 +54,7 @@ export async function generateAssets({ framework, inputs = {}, log }) {
   const generatedScenes = [];
   const generatedProps = [];
   const runIds = [];
+  const imageProviders = [];
 
   if (charPrompt) {
     const assetName = String(inputs.asset_name || "主角定妆参考图").trim();
@@ -65,7 +66,7 @@ export async function generateAssets({ framework, inputs = {}, log }) {
     });
     const res = await runImageScene(framework, {
       inputValues: {
-        provider: "auto",
+        provider: ctx.image_provider,
         prompt,
         ratio: ctx.ratio,
         mp: ctx.image_mp,
@@ -76,6 +77,7 @@ export async function generateAssets({ framework, inputs = {}, log }) {
     const ref = toCompactAssetRef(res.media[0], assetName);
     if (ref) generatedChars.push(ref);
     runIds.push(res.runId);
+    imageProviders.push(res.imageProvider);
   }
 
   if (scenePrompt) {
@@ -88,7 +90,7 @@ export async function generateAssets({ framework, inputs = {}, log }) {
     });
     const res = await runImageScene(framework, {
       inputValues: {
-        provider: "auto",
+        provider: ctx.image_provider,
         prompt,
         ratio: ctx.ratio,
         mp: ctx.image_mp,
@@ -99,6 +101,7 @@ export async function generateAssets({ framework, inputs = {}, log }) {
     const ref = toCompactAssetRef(res.media[0], assetName);
     if (ref) generatedScenes.push(ref);
     runIds.push(res.runId);
+    imageProviders.push(res.imageProvider);
   }
 
   if (propPrompt) {
@@ -111,7 +114,7 @@ export async function generateAssets({ framework, inputs = {}, log }) {
     });
     const res = await runImageScene(framework, {
       inputValues: {
-        provider: "auto",
+        provider: ctx.image_provider,
         prompt,
         ratio: ctx.ratio,
         mp: ctx.image_mp,
@@ -122,6 +125,7 @@ export async function generateAssets({ framework, inputs = {}, log }) {
     const ref = toCompactAssetRef(res.media[0], propName);
     if (ref) generatedProps.push(ref);
     runIds.push(res.runId);
+    imageProviders.push(res.imageProvider);
   }
 
   const targetKey = saveScope === "story" ? storyStoreKey(series, episodeNo) : seriesStoreKey(series);
@@ -167,6 +171,9 @@ export async function generateAssets({ framework, inputs = {}, log }) {
         mode: "visual_assets",
         assetCount: assets.length,
         saveScope,
+        requestedImageProvider: ctx.image_provider,
+        imageProvider: imageProviders[imageProviders.length - 1] || ctx.image_provider,
+        imageProviders,
         visualVerified: false,
       },
       message: `已生成 ${assets.length} 张参考资产并沉淀至${saveScope === "series" ? "系列全局" : "当前故事"}库。`,

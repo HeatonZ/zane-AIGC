@@ -13,6 +13,7 @@ import {
   normalizeBool,
   normalizeExportBackend,
   normalizeExportBackendFallback,
+  normalizeImageProvider,
   normalizeMpOption,
   normalizeRatioOption,
   safeId,
@@ -64,6 +65,9 @@ function applySeriesFields(doc, inputs) {
   }
   if (inputs.image_mp !== undefined && String(inputs.image_mp).trim()) {
     doc.image_mp = normalizeMpOption(inputs.image_mp);
+  }
+  if (inputs.image_provider !== undefined && String(inputs.image_provider).trim()) {
+    doc.image_provider = normalizeImageProvider(inputs.image_provider);
   }
   if (inputs.voice !== undefined && String(inputs.voice).trim()) {
     doc.voice = String(inputs.voice).trim();
@@ -176,6 +180,7 @@ export async function createSeries({ framework, inputs = {}, log }) {
       stylePreset: doc.style_preset,
       imageStyle: doc.image_style,
       ratio: doc.ratio,
+      imageProvider: normalizeImageProvider(doc.image_provider, "gpt"),
       voice: doc.voice,
       symbolicPropMode: Boolean(doc.symbolic_prop_mode),
       inheritPrevFrame: Boolean(doc.inherit_prev_frame),
@@ -211,6 +216,7 @@ export async function updateSeries({ framework, inputs = {}, log }) {
       stylePreset: doc.style_preset,
       imageStyle: doc.image_style,
       ratio: doc.ratio,
+      imageProvider: normalizeImageProvider(doc.image_provider, "gpt"),
       voice: doc.voice,
       symbolicPropMode: Boolean(doc.symbolic_prop_mode),
       inheritPrevFrame: Boolean(doc.inherit_prev_frame),
