@@ -1,7 +1,8 @@
-"""One-shot detached restart handoff helper.
+"""One-shot background restart handoff helper.
 
 Waits for the outgoing RuntimeHost process PID to exit (releasing listening ports
-and PostgreSQL writer locks), then launches the replacement command detached.
+and PostgreSQL writer locks), then launches the replacement command in the
+background with no console window and no inherited stdio.
 """
 from __future__ import annotations
 
@@ -69,7 +70,7 @@ def wait_for_pid(pid: int, timeout_seconds: float = 30.0) -> bool:
 
 
 def spawn_detached(command: Sequence[str], *, cwd: Path) -> int:
-    """Launch ``command`` detached with no inherited stdio or console window."""
+    """Launch ``command`` in the background with no inherited stdio or console window."""
     kwargs: dict[str, object] = {
         "cwd": str(cwd),
         "stdin": subprocess.DEVNULL,
@@ -77,9 +78,12 @@ def spawn_detached(command: Sequence[str], *, cwd: Path) -> int:
         "stderr": subprocess.DEVNULL,
     }
     if os.name == "nt":
+        # Never use DETACHED_PROCESS here: the venv ``python.exe`` is a launcher stub
+        # that re-execs the base interpreter, and a console-less stub spawns its child
+        # in a brand new *visible* console (popup black window). Hiding the console
+        # with CREATE_NO_WINDOW keeps the whole chain windowless.
         kwargs["creationflags"] = (
-            subprocess.DETACHED_PROCESS
-            | subprocess.CREATE_NEW_PROCESS_GROUP
+            subprocess.CREATE_NEW_PROCESS_GROUP
             | getattr(subprocess, "CREATE_NO_WINDOW", 0)
         )
     else:
@@ -95,7 +99,7 @@ def spawn_restart_handoff(
     cwd: Path,
     timeout_seconds: float = 30.0,
 ) -> int:
-    """Spawn a detached one-shot helper that waits for ``wait_pid`` then runs ``command``."""
+    """Spawn a background one-shot helper that waits for ``wait_pid`` then runs ``command``."""
     helper_cmd = [
         sys.executable,
         "-B",
