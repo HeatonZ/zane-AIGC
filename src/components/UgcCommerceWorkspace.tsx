@@ -44,8 +44,10 @@ interface ProductSummary {
   productId: string;
   name: string;
   brand?: string;
-  category?: string;
   appearanceLock?: string;
+  negativeConstraints?: string;
+  featureChecklist?: string[];
+  category?: string;
   sellingPoints?: string[];
   refCount?: number;
   primaryImagePreview?: string;
@@ -68,6 +70,8 @@ interface ProductDoc {
   brand?: string;
   category?: string;
   appearanceLock?: string;
+  negativeConstraints?: string;
+  featureChecklist?: string[];
   sellingPoints?: string[];
   referenceImages?: Array<MediaLike | string>;
   anchorTakes?: Array<{
@@ -95,6 +99,7 @@ interface VideoSummary {
   ratio?: string;
   targetSeconds?: number;
   plannedSeconds?: number;
+  mergedDurationSeconds?: number | null;
   clipCount?: number;
   keyframeCount?: number;
   completedClipCount?: number;
@@ -119,6 +124,15 @@ interface ClipDoc {
     takeId: string;
     image?: MediaLike | string;
     prompt?: string;
+    qaCheck?: {
+      passed?: boolean;
+      mode?: string;
+      attempts?: number;
+      checklist?: string[];
+      items?: Array<{ feature: string; passed: boolean; note?: string }>;
+      issues?: string[];
+      checkedAt?: string;
+    } | null;
     generationInput?: GenerationInputMeta;
     createdAt?: string;
   }>;
@@ -195,6 +209,8 @@ interface VideoDoc {
   mergedFile?: MediaLike | string | null;
   mergedClips?: string[];
   mergedAt?: string | null;
+  mergedDurationSeconds?: number | null;
+  mergedQc?: { probe?: { durationSec?: number } } | null;
   mergedUpscaled?: {
     mode?: "both" | "upscale" | "interpolate";
     isUpscaled?: boolean;
@@ -346,6 +362,8 @@ export function UgcCommerceWorkspace({
   const [localNotice, setLocalNotice] = useState("");
   const [localError, setLocalError] = useState("");
   const [actionBusy, setActionBusy] = useState("");
+  const [savingAction, setSavingAction] = useState("");
+  const [mergedVideoDuration, setMergedVideoDuration] = useState<number | null>(null);
   const [batchClipStates, setBatchClipStates] = useState<Record<string, { status: "queued" | "running" | "retrying" | "done" | "failed"; error?: string }>>({});
   // Selections
   const [creatorSearch, setCreatorSearch] = useState("");
@@ -379,6 +397,8 @@ export function UgcCommerceWorkspace({
   const [pBrand, setPBrand] = useState("");
   const [pCategory, setPCategory] = useState("");
   const [pLock, setPLock] = useState("");
+  const [pNegativeConstraints, setPNegativeConstraints] = useState("");
+  const [pFeatureChecklist, setPFeatureChecklist] = useState("");
   const [pSellingPoints, setPSellingPoints] = useState("");
   const [pImageUploads, setPImageUploads] = useState<unknown[]>([]);
   const [pAnchorNotes, setPAnchorNotes] = useState("");
@@ -425,6 +445,8 @@ export function UgcCommerceWorkspace({
   const [expandedRunId, setExpandedRunId] = useState("");
   const batchRunningRef = useRef(false);
   const batchInitialCountsRef = useRef<Record<string, number>>({});
+  const videoLoadSeqRef = useRef(0);
+
   const creatorsList = useMemo(() => {
     const entries = Object.entries(summary.creators || {});
     entries.sort((a, b) => String(b[1]?.updatedAt || "").localeCompare(String(a[1]?.updatedAt || "")));
@@ -478,11 +500,10 @@ export function UgcCommerceWorkspace({
   useEffect(() => {
     void refreshSummary();
   }, [refreshSummary]);
-
   // Load selected creator full doc
   useEffect(() => {
+    setCreatorDoc(null);
     if (!selectedCreatorKey || creatingCreator) {
-      setCreatorDoc(null);
       return;
     }
     let alive = true;
@@ -503,11 +524,12 @@ export function UgcCommerceWorkspace({
     }).catch(() => { /* ignore */ });
     return () => { alive = false; };
   }, [selectedCreatorKey, creatingCreator, readState]);
-
   // Load selected product full doc & pick default video
   useEffect(() => {
+    // 切换商品时立刻清空旧商品预览与勾选状态，彻底避免短暂闪现上一个商品的图。
+    setProductDoc(null);
+    setSelectedAnchorIds([]);
     if (!selectedProductKey || creatingProduct) {
-      setProductDoc(null);
       return;
     }
     let alive = true;
@@ -521,13 +543,14 @@ export function UgcCommerceWorkspace({
         setPBrand(doc.brand || "");
         setPCategory(doc.category || "");
         setPLock(doc.appearanceLock || "");
+        setPNegativeConstraints(doc.negativeConstraints || "");
+        setPFeatureChecklist((doc.featureChecklist || []).join("\n"));
         setPSellingPoints((doc.sellingPoints || []).join("\n"));
         setPImageUploads([]);
       }
     }).catch(() => { /* ignore */ });
     return () => { alive = false; };
   }, [selectedProductKey, creatingProduct, readState]);
-
   useEffect(() => {
     if (!productVideos.length) {
       setSelectedVideoKey("");
@@ -538,12 +561,15 @@ export function UgcCommerceWorkspace({
 
   // Load selected video full doc
   const reloadVideoDoc = useCallback(async (vKey: string) => {
+    const seq = ++videoLoadSeqRef.current;
     if (!vKey) {
       setVideoDoc(null);
+      setMergedVideoDuration(null);
       return;
     }
     try {
       const res = await readState<VideoDoc>(vKey);
+      if (seq !== videoLoadSeqRef.current) return;
       const doc = res.value;
       setVideoDoc(doc);
       if (doc) {
@@ -635,10 +661,11 @@ export function UgcCommerceWorkspace({
       }
     } catch { /* ignore */ }
   }, [readState]);
-
   useEffect(() => {
     setBatchClipStates({});
     batchInitialCountsRef.current = {};
+    setVideoDoc(null);
+    setMergedVideoDuration(null);
   }, [selectedVideoKey]);
 
   useEffect(() => {
@@ -652,9 +679,21 @@ export function UgcCommerceWorkspace({
   const isBusy = busy || Boolean(actionBusy);
 
   async function exec(action: string, inputValues: Record<string, unknown>, label: string, after?: () => Promise<void> | void) {
+    const fastSaveActions = new Set([
+      "upsert_creator", "select_creator_anchor", "delete_creator",
+      "upsert_product", "lock_product_image", "delete_product",
+      "create_video", "update_video", "delete_video",
+      "select_keyframe_take", "select_take",
+      "manage_bgm", "manage_subtitles",
+    ]);
+    const isFastSave = fastSaveActions.has(action);
     setLocalError("");
     setLocalNotice("");
-    setActionBusy(label);
+    if (isFastSave) {
+      setSavingAction(label);
+    } else {
+      setActionBusy(label);
+    }
     try {
       const ok = await runAction(action, inputValues, label);
       if (ok) {
@@ -663,24 +702,34 @@ export function UgcCommerceWorkspace({
           setBatchClipStates(prev => (prev[doneCid] ? { ...prev, [doneCid]: { status: "done" } } : prev));
         }
         setLocalNotice(`${label}已完成`);
-        await refreshSummary();
-        if (selectedCreatorKey && !creatingCreator) {
-          const r = await readState<CreatorDoc>(selectedCreatorKey).catch(() => null);
-          if (r?.value) setCreatorDoc(r.value);
+        const tasks: Array<Promise<unknown>> = [refreshSummary()];
+        const needCreator = !isFastSave || action.includes("creator");
+        const needProduct = !isFastSave || action.includes("product");
+        const needVideo = !isFastSave || action.includes("video") || action.includes("subtitles") || action.includes("bgm") || action.includes("take");
+        if (needCreator && selectedCreatorKey && !creatingCreator) {
+          tasks.push(
+            readState<CreatorDoc>(selectedCreatorKey).then(r => { if (r?.value) setCreatorDoc(r.value); }).catch(() => undefined),
+          );
         }
-        if (selectedProductKey && !creatingProduct) {
-          const r = await readState<ProductDoc>(selectedProductKey).catch(() => null);
-          if (r?.value) setProductDoc(r.value);
+        if (needProduct && selectedProductKey && !creatingProduct) {
+          tasks.push(
+            readState<ProductDoc>(selectedProductKey).then(r => { if (r?.value) setProductDoc(r.value); }).catch(() => undefined),
+          );
         }
-        if (selectedVideoKey && !creatingVideo) {
-          await reloadVideoDoc(selectedVideoKey);
+        if (needVideo && selectedVideoKey && !creatingVideo) {
+          tasks.push(reloadVideoDoc(selectedVideoKey));
         }
+        await Promise.all(tasks);
         if (after) await after();
       }
     } catch (e) {
       setLocalError((e as Error).message || `${label}失败`);
     } finally {
-      setActionBusy("");
+      if (isFastSave) {
+        setSavingAction("");
+      } else {
+        setActionBusy("");
+      }
     }
   }
 
@@ -894,8 +943,9 @@ export function UgcCommerceWorkspace({
     setPBrand("");
     setPCategory("");
     setPLock("");
+    setPNegativeConstraints("");
+    setPFeatureChecklist("");
     setPSellingPoints("");
-    setPImageUploads([]);
   }
 
   function openNewVideo() {
@@ -993,7 +1043,7 @@ export function UgcCommerceWorkspace({
           {accountBar}
         </div>
       </header>
-      {(actionBusy || localNotice || localError || pendingReceipts.length > 0) && (
+      {(actionBusy || savingAction || localNotice || localError || pendingReceipts.length > 0) && (
         <div className="ugc-status-bar">
           {pendingReceipts.map(item => (
             <div key={`${item.packageId}:${item.operation}:${item.runId}`} className="ugc-banner" style={{ background: "rgba(245,158,11,0.16)", borderColor: "rgba(245,158,11,0.45)", color: "#fde68a" }}>
@@ -1022,6 +1072,7 @@ export function UgcCommerceWorkspace({
             </div>
           ))}
           {actionBusy && <div className="ugc-banner is-info">正在执行：{actionBusy}…</div>}
+          {savingAction && <div className="ugc-banner is-info">正在保存：{savingAction}…</div>}
           {localNotice && <div className="ugc-banner is-good"><span>{localNotice}</span><button type="button" className="ugc-btn ugc-btn-sm" onClick={() => setLocalNotice("")}>关闭</button></div>}
           {localError && <div className="ugc-banner is-bad"><span>{localError}（失败不扣费）</span><button type="button" className="ugc-btn ugc-btn-sm" onClick={() => setLocalError("")}>关闭</button></div>}
         </div>
@@ -1334,12 +1385,20 @@ export function UgcCommerceWorkspace({
                     <input className="ugc-input" value={pBrand} onChange={e => setPBrand(e.target.value)} placeholder="例如：GlowLab" />
                   </div>
                   <div className="ugc-field">
-                    <label>类目（可选）</label>
                     <input className="ugc-input" value={pCategory} onChange={e => setPCategory(e.target.value)} placeholder="例如：护肤精华" />
                   </div>
+                    <label>类目（可选）</label>
                   <div className="ugc-field is-full">
                     <label>外观硬约束（瓶身形状、配色、Logo、材质等不可跑偏细节）</label>
                     <textarea className="ugc-textarea" value={pLock} onChange={e => setPLock(e.target.value)} placeholder="例如：30ml 琥珀色玻璃滴管瓶，白色极简标签印黑色 GlowLab 字样，黑色橡胶滴管头" />
+                  </div>
+                  <div className="ugc-field is-full">
+                    <label>商品细节负面约束（严禁出现的元素，将强制写入商品锁定并全程生效）</label>
+                    <textarea className="ugc-textarea" value={pNegativeConstraints} onChange={e => setPNegativeConstraints(e.target.value)} placeholder="例如：无可见刀片；刻度只要横线不要水滴图标；严禁出现多余英文商标或塑料反光" />
+                  </div>
+                  <div className="ugc-field is-full">
+                    <label>首帧商品关键特征核对清单（可选，每行一条；留空时自动从外观硬约束与负面约束提取）</label>
+                    <textarea className="ugc-textarea" value={pFeatureChecklist} onChange={e => setPFeatureChecklist(e.target.value)} placeholder={"无可见刀片\n刻度线仅为简洁横线\n瓶身磨砂浅米色无水印"} />
                   </div>
                   <div className="ugc-field is-full">
                     <label>核心卖点（每行一条）</label>
@@ -1356,13 +1415,15 @@ export function UgcCommerceWorkspace({
                   <button
                     type="button"
                     className="ugc-btn ugc-btn-primary"
-                    disabled={isBusy || !pId.trim()}
+                    disabled={isBusy || Boolean(savingAction) || !pId.trim()}
                     onClick={() => void exec("upsert_product", {
                       product_id: pId.trim(),
                       product_name: pName.trim() || pId.trim(),
                       brand: pBrand.trim(),
                       category: pCategory.trim(),
                       appearance_lock: pLock.trim(),
+                      negative_constraints: pNegativeConstraints.trim(),
+                      feature_checklist: pFeatureChecklist.split("\n").map(s => s.trim()).filter(Boolean),
                       selling_points: pSellingPoints.split("\n").map(s => s.trim()).filter(Boolean),
                       ...(pImageUploads.length ? { product_images: pImageUploads } : {}),
                     }, "保存商品档案", () => {
@@ -1371,7 +1432,7 @@ export function UgcCommerceWorkspace({
                       setPImageUploads([]);
                     })}
                   >
-                    保存商品档案
+                    {savingAction === "保存商品档案" ? "保存中…" : "保存商品档案"}
                   </button>
                 </div>
               </section>
@@ -1393,6 +1454,11 @@ export function UgcCommerceWorkspace({
                         <p className="ugc-card-sub">
                           {[selectedProductSummary.brand, selectedProductSummary.category, selectedProductSummary.appearanceLock].filter(Boolean).join(" · ") || selectedProductSummary.productId}
                         </p>
+                        {(productDoc?.negativeConstraints || selectedProductSummary.negativeConstraints) && (
+                          <p className="ugc-card-sub" style={{ color: "#fca5a5", marginTop: 2 }}>
+                            负面禁忌：{productDoc?.negativeConstraints || selectedProductSummary.negativeConstraints}
+                          </p>
+                        )}
                       </div>
                     </div>
                     <div className="ugc-actions">
@@ -1835,16 +1901,33 @@ export function UgcCommerceWorkspace({
                           {/* 成片预览与下载 */}
                           {mediaUrl(videoDoc.mergedFile) && (() => {
                             const plannedSec = Math.round((videoDoc.clipOrder || []).reduce((s, cid) => s + Number(videoDoc.clips?.[cid]?.durationSeconds || 0), 0) * 10) / 10;
-                            const actualSec = plannedSec > 0 ? plannedSec : Number(videoDoc.targetSeconds || 0);
+                            const realSec = mergedVideoDuration
+                              || Number(videoDoc.mergedDurationSeconds || 0)
+                              || Number(videoDoc.mergedQc?.probe?.durationSec || 0)
+                              || plannedSec
+                              || Number(videoDoc.targetSeconds || 0);
+                            const displaySec = Math.round(realSec);
+                            const showPlannedDiff = plannedSec > 0 && Math.abs(realSec - plannedSec) >= 0.8;
                             return (
                             <div className="ugc-merged-box">
-                              <video src={mediaUrl(videoDoc.mergedFile)} controls playsInline preload="metadata" />
+                              <video
+                                src={mediaUrl(videoDoc.mergedFile)}
+                                controls
+                                playsInline
+                                preload="metadata"
+                                onLoadedMetadata={e => {
+                                  const d = e.currentTarget.duration;
+                                  if (Number.isFinite(d) && d > 0) {
+                                    setMergedVideoDuration(Math.round(d * 10) / 10);
+                                  }
+                                }}
+                              />
                               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                                <div style={{ fontSize: 15, fontWeight: 700 }}>{actualSec ? `${actualSec} 秒成片已合成` : "成片已合成"}</div>
+                                <div style={{ fontSize: 15, fontWeight: 700 }}>{displaySec ? `${displaySec} 秒成片已合成` : "成片已合成"}</div>
                                 <div className="ugc-card-sub">
-                                  合成时间：{formatTime(videoDoc.mergedAt)} · 镜头数：{(videoDoc.mergedClips || []).length}
+                                  合成时间：{formatTime(videoDoc.mergedAt)} · 镜头数：{(videoDoc.mergedClips || []).length}{showPlannedDiff ? ` · 计划 ${plannedSec} 秒 / 实测 ${Math.round(realSec * 10) / 10} 秒` : ""}
                                 </div>
-                                <div className="ugc-item-tags">
+                                <div className="ugc-tags">
                                   {videoDoc.mergedResolution?.label && (
                                     <span className="ugc-tag is-accent">
                                       {videoDoc.mergedResolution.label} · {videoDoc.mergedResolution.width}×{videoDoc.mergedResolution.height}
@@ -2215,6 +2298,38 @@ export function UgcCommerceWorkspace({
                                         {kfUrl ? <img src={kfUrl} alt={`${cid} 首帧`} /> : <div className="ugc-empty" style={{ padding: 12 }}>未生首帧</div>}
                                         {vidUrl ? <video src={vidUrl} controls playsInline preload="metadata" /> : <div className="ugc-empty" style={{ padding: 12 }}>未出片</div>}
                                       </div>
+                                      {activeKf?.qaCheck && (activeKf.qaCheck.items?.length || activeKf.qaCheck.issues?.length) ? (
+                                        <details style={{ fontSize: 12, margin: "4px 0", padding: "6px 8px", borderRadius: 8, background: activeKf.qaCheck.passed !== false ? "rgba(34,197,94,0.08)" : "rgba(239,68,68,0.12)", border: `1px solid ${activeKf.qaCheck.passed !== false ? "rgba(34,197,94,0.3)" : "rgba(239,68,68,0.4)"}` }}>
+                                          <summary style={{ cursor: "pointer", fontWeight: 600, color: activeKf.qaCheck.passed !== false ? "#86efac" : "#fca5a5" }}>
+                                            首帧商品核对清单：{activeKf.qaCheck.passed !== false ? "已通过" : `未通过（${activeKf.qaCheck.issues?.length || 1} 项）`}
+                                            {activeKf.qaCheck.attempts && activeKf.qaCheck.attempts > 1 ? ` · 自动重抽 ${activeKf.qaCheck.attempts - 1} 次` : ""}
+                                            {activeKf.qaCheck.items?.length ? `（${activeKf.qaCheck.items.length} 项）` : ""}
+                                          </summary>
+                                          <ul style={{ margin: "6px 0 0 16px", padding: 0, display: "flex", flexDirection: "column", gap: 3 }}>
+                                            {(activeKf.qaCheck.items || []).map((item, idx) => (
+                                              <li key={idx} style={{ color: item.passed ? "#cbd5e1" : "#fca5a5" }}>
+                                                {item.passed ? "✓" : "✗"} {item.feature}{item.note ? `（${item.note}）` : ""}
+                                              </li>
+                                            ))}
+                                          </ul>
+                                          {activeKf.qaCheck.passed === false && (
+                                            <button
+                                              type="button"
+                                              className="ugc-btn ugc-btn-sm"
+                                              style={{ marginTop: 6 }}
+                                              disabled={isBusy}
+                                              onClick={() => void exec("generate_keyframe", {
+                                                product_id: videoDoc.productId,
+                                                video_no: videoDoc.videoNo,
+                                                clip_id: cid,
+                                                director_notes: `必须修正以下商品特征问题：${(activeKf.qaCheck?.issues || []).join("；")}`,
+                                              }, `修正重抽 ${cid} 首帧`)}
+                                            >
+                                              按核对问题重抽首帧
+                                            </button>
+                                          )}
+                                        </details>
+                                      ) : null}
                                       <div className="ugc-actions">
                                         <button
                                           type="button"

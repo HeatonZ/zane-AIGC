@@ -36,9 +36,16 @@ export async function upsertProduct({ framework, inputs, log }) {
 
   if (inputs.product_name) product.name = String(inputs.product_name).trim();
   if (inputs.brand !== undefined) product.brand = String(inputs.brand || "").trim();
-  if (inputs.category !== undefined) product.category = String(inputs.category || "").trim();
   if (inputs.appearance_lock !== undefined) {
     product.appearanceLock = String(inputs.appearance_lock || "").trim();
+  }
+  if (inputs.negative_constraints !== undefined) {
+    product.negativeConstraints = String(inputs.negative_constraints || "").trim();
+  }
+  if (inputs.feature_checklist !== undefined) {
+    product.featureChecklist = parseJsonArray(inputs.feature_checklist, "feature_checklist")
+      .map((item) => String(item || "").trim())
+      .filter(Boolean);
   }
   if (inputs.selling_points !== undefined) {
     product.sellingPoints = parseJsonArray(inputs.selling_points, "selling_points")
@@ -166,6 +173,14 @@ export async function generateProductAnchor({ framework, inputs, log }) {
   if (inputs.appearance_lock !== undefined && String(inputs.appearance_lock).trim()) {
     product.appearanceLock = String(inputs.appearance_lock).trim();
   }
+  if (inputs.negative_constraints !== undefined && String(inputs.negative_constraints).trim()) {
+    product.negativeConstraints = String(inputs.negative_constraints).trim();
+  }
+  if (inputs.feature_checklist !== undefined) {
+    product.featureChecklist = parseJsonArray(inputs.feature_checklist, "feature_checklist")
+      .map((item) => String(item || "").trim())
+      .filter(Boolean);
+  }
 
   const rawAngles = inputs.angles !== undefined
     ? (Array.isArray(inputs.angles)
@@ -234,9 +249,6 @@ export async function generateProductAnchor({ framework, inputs, log }) {
       image: generatedImage,
       angle: angle || "default",
       angleLabel: anglePreset?.label || "标准视角",
-      source: "generated",
-      prompt,
-      sceneRunId: imgRes.runId,
       generationInput: {
         model: "image_generation",
         prompt,
@@ -245,9 +257,9 @@ export async function generateProductAnchor({ framework, inputs, log }) {
           ratio: dims.ratio,
           mp: imageMp,
           angle: angle || "default",
+          ...(product.negativeConstraints ? { negativeConstraints: product.negativeConstraints } : {}),
         },
       },
-      createdAt: new Date().toISOString(),
     };
     product.anchorTakes.push(take);
     createdTakes.push(take);

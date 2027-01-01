@@ -152,6 +152,38 @@ export function normalizeRefWeight(raw) {
   return "high";
 }
 
+export function formatProductNegativeConstraints(product) {
+  const neg = String(product?.negativeConstraints || "").trim();
+  if (!neg) return "";
+  return `【商品细节负面硬约束（最高优先级，严禁违反）】${neg}。以上禁忌细节在画面中绝对不允许出现，一旦出现视为废片，必须 100% 规避！`;
+}
+
+export function deriveProductFeatureChecklist(product) {
+  const items = [];
+  const seen = new Set();
+  const push = (raw, prefix = "") => {
+    const clean = String(raw || "").trim();
+    if (!clean) return;
+    const text = prefix ? `${prefix}${clean}` : clean;
+    if (seen.has(text)) return;
+    seen.add(text);
+    items.push(text);
+  };
+  if (Array.isArray(product?.featureChecklist)) {
+    for (const item of product.featureChecklist) push(item);
+  }
+  const lockParts = String(product?.appearanceLock || "")
+    .split(/[；;。\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const part of lockParts) push(part, "外观锁定：");
+  const negParts = String(product?.negativeConstraints || "")
+    .split(/[；;。\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  for (const part of negParts) push(part, "禁止出现：");
+  return items.slice(0, 12);
+}
 export function buildProductAnchorPrompt({ product, angle = "", extraPrompt = "" }) {
   const angleKey = String(angle || "").trim().toLowerCase();
   const anglePreset = PRODUCT_ANGLE_PRESETS[angleKey] || null;
@@ -163,6 +195,7 @@ export function buildProductAnchorPrompt({ product, angle = "", extraPrompt = ""
     angleKey && angleKey !== "front"
       ? "【强制切换机位视角】参考图仅用于保持商品本身的配色、材质、Logo 与结构一致，严禁照抄参考图的正面角度与原构图，必须严格按本张指定的新视角重新拍摄！"
       : "",
+    formatProductNegativeConstraints(product),
     product.appearanceLock
       ? `商品外观硬约束（必须严格还原结构、配色、材质与标签细节）：${product.appearanceLock}`
       : "清晰展示商品完整主体、材质质感与细节结构，无变形与多余配件。",
@@ -228,6 +261,10 @@ export function buildKeyframePrompt({
   if (product && clip.productInFrame !== false) {
     if (product.appearanceLock) {
       parts.push(`商品外观硬约束：${product.appearanceLock}`);
+    }
+    const negBlock = formatProductNegativeConstraints(product);
+    if (negBlock) {
+      parts.push(negBlock);
     }
     parts.push("手部持握商品自然真实（五指结构正常），商品主体清晰完整、保持闭合形态不强行拆解，无多余文字乱码，切勿遮挡人物嘴部与面部。");
   }
@@ -299,9 +336,10 @@ export function buildI2vRefPrompt({
     parts.push(
       `【商品结构保护与防遮挡】${lockDetail}全程严格保持商品外形、配色、比例与闭合结构（杯盖/瓶盖/包装）完全一致，严禁凭空变形、替换商品或强行拆解闭合配件；持握或举起展示时切勿遮挡人物嘴部与面部。`,
     );
-  }
-  if (product && clip.productInFrame !== false && product.appearanceLock) {
-    parts.push(`【商品细节保护】${product.appearanceLock}`);
+    const negBlock = formatProductNegativeConstraints(product);
+    if (negBlock) {
+      parts.push(negBlock);
+    }
   }
   if (hasMouthContactAction(clip)) {
     parts.push(MOUTH_CONTACT_AVOIDANCE_DIRECTIVE);
