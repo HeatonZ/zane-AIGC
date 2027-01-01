@@ -1,6 +1,7 @@
 /** Browser-side local audio.cpp TTS types and response guards (zero Zod). */
 export type AudioCppTtsBackend = "cuda" | "cpu" | "vulkan" | "hip" | "best";
-export type AudioCppTtsDefaultFamily = "" | "voxcpm2" | "ming3_tts";
+export type AudioCppTtsDefaultFamily = "" | "voxcpm2" | "ming3_tts" | "qwen3_tts";
+export type AudioCppTtsFamily = "voxcpm2" | "ming3_tts" | "qwen3_tts";
 
 export interface AudioCppTtsSettings {
   revision: number;
@@ -8,8 +9,10 @@ export interface AudioCppTtsSettings {
   executablePath: string;
   voxcpm2ModelPath: string;
   ming3TtsModelPath: string;
+  /** Design-only Qwen3-TTS VoiceDesign GGUF; voice_clone still uses voxcpm2. */
+  qwen3TtsModelPath: string;
   defaultFamily: AudioCppTtsDefaultFamily;
-  activeFamily?: "voxcpm2" | "ming3_tts";
+  activeFamily?: AudioCppTtsFamily;
   backend: AudioCppTtsBackend;
   device: number;
   timeoutSeconds: number;
@@ -27,8 +30,9 @@ export interface AudioCppTtsReadiness {
   executableExists: boolean;
   voxcpm2ModelExists: boolean;
   ming3TtsModelExists: boolean;
+  qwen3TtsModelExists?: boolean;
   defaultFamily: AudioCppTtsDefaultFamily;
-  activeFamily: "voxcpm2" | "ming3_tts";
+  activeFamily: AudioCppTtsFamily;
   version: string;
   checks: Array<{ code: string; status: "pass" | "warn" | "fail"; message: string }>;
 }

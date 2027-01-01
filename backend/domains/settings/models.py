@@ -28,6 +28,8 @@ class AudioCppTtsUpdateRequest(BaseModel):
     executablePath: StrictStr = ""
     ming3TtsModelPath: StrictStr = ""
     voxcpm2ModelPath: StrictStr = ""
+    # Design-only Qwen3-TTS VoiceDesign GGUF; voice_clone stays on voxcpm2.
+    qwen3TtsModelPath: StrictStr = ""
     defaultFamily: StrictStr = ""
     backend: StrictStr = "cuda"
     device: StrictInt = Field(default=0, ge=0, le=15)

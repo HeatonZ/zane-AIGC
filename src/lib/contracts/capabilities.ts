@@ -248,9 +248,9 @@ export const builtinCapabilities: CapabilityDefinition[] = [
   },
   {
     id: "core.audiocpp_tts", version: "1",
-    usage: { whenToUse: "本机 audio.cpp TTS（VoxCPM2 / Ming3）语音设计、语音克隆或默认合成；family 推荐 auto；使用独占 GPU 锁。" },
+    usage: { whenToUse: "本机 audio.cpp TTS（VoxCPM2 / Ming3 / Qwen3-TTS 声音设计）语音设计、语音克隆或默认合成；family 推荐 auto；使用独占 GPU 锁。" },
     label: "audio.cpp TTS",
-    description: "通过本机 audio.cpp CLI（VoxCPM2 / Ming3）执行 voice_design、custom_voice 或单条参考音克隆，输出已归档 WAV。VoxCPM2 原生 48kHz，支持内联括号 voice_design、可控克隆与 ultimate_clone；voice_id 仅 Ming3 IP 白名单支持（US_Emma/US_James/UK_George/UK_Charlotte）。",
+    description: "通过本机 audio.cpp CLI 执行 voice_design、custom_voice 或单条参考音克隆，输出已归档 WAV。配置 qwen3TtsModelPath 后 voice_design 走 Qwen3-TTS（24kHz，--instruct + 固定 seed），voice_clone / custom_voice 仍是 VoxCPM2。VoxCPM2 原生 48kHz，支持内联括号 voice_design、可控克隆与 ultimate_clone；voice_id 仅 Ming3 IP 白名单支持（US_Emma/US_James/UK_George/UK_Charlotte）。",
     category: "模型", legacy: { kind: "capability" },
     inputs: [
       { key: "text", label: "文本", type: "text", required: true },
@@ -265,7 +265,7 @@ export const builtinCapabilities: CapabilityDefinition[] = [
     ],
     outputs: [{ key: "audio", label: "生成语音", type: "audio_list" }],
     config: [
-      { key: "family", label: "模型家族", type: "select", required: true, options: ["auto", "voxcpm2", "ming3_tts"], defaultValue: "auto" },
+      { key: "family", label: "模型家族", type: "select", required: true, options: ["auto", "voxcpm2", "ming3_tts", "qwen3_tts"], defaultValue: "auto" },
       { key: "language", label: "语言代码", type: "text", defaultValue: "zh" },
     ],
     editor: { inputs: "ports", outputs: "ports", editablePorts: true, editableInputs: true, editableOutputs: false },
