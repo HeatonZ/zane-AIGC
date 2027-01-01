@@ -18,7 +18,7 @@ TELA_SERVE_YIELDERS: "weakref.WeakSet[Any]" = weakref.WeakSet()
 # 进程内跨 generation 的单例租约持有者；跨进程由操作系统命名互斥锁约束。
 TELA_PROCESS_LEASE: dict[str, Any] = {"holder": None}
 
-# Only the 11 active core capabilities exist in the redesigned backend.
+# Only the 12 active core capabilities exist in the redesigned backend.
 # The 11 retired legacy capabilities are restricted to read-only historical archive migration.
 CORE_CAPABILITY_IDS: tuple[str, ...] = (
     "core.comfyui",
@@ -29,6 +29,7 @@ CORE_CAPABILITY_IDS: tuple[str, ...] = (
     "core.music",
     "core.audiocpp_tts",
     "core.audiocpp_asr",
+    "core.video_interpolate",
     "core.blender",
     "core.code",
     "core.scene",

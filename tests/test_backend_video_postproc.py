@@ -934,8 +934,12 @@ class ProviderBranchTests(unittest.TestCase):
         upscale = json.loads((root / "video-upscale-relayvsr.json").read_text(encoding="utf-8"))
         self.assertEqual(interp["scene"]["id"], "video_interpolate")
         self.assertEqual(upscale["scene"]["id"], "video_upscale")
-        self.assertEqual(interp["workflow"]["steps"][0]["capabilityConfig"]["videoPostprocess"], {"type": "video_postprocess", "version": 2})
-        self.assertIn("mode: 'interpolate'", interp["workflow"]["steps"][0]["capabilityConfig"]["code"])
+        interp_step = interp["workflow"]["steps"][0]
+        self.assertEqual(interp_step["capabilityId"], "core.video_interpolate")
+        self.assertNotIn("code", interp_step["capabilityConfig"])
+        self.assertNotIn("videoPostprocess", interp_step["capabilityConfig"])
+        self.assertEqual(interp_step["capabilityConfig"]["targetFps"], 30)
+        self.assertEqual(interp_step["outputs"], [{"key": "interpolated", "label": "补帧视频", "type": "video_list"}])
         upscale_step = upscale["workflow"]["steps"][0]
         self.assertEqual(upscale_step["capabilityId"], "core.tela")
         self.assertEqual(upscale_step["capabilityConfig"]["role"], "upscale")
@@ -1130,6 +1134,142 @@ class TelaUpscaleAndGpuGuardTests(unittest.TestCase):
             self.assertEqual(outcome.status, "completed", outcome.error_message)
             self.assertIn("result", outcome.outputs)
             self.assertEqual(len(serve_calls), 1)
+
+
+class VideoInterpolateProviderTests(unittest.TestCase):
+    def test_registered_with_native_exclusive_gpu_mode_and_unconditional_vram_yield(self) -> None:
+        from backend.engine.gpu_vram import resolve_gpu_vram_requirement
+        from backend.engine.providers import core
+        from backend.engine.providers.video_interpolate import VideoInterpolateProvider
+
+        provider = core.build_default_provider_registry().get("core.video_interpolate")
+        self.assertIsInstance(provider, VideoInterpolateProvider)
+        self.assertEqual(provider.gpu_mode, "exclusive")
+        self.assertEqual(resolve_gpu_mode(provider, {}), "exclusive")
+        # Heavy GPU step: must NOT opt into skip-yield (returns None so executor yields Tela/ComfyUI unconditionally).
+        self.assertIsNone(asyncio.run(resolve_gpu_vram_requirement(provider, {}, {})))
+
+    def test_executor_schedules_core_video_interpolate_on_exclusive_gpu_and_yields_vram(self) -> None:
+        from backend.engine.providers.video_interpolate import VideoInterpolateProvider
+
+        fake_host = mock.Mock()
+        fake_host.execute = mock.AsyncMock(
+            return_value=({"kind": "media", "__zaneRuntime": "media", "mediaKind": "video", "items": [{"filename": "out.mp4"}]}, None)
+        )
+        provider = VideoInterpolateProvider(video_postprocess=fake_host)
+        tela_yielded = False
+
+        class _SpyTelaManager:
+            def has_resident_vram(self) -> bool:
+                return True
+
+            async def yield_gpu(self) -> None:
+                nonlocal tela_yielded
+                tela_yielded = True
+
+            def task_finished(self) -> None:
+                pass
+
+        store = MemoryRunStore()
+        registry = ProviderRegistry()
+        registry.register(provider)
+        scheduler = _SpyScheduler()
+        executor = WorkflowExecutor(store, registry, scheduler, tela_serve_manager=_SpyTelaManager())
+        run_service = RunService(store, executor=executor)
+
+        async def go() -> Any:
+            submitted = await run_service.submit_run(
+                SubmitRunRequest(
+                    projectKey="video-interpolate-gpu",
+                    sceneId="video_interpolate",
+                    workflow={
+                        "steps": [
+                            {
+                                "id": "interpolate",
+                                "kind": "capability",
+                                "capabilityId": "core.video_interpolate",
+                                "capabilityConfig": {"targetFps": 60, "trimStartFrames": 2, "keepAudio": False},
+                                "inputs": [],
+                                "outputs": [{"key": "interpolated", "type": "video_list"}],
+                            }
+                        ]
+                    },
+                    inputValues={},
+                ),
+                owner_user_id=None,
+                enforce_user_cap=False,
+            )
+            claimed = await store.claim_next("video-interpolate-gpu", uuid4(), 30)
+            assert claimed is not None
+            await executor.execute_claimed(claimed)
+            return await run_service.get_run(str(submitted.runId))
+
+        run = asyncio.run(go())
+        self.assertEqual(run.status, "completed")
+        self.assertEqual(scheduler.calls, ["gpu:exclusive"])
+        self.assertTrue(tela_yielded)
+        self.assertEqual(fake_host.execute.await_count, 1)
+        _ctx, declaration, plan = fake_host.execute.await_args.args
+        self.assertEqual(declaration, {"type": "video_postprocess", "version": 2})
+        self.assertEqual(
+            plan,
+            {
+                "schemaVersion": 2,
+                "operation": "video_postprocess",
+                "mode": "interpolate",
+                "source": "video",
+                "trimStartFrames": 2,
+                "targetFps": 60,
+                "output": {"keepAudio": False},
+            },
+        )
+
+    def test_config_and_input_validation_rejects_invalid_values(self) -> None:
+        from backend.engine.providers.video_interpolate import VideoInterpolateProvider
+
+        fake_host = mock.Mock()
+        fake_host.execute = mock.AsyncMock(return_value=({"kind": "media", "items": [{"filename": "out.mp4"}]}, None))
+        provider = VideoInterpolateProvider(video_postprocess=fake_host)
+
+        with self.assertRaises(ApiError) as cm:
+            asyncio.run(provider.validate_config({"targetFps": 999}))
+        self.assertEqual(cm.exception.code, "INVALID_VIDEO_INTERPOLATE_CONFIG")
+
+        with self.assertRaises(ApiError) as cm2:
+            asyncio.run(provider.validate_config({"keepAudio": "yes"}))
+        self.assertEqual(cm2.exception.code, "INVALID_VIDEO_INTERPOLATE_CONFIG")
+
+        bad_fps = asyncio.run(
+            provider.execute(
+                ProviderContext(
+                    run_id=uuid4(),
+                    step_id="interpolate",
+                    item_key="item-0",
+                    inputs={"target_fps": 0},
+                    config={},
+                    cancel_event=asyncio.Event(),
+                    output_ports=({"key": "interpolated", "type": "video_list"},),
+                )
+            )
+        )
+        self.assertEqual(bad_fps.status, "failed")
+        self.assertEqual(bad_fps.error_code, "VIDEO_POSTPROC_INPUT_INVALID")
+
+        bad_port = asyncio.run(
+            provider.execute(
+                ProviderContext(
+                    run_id=uuid4(),
+                    step_id="interpolate",
+                    item_key="item-0",
+                    inputs={"target_fps": 60},
+                    config={},
+                    cancel_event=asyncio.Event(),
+                    output_ports=({"key": "upscaled", "type": "video_list"},),
+                )
+            )
+        )
+        self.assertEqual(bad_port.status, "failed")
+        self.assertEqual(bad_port.error_code, "INVALID_VIDEO_INTERPOLATE_CONFIG")
 
 
 if __name__ == "__main__":
