@@ -180,6 +180,26 @@ class StoryVideoVoxBackendTests(unittest.IsolatedAsyncioTestCase):
             with Image.open(bg) as bg_im:
                 self.assertEqual(bg_im.size, (180, 320))
 
+    def test_make_depth_pair_without_rembg_stays_sharp_and_transparent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # High-contrast alternating vertical stripes at the top band so blur/darkening is caught immediately
+            arr = np.zeros((320, 180, 3), dtype=np.uint8)
+            arr[:, ::2] = [240, 235, 220]
+            arr[:, 1::2] = [25, 30, 40]
+            src = root / "striped.png"
+            Image.fromarray(arr, mode="RGB").save(src)
+            import os
+            with patch.dict(os.environ, {"VOX_REMBG_CMD": ""}, clear=False):
+                fg, bg = make_depth_pair(src, root / "fg.png", root / "bg.png", width=180, height=320)
+            with Image.open(fg) as fg_im:
+                self.assertEqual(fg_im.mode, "RGBA")
+                fg_alpha = np.asarray(fg_im.split()[3], dtype=np.uint8)
+                self.assertEqual(int(fg_alpha.max()), 0)
+            with Image.open(bg) as bg_im:
+                bg_arr = np.asarray(bg_im, dtype=np.uint8)
+                self.assertTrue(np.array_equal(bg_arr, arr))
+
     def test_build_auto_vox_spec_is_eye_friendly_and_complete(self) -> None:
         spec = build_auto_vox_spec(
             title="测试拆局",
