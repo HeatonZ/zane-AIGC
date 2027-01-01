@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Download, Film, History, Lock, Music, Plus, RefreshCw, Sparkles, Subtitles, Trash2, Upload, User, Package } from "lucide-react";
+import { Download, Film, History, Lock, Music, Play, Plus, RefreshCw, Sparkles, Subtitles, Trash2, Upload, User, Package, Zap } from "lucide-react";
 import type { ServiceRunSummary } from "../features/user-portal/types";
 import { serviceStageLabel } from "../features/user-portal/types";
+import { thumbUrl } from "../lib/mediaPreview";
 import "../styles/ugc-commerce-workspace.css";
 
 interface MediaLike {
@@ -443,6 +444,16 @@ export function UgcCommerceWorkspace({
   // History filter & expanded run
   const [historyFilter, setHistoryFilter] = useState<"all" | "running" | "completed" | "failed">("all");
   const [expandedRunId, setExpandedRunId] = useState("");
+  const [historyLimit, setHistoryLimit] = useState(15);
+  const [activeVideoKey, setActiveVideoKey] = useState("");
+  const [liteMode, setLiteMode] = useState(false);
+  const toggleLiteMode = useCallback(() => {
+    setLiteMode(prev => {
+      const next = !prev;
+      if (next) setActiveVideoKey("");
+      return next;
+    });
+  }, []);
   const batchRunningRef = useRef(false);
   const batchInitialCountsRef = useRef<Record<string, number>>({});
   const videoLoadSeqRef = useRef(0);
@@ -562,6 +573,7 @@ export function UgcCommerceWorkspace({
   // Load selected video full doc
   const reloadVideoDoc = useCallback(async (vKey: string) => {
     const seq = ++videoLoadSeqRef.current;
+    setActiveVideoKey("");
     if (!vKey) {
       setVideoDoc(null);
       setMergedVideoDuration(null);
@@ -1033,11 +1045,19 @@ export function UgcCommerceWorkspace({
         <div className="ugc-header-right">
           <button
             type="button"
+            className={"ugc-btn ugc-btn-sm" + (liteMode ? " ugc-btn-primary" : "")}
+            onClick={toggleLiteMode}
+            title="开启后隐藏侧栏缩略图并按需加载视频，弱网环境更流畅"
+          >
+            <Zap size={14} />
+            {liteMode ? "流畅模式：开" : "流畅模式"}
+          </button>
+          <button
+            type="button"
             className="ugc-btn ugc-btn-sm"
             disabled={isBusy}
             onClick={() => { void refreshSummary(); void onRefreshRuns(); }}
           >
-            <RefreshCw size={14} />
             刷新
           </button>
           {accountBar}
@@ -1106,7 +1126,7 @@ export function UgcCommerceWorkspace({
                   onClick={() => { setCreatingCreator(false); setSelectedCreatorKey(key); }}
                 >
                   <div className="ugc-thumb">
-                    {c.activeAnchorPreview ? <img src={c.activeAnchorPreview} alt={c.name} /> : <User size={20} />}
+                    {!liteMode && c.activeAnchorPreview ? <img src={thumbUrl(c.activeAnchorPreview, 160)} alt={c.name} loading="lazy" decoding="async" /> : <User size={20} />}
                   </div>
                   <div className="ugc-item-meta">
                     <div className="ugc-item-title">{c.name || c.creatorId}</div>
@@ -1238,7 +1258,7 @@ export function UgcCommerceWorkspace({
                             const active = creatorDoc.activeAnchorId === t.takeId;
                             return (
                               <div key={t.takeId} className={"ugc-media-card" + (active ? " is-active" : "")}>
-                                {url && <img src={url} alt={t.takeId} />}
+                                {url && <img src={thumbUrl(url, 320)} alt={t.takeId} loading="lazy" decoding="async" />}
                                 <div className="ugc-media-foot">
                                   <span>{active ? "当前选用" : t.takeId.slice(0, 10)}</span>
                                   <div style={{ display: "flex", gap: 4 }}>
@@ -1343,7 +1363,7 @@ export function UgcCommerceWorkspace({
                   }}
                 >
                   <div className="ugc-thumb">
-                    {p.primaryImagePreview ? <img src={p.primaryImagePreview} alt={p.name} /> : <Package size={20} />}
+                    {!liteMode && p.primaryImagePreview ? <img src={thumbUrl(p.primaryImagePreview, 160)} alt={p.name} loading="lazy" decoding="async" /> : <Package size={20} />}
                   </div>
                   <div className="ugc-item-meta">
                     <div className="ugc-item-title">{p.name || p.productId}</div>
@@ -1445,8 +1465,8 @@ export function UgcCommerceWorkspace({
                   <div className="ugc-card-head">
                     <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
                       <div className="ugc-thumb" style={{ width: 56, height: 56 }}>
-                        {selectedProductSummary.primaryImagePreview
-                          ? <img src={selectedProductSummary.primaryImagePreview} alt={selectedProductSummary.name} />
+                        {!liteMode && selectedProductSummary.primaryImagePreview
+                          ? <img src={thumbUrl(selectedProductSummary.primaryImagePreview, 160)} alt={selectedProductSummary.name} loading="lazy" decoding="async" />
                           : <Package size={24} />}
                       </div>
                       <div>
@@ -1571,7 +1591,7 @@ export function UgcCommerceWorkspace({
                           const url = mediaUrl(img);
                           return (
                             <div key={`${url}-${idx}`} className={"ugc-media-card" + (idx === 0 ? " is-active" : "")}>
-                              {url && <img src={url} alt={`商品图 #${idx + 1}`} />}
+                              {url && <img src={thumbUrl(url, 320)} alt={`商品图 #${idx + 1}`} loading="lazy" decoding="async" />}
                               <div className="ugc-media-foot" style={{ flexWrap: "wrap", gap: 4 }}>
                                 <span>{idx === 0 ? "主锁定图" : `已锁 #${idx + 1}`}</span>
                                 <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
@@ -1658,7 +1678,7 @@ export function UgcCommerceWorkspace({
                           const isChecked = selectedAnchorIds.includes(t.takeId);
                           return (
                             <div key={t.takeId} className={"ugc-media-card" + (isLocked ? " is-active" : "")}>
-                              {url && <img src={url} alt={`商品锚点 ${t.takeId}`} />}
+                              {url && <img src={thumbUrl(url, 320)} alt={`商品锚点 ${t.takeId}`} loading="lazy" decoding="async" />}
                               <div className="ugc-media-foot" style={{ flexWrap: "wrap", gap: 4 }}>
                                 <label style={{ display: "inline-flex", alignItems: "center", gap: 4, cursor: "pointer", fontSize: 12 }}>
                                   <input
@@ -1908,20 +1928,66 @@ export function UgcCommerceWorkspace({
                               || Number(videoDoc.targetSeconds || 0);
                             const displaySec = Math.round(realSec);
                             const showPlannedDiff = plannedSec > 0 && Math.abs(realSec - plannedSec) >= 0.8;
+                            const firstClipId = (videoDoc.clipOrder || [])[0];
+                            const firstClip = firstClipId ? videoDoc.clips?.[firstClipId] : undefined;
+                            const firstKfObj = firstClip
+                              ? (firstClip.keyframeTakes || []).find(t => t.takeId === firstClip.activeKeyframeTakeId) || (firstClip.keyframeTakes || [])[0]
+                              : undefined;
+                            const mergedPoster = mediaUrl(firstKfObj?.image);
+                            const mergedPlaying = activeVideoKey === "merged";
                             return (
                             <div className="ugc-merged-box">
-                              <video
-                                src={mediaUrl(videoDoc.mergedFile)}
-                                controls
-                                playsInline
-                                preload="metadata"
-                                onLoadedMetadata={e => {
-                                  const d = e.currentTarget.duration;
-                                  if (Number.isFinite(d) && d > 0) {
-                                    setMergedVideoDuration(Math.round(d * 10) / 10);
-                                  }
-                                }}
-                              />
+                              {mergedPlaying ? (
+                                <video
+                                  src={mediaUrl(videoDoc.mergedFile)}
+                                  controls
+                                  autoPlay
+                                  playsInline
+                                  preload="metadata"
+                                  onLoadedMetadata={e => {
+                                    const d = e.currentTarget.duration;
+                                    if (Number.isFinite(d) && d > 0) {
+                                      setMergedVideoDuration(Math.round(d * 10) / 10);
+                                    }
+                                  }}
+                                />
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveVideoKey("merged")}
+                                  title="点击加载并播放成片（按需加载以节省带宽）"
+                                  style={{
+                                    position: "relative",
+                                    width: 140,
+                                    height: 220,
+                                    borderRadius: 10,
+                                    overflow: "hidden",
+                                    border: "1px solid rgba(148,163,184,0.3)",
+                                    background: "#0f172a",
+                                    cursor: "pointer",
+                                    padding: 0,
+                                    flexShrink: 0,
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    color: "#f8fafc",
+                                  }}
+                                >
+                                  {mergedPoster && !liteMode && (
+                                    <img
+                                      src={thumbUrl(mergedPoster, 320)}
+                                      alt="成片封面"
+                                      loading="lazy"
+                                      decoding="async"
+                                      style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", opacity: 0.55 }}
+                                    />
+                                  )}
+                                  <span style={{ position: "relative", zIndex: 1, display: "inline-flex", flexDirection: "column", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, background: "rgba(15,23,42,0.72)", padding: "8px 12px", borderRadius: 999 }}>
+                                    <Play size={18} />
+                                    点击播放成片
+                                  </span>
+                                </button>
+                              )}
                               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                                 <div style={{ fontSize: 15, fontWeight: 700 }}>{displaySec ? `${displaySec} 秒成片已合成` : "成片已合成"}</div>
                                 <div className="ugc-card-sub">
@@ -2295,8 +2361,46 @@ export function UgcCommerceWorkspace({
                                       </div>
                                       <div className="ugc-card-sub" style={{ margin: 0 }}>{clip.spokenLine || clip.visualBrief || "无台词"}</div>
                                       <div className="ugc-clip-media">
-                                        {kfUrl ? <img src={kfUrl} alt={`${cid} 首帧`} /> : <div className="ugc-empty" style={{ padding: 12 }}>未生首帧</div>}
-                                        {vidUrl ? <video src={vidUrl} controls playsInline preload="metadata" /> : <div className="ugc-empty" style={{ padding: 12 }}>未出片</div>}
+                                        {kfUrl ? <img src={thumbUrl(kfUrl, 480)} alt={`${cid} 首帧`} loading="lazy" decoding="async" /> : <div className="ugc-empty" style={{ padding: 12 }}>未生首帧</div>}
+                                        {vidUrl ? (
+                                          activeVideoKey === `clip:${cid}` ? (
+                                            <video src={vidUrl} controls autoPlay playsInline preload="metadata" />
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              onClick={() => setActiveVideoKey(`clip:${cid}`)}
+                                              title="点击加载并播放本镜视频（不自动预加载以节省带宽）"
+                                              style={{
+                                                position: "relative",
+                                                width: "100%",
+                                                minHeight: 160,
+                                                borderRadius: 8,
+                                                overflow: "hidden",
+                                                border: "1px solid rgba(148,163,184,0.28)",
+                                                background: "#0f172a",
+                                                cursor: "pointer",
+                                                padding: 0,
+                                                display: "flex",
+                                                alignItems: "center",
+                                                justifyContent: "center",
+                                                color: "#f8fafc",
+                                              }}
+                                            >
+                                              {kfUrl && !liteMode && (
+                                                <img
+                                                  src={thumbUrl(kfUrl, 320)}
+                                                  alt={`${cid} 封面`}
+                                                  loading="lazy"
+                                                  decoding="async"
+                                                  style={{ position: "absolute", inset: 0, width: "100%", height: "100%", objectFit: "cover", opacity: 0.42 }}
+                                                />
+                                              )}
+                                              <span style={{ position: "relative", zIndex: 1, display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 600, background: "rgba(15,23,42,0.78)", padding: "7px 12px", borderRadius: 999 }}>
+                                                <Play size={14} /> 点击播放
+                                              </span>
+                                            </button>
+                                          )
+                                        ) : <div className="ugc-empty" style={{ padding: 12 }}>未出片</div>}
                                       </div>
                                       {activeKf?.qaCheck && (activeKf.qaCheck.items?.length || activeKf.qaCheck.issues?.length) ? (
                                         <details style={{ fontSize: 12, margin: "4px 0", padding: "6px 8px", borderRadius: 8, background: activeKf.qaCheck.passed !== false ? "rgba(34,197,94,0.08)" : "rgba(239,68,68,0.12)", border: `1px solid ${activeKf.qaCheck.passed !== false ? "rgba(34,197,94,0.3)" : "rgba(239,68,68,0.4)"}` }}>
@@ -2421,10 +2525,10 @@ export function UgcCommerceWorkspace({
                                                 {(entry.meta.firstFrame || (entry.meta.refImages && entry.meta.refImages.length > 0)) && (
                                                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 4 }}>
                                                     {entry.meta.firstFrame && (
-                                                      <img src={entry.meta.firstFrame} alt="首帧" title="首帧输入" style={{ width: 40, height: 54, objectFit: "cover", borderRadius: 4, border: "1px solid #38bdf8" }} />
+                                                      <img src={thumbUrl(entry.meta.firstFrame, 160)} alt="首帧" title="首帧输入" loading="lazy" decoding="async" style={{ width: 40, height: 54, objectFit: "cover", borderRadius: 4, border: "1px solid #38bdf8" }} />
                                                     )}
                                                     {(entry.meta.refImages || []).map((ru, rIdx) => (
-                                                      <img key={`${ru}-${rIdx}`} src={ru} alt={`参考图${rIdx + 1}`} title={`参考图 #${rIdx + 1}`} style={{ width: 40, height: 54, objectFit: "cover", borderRadius: 4 }} />
+                                                      <img key={`${ru}-${rIdx}`} src={thumbUrl(ru, 160)} alt={`参考图${rIdx + 1}`} title={`参考图 #${rIdx + 1}`} loading="lazy" decoding="async" style={{ width: 40, height: 54, objectFit: "cover", borderRadius: 4 }} />
                                                     ))}
                                                   </div>
                                                 )}
@@ -3034,10 +3138,10 @@ export function UgcCommerceWorkspace({
                                     {(item.meta.firstFrame || (item.meta.refImages && item.meta.refImages.length > 0)) && (
                                       <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                                         {item.meta.firstFrame && (
-                                          <img src={item.meta.firstFrame} alt="首帧" title="首帧" style={{ width: 48, height: 64, objectFit: "cover", borderRadius: 4, border: "1px solid #38bdf8" }} />
+                                          <img src={thumbUrl(item.meta.firstFrame, 160)} alt="首帧" title="首帧" loading="lazy" decoding="async" style={{ width: 48, height: 64, objectFit: "cover", borderRadius: 4, border: "1px solid #38bdf8" }} />
                                         )}
                                         {(item.meta.refImages || []).map((ru, idx) => (
-                                          <img key={`${ru}-${idx}`} src={ru} alt={`参考图${idx + 1}`} title={`参考图 #${idx + 1}`} style={{ width: 48, height: 64, objectFit: "cover", borderRadius: 4 }} />
+                                          <img key={`${ru}-${idx}`} src={thumbUrl(ru, 160)} alt={`参考图${idx + 1}`} title={`参考图 #${idx + 1}`} loading="lazy" decoding="async" style={{ width: 48, height: 64, objectFit: "cover", borderRadius: 4 }} />
                                         ))}
                                       </div>
                                     )}
@@ -3057,7 +3161,7 @@ export function UgcCommerceWorkspace({
                         <div className="ugc-empty">暂无符合条件的运行记录。</div>
                       ) : (
                         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                          {filteredRuns.map(run => {
+                          {filteredRuns.slice(0, historyLimit).map(run => {
                             const expanded = expandedRunId === run.packageRunId;
                             return (
                               <div key={run.packageRunId} className="ugc-card" style={{ padding: 12 }}>
@@ -3084,6 +3188,16 @@ export function UgcCommerceWorkspace({
                               </div>
                             );
                           })}
+                          {filteredRuns.length > historyLimit && (
+                            <button
+                              type="button"
+                              className="ugc-btn ugc-btn-sm"
+                              style={{ alignSelf: "center", marginTop: 4 }}
+                              onClick={() => setHistoryLimit(prev => prev + 20)}
+                            >
+                              加载更多历史记录（剩余 {filteredRuns.length - historyLimit} 条）
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>

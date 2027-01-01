@@ -7,23 +7,22 @@ export const previewWidth = 512;
 const previewCacheLimit = 80;
 const concurrentMediaReads = 3;
 
-/** Map a protected media URL to its small display derivative. Videos, audio and foreign URLs pass through. */
+/** Map a protected media URL to its small WebP display derivative. Videos, audio and foreign URLs pass through. */
 export function mediaPreviewUrl(url: string, kind: MediaKind, width = previewWidth): string {
   if (kind !== "image" || !url.startsWith("/api/")) return url;
-  const output = /^(\/api\/v1\/runs\/[^/]+\/output-media)(\?.*)?$/.exec(url);
-  if (output) {
-    const parameters = new URLSearchParams(output[2] ?? "");
+  const match = /^(\/api\/(?:v1\/(?:self\/)?(?:runs\/[^/]+\/(?:output-media|local-media|media\/[^/?#]+)|assets\/[^/]+\/versions\/\d+\/media)|workflows\/runs\/[^/]+\/media\/[^/?#]+))(\?.*)?$/.exec(url);
+  if (match) {
+    const parameters = new URLSearchParams(match[2] ?? "");
     parameters.set("w", String(width));
-    return `${output[1]}?${parameters}`;
-  }
-  // 本地媒体（仅管理员）与 output-media 一样支持显示用缩放，参数语义保持一致。
-  const local = /^(\/api\/v1\/runs\/[^/]+\/local-media)(\?.*)?$/.exec(url);
-  if (local) {
-    const parameters = new URLSearchParams(local[2] ?? "");
-    parameters.set("w", String(width));
-    return `${local[1]}?${parameters}`;
+    return `${match[1]}?${parameters}`;
   }
   return url;
+}
+
+/** Append ?w= WebP thumbnail hint for internal image URLs (full original URL remains untouched for download/zoom). */
+export function thumbUrl(url: string, width = 320): string {
+  if (!url) return "";
+  return mediaPreviewUrl(url, "image", width);
 }
 
 const objectUrls = new Map<string, string>();
