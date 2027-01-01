@@ -16,7 +16,7 @@ const keyLabels: Record<string, string> = {
   outputs: "输出", originalOutputs: "原始输出", editedOutputs: "修改后输出",
   shots: "分镜", result: "结果", reply: "模型回复", request: "请求内容", seed: "随机种子", size: "尺寸",
   audio: "音频", frames: "帧数", references: "参考素材", refs: "参考素材", mode: "模式", seconds: "秒数",
-  cuts: "镜头", definition: "说明", retention: "保留要点", label: "标签", analysis: "分析", kind: "类型",
+  first_frame: "首帧", last_frame: "尾帧", has_first_frame: "含首帧", has_last_frame: "含尾帧",
   locator: "位置", media: "媒体", summary: "摘要", subject_definitions: "主体定义", camera: "镜头",
   negative: "反向提示词", negative_prompt: "反向提示词", speech: "对白", sound: "音效", dialogue: "对白",
   resolution: "分辨率", ratio: "画幅", fps: "帧率", total_seconds: "总时长（秒）", word_count: "字数",
