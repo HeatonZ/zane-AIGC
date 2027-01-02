@@ -384,10 +384,15 @@ class VideoPostprocSettingsTests(unittest.TestCase):
                     {"upscaleInterval": 121},
                     {"upscaleDetail": -0.1},
                     {"upscaleDetail": 1.1},
-                    {"upscaleDetail": float("nan")},
-                    {"upscaleDetail": float("inf")},
+                    {"upscaleDetail": "nan"},
+                    {"upscaleDetail": "inf"},
                 ):
-                    response = await client.patch("/api/v1/settings/video-postproc", json={**payload, **bad})
+                    body = json.dumps({**payload, **bad})
+                    response = await client.patch(
+                        "/api/v1/settings/video-postproc",
+                        content=body,
+                        headers={"content-type": "application/json"},
+                    )
                     statuses.append(response.status_code)
             return statuses
 
