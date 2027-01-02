@@ -37,6 +37,8 @@ from backend.engine.gpu_vram import (
     is_gpu_oom_text,
     is_skip_yield_enabled,
     query_free_vram_mb,
+    query_total_vram_mb,
+    async_query_total_vram_mb,
     resolve_gpu_vram_requirement,
     resolve_physical_gpu_index,
     resolve_vram_headroom_mb,
@@ -264,6 +266,47 @@ class GpuVramHelpersTest(unittest.IsolatedAsyncioTestCase):
 
         with patch("backend.engine.gpu_vram.subprocess.run", side_effect=subprocess.TimeoutExpired("nvidia-smi", 2.0)):
             self.assertIsNone(query_free_vram_mb(0))
+
+    def test_query_total_vram_mb_parsing_and_failures(self) -> None:
+        ok = subprocess.CompletedProcess(args=[], returncode=0, stdout="0, 16303\n1, 24564\n", stderr="")
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            with patch("backend.engine.gpu_vram.subprocess.run", return_value=ok) as run:
+                self.assertEqual(query_total_vram_mb(0), 16303)
+                self.assertEqual(query_total_vram_mb(1), 24564)
+                # 越界 index 不在输出里：fail-closed 返回 None，绝不猜别的卡
+                self.assertIsNone(query_total_vram_mb(2))
+                argv = run.call_args.args[0]
+                self.assertEqual(argv[:1], ["nvidia-smi"])
+                self.assertEqual(argv[1], "--query-gpu=index,memory.total")
+                self.assertEqual(argv[2], "--format=csv,noheader,nounits")
+
+        with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "1"}, clear=False):
+            with patch("backend.engine.gpu_vram.subprocess.run", return_value=ok):
+                self.assertEqual(query_total_vram_mb(0), 24564)
+
+        with patch.dict(os.environ, {"CUDA_VISIBLE_DEVICES": "GPU-1234-5678"}, clear=False):
+            with patch("backend.engine.gpu_vram.subprocess.run", return_value=ok) as run:
+                self.assertIsNone(query_total_vram_mb(0))
+                self.assertFalse(run.called)
+
+        na = subprocess.CompletedProcess(args=[], returncode=0, stdout="0, [N/A]\n", stderr="")
+        with patch("backend.engine.gpu_vram.subprocess.run", return_value=na):
+            self.assertIsNone(query_total_vram_mb(0))
+
+        nonzero = subprocess.CompletedProcess(args=[], returncode=1, stdout="", stderr="err")
+        with patch("backend.engine.gpu_vram.subprocess.run", return_value=nonzero):
+            self.assertIsNone(query_total_vram_mb(0))
+
+        with patch("backend.engine.gpu_vram.subprocess.run", side_effect=OSError("no nvidia-smi")):
+            self.assertIsNone(query_total_vram_mb(0))
+
+        with patch("backend.engine.gpu_vram.subprocess.run", side_effect=subprocess.TimeoutExpired("nvidia-smi", 2.0)):
+            self.assertIsNone(query_total_vram_mb(0))
+
+        with patch("backend.engine.gpu_vram.query_total_vram_mb", return_value=24564) as probe:
+            self.assertEqual(asyncio.run(async_query_total_vram_mb(0)), 24564)
+            probe.assert_called_once_with(0, timeout_seconds=2.0)
 
     def test_estimate_model_vram_mb_file_dir_and_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
