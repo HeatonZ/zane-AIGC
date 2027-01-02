@@ -451,6 +451,22 @@ describe("C1 · dialogue_qa 纯函数 LCS 指标", () => {
     expect(hugeRes.passed).toBe(true);
   });
 
+  test("整段重复（wholeRepeat）：台词被完整念两遍判 true 且 passed=false，正常单遍不误判", () => {
+    const doubled = `${ASR_CLEAN_EN} ${ASR_CLEAN_EN}`;
+    const r = evaluateDialogue(SCRIPT_EN, doubled);
+    expect(r.wholeRepeat).toBe(true);
+    expect(r.passed).toBe(false);
+
+    const clean = evaluateDialogue(SCRIPT_EN, ASR_CLEAN_EN);
+    expect(clean.wholeRepeat).toBe(false);
+    expect(clean.passed).toBe(true);
+
+    const scriptZh = "哈喽大家好今天给大家实测一款我自己最近一直在用的好物真的特别顺手。";
+    const zhRepeat = evaluateDialogue(scriptZh, `${scriptZh}${scriptZh}`);
+    expect(zhRepeat.wholeRepeat).toBe(true);
+    expect(zhRepeat.passed).toBe(false);
+  });
+
   test("extractTranscriptText 兼容 transcribe.value.text / 字符串 / key=text / 兜底 value.text", () => {
     expect(extractTranscriptText([{ key: "transcribe", value: { text: "hello world" } }])).toBe("hello world");
     expect(extractTranscriptText([{ key: "transcribe", value: "direct str" }])).toBe("direct str");
