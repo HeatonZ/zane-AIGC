@@ -11,6 +11,8 @@ export const DIALOGUE_QA_MIN_COVERAGE = 0.8;
 export const DIALOGUE_QA_MAX_INSERTION_RUN = 3;
 export const DIALOGUE_QA_MAX_EXTRA_RATIO = 0.25;
 export const DIALOGUE_QA_MAX_TOKENS = 1500;
+/** 整段重复判定：连续未匹配 ASR token 达到剧本 token 数的这一比例即判整段重复。 */
+export const DIALOGUE_QA_WHOLE_REPEAT_RUN_RATIO = 0.5;
 
 /**
  * 归一化并切分 token：小写、英文按单词、中文（CJK 统一表意文字）按单字。
@@ -111,13 +113,22 @@ export function evaluateDialogue(scriptText, transcriptText, thresholds = {}) {
     ? Math.round((matched / scriptTokenCount) * 10000) / 10000
     : 0;
   const extraRatio = Math.round(((asrTokenCount - matched) / Math.max(1, asrTokenCount)) * 10000) / 10000;
+  // 整段重复（whole_repeat）：主判据是插入段长度达到剧本 token 数的一半。
+  // 生产 run f2595377：剧本 57 token、asr 约 121 token，maxInsertionRun 63 —— 台词被完整说了两遍，
+  // 这种情况必须直接判失败，不允许当作「轻微超出阈值」择优交付。
+  const wholeRepeatRunThreshold = Math.ceil(scriptTokenCount * DIALOGUE_QA_WHOLE_REPEAT_RUN_RATIO);
+  const wholeRepeat = scriptTokenCount > 0 &&
+    maxInsertionRun >= wholeRepeatRunThreshold &&
+    maxInsertionRun > maxInsertionRunLimit;
   const passed = scriptTokenCount > 0 &&
+    !wholeRepeat &&
     coverage >= minCoverage &&
     maxInsertionRun <= maxInsertionRunLimit &&
     extraRatio <= maxExtraRatio;
 
   return {
     passed,
+    wholeRepeat,
     coverage,
     extraRatio,
     maxInsertionRun,

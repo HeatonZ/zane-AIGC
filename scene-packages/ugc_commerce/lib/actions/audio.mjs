@@ -27,6 +27,26 @@ export const EN_VOICE_SAMPLE_TEXT =
   "Hey everyone, I just had to share this with you. I have been using it every day lately and it honestly makes life so much easier.";
 
 /**
+ * 组装 audio.cpp 配音场景入参。
+ *
+ * 场景 `voice_audiocpp_tts` 真实支持的键是 `mode` / `voice_description` / `reference_audio`，
+ * 不存在 `voice_design`；旧代码直接塞 `voice_design` 会被静默丢弃，音色描述整条失效
+ * （于是永远落回 voxcpm2 内置默认音色）。另外 `mode:"voice_design"` 是切到 qwen3_tts 的必需条件：
+ * `_resolve_family_for_mode()` 只在 mode === "voice_design" 时才走 qwen3。
+ */
+export function buildSceneVoiceInputs({ text, voiceDesign, referenceAudio } = {}) {
+  const refs = (Array.isArray(referenceAudio) ? referenceAudio : [referenceAudio]).filter(Boolean);
+  if (refs.length) {
+    return { text, mode: "voice_clone", reference_audio: refs };
+  }
+  const design = String(voiceDesign || "").trim();
+  if (design) {
+    return { text, mode: "voice_design", voice_description: design };
+  }
+  return { text, mode: "auto" };
+}
+
+/**
  * 参考音色样句须与人物音色描述语言一致：英文 voice_design 用英文样句，避免中文韵律污染英文口播。
  */
 export function resolveVoiceSampleText({ explicitText, voiceDesign } = {}) {
@@ -101,12 +121,11 @@ export async function synthesizeVoice({ framework, inputs, log }) {
     const creatorId = String(inputs.creator_id || video.creatorId || "").trim();
     const cLoaded = creatorId ? await loadDoc(framework, creatorStoreKey(creatorId)) : { exists: false, value: null };
     const creator = cLoaded.value || null;
-    const ttsInputs = {
+    const ttsInputs = buildSceneVoiceInputs({
       text,
-      ...(creator?.voice?.referenceAudio
-        ? { reference_audio: [creator.voice.referenceAudio] }
-        : (creator?.voice?.voiceDesign ? { voice_design: creator.voice.voiceDesign } : {})),
-    };
+      voiceDesign: creator?.voice?.voiceDesign,
+      referenceAudio: creator?.voice?.referenceAudio,
+    });
 
     const res = await runBoundScene(framework, {
       scene: "voice",
@@ -157,10 +176,11 @@ export async function synthesizeVoice({ framework, inputs, log }) {
     throw new Error("为人物生成参考音色需提供 voice_design 音色描述（或先上传 voice_audio）");
   }
 
-  const ttsInputs = {
+  const ttsInputs = buildSceneVoiceInputs({
     text: sampleText,
-    ...(voiceDesign ? { voice_design: voiceDesign } : { reference_audio: [creator.voice.referenceAudio] }),
-  };
+    voiceDesign,
+    referenceAudio: creator.voice?.referenceAudio,
+  });
   const res = await runBoundScene(framework, {
     scene: "voice",
     inputValues: ttsInputs,

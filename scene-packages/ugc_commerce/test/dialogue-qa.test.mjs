@@ -174,7 +174,9 @@ describe("A · 参考音色样句语言一致", () => {
     expect(/[一-鿿]/.test(voiceCall.inputValues.text)).toBe(false);
     expect(voiceCall.inputValues.text).toBe(EN_VOICE_SAMPLE_TEXT);
     expect(voiceCall.inputValues.text).not.toBe(ZH_VOICE_SAMPLE_TEXT);
-    expect(voiceCall.inputValues.voice_design).toContain("English");
+    expect(voiceCall.inputValues.mode).toBe("voice_design");
+    expect(voiceCall.inputValues.voice_description).toContain("English");
+    expect("voice_design" in voiceCall.inputValues).toBe(false);
     expect(res.outputs.creator).toBeTruthy();
 
     const creatorDoc = await framework.store.get(creatorStoreKey("mei_en"));

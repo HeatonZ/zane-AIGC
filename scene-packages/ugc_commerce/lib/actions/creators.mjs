@@ -5,6 +5,7 @@
  * 支持携带固定参考音色（voice.referenceAudio），口播默认跟随人物音色，无音色则默认走 H3 原生声音。
  */
 import { buildCreatorAnchorPrompt } from "../prompts.mjs";
+import { buildSceneVoiceInputs, resolveVoiceSampleText } from "./audio.mjs";
 import {
   makeTakeId,
   mediaUrlOf,
@@ -172,15 +173,13 @@ export async function generateCreatorAnchor({ framework, inputs, log }) {
       generatedAt: new Date().toISOString(),
     };
   } else if (creator.voice?.voiceDesign && !creator.voice?.referenceAudio) {
-    const sampleText =
-      String(inputs.voice_sample_text || creator.voice.sampleText || "").trim() ||
-      "哈喽大家好，今天给大家实测一款我自己最近一直在用的好物，真的特别顺手。";
+    const { text: sampleText, language: sampleLanguage } = resolveVoiceSampleText({
+      explicitText: inputs.voice_sample_text || creator.voice.sampleText,
+      voiceDesign: creator.voice.voiceDesign,
+    });
     const voiceRes = await runBoundScene(framework, {
       scene: "voice",
-      inputValues: {
-        text: sampleText,
-        voice_design: creator.voice.voiceDesign,
-      },
+      inputValues: buildSceneVoiceInputs({ text: sampleText, voiceDesign: creator.voice.voiceDesign }),
       title: `达人音色锁 · ${creator.name || creator.creatorId}`,
       expectType: "audio_list",
       log,
@@ -190,6 +189,7 @@ export async function generateCreatorAnchor({ framework, inputs, log }) {
       ...(creator.voice || {}),
       referenceAudio: generatedVoice,
       sampleText,
+      sampleLanguage,
       generatedAt: new Date().toISOString(),
     };
   }
