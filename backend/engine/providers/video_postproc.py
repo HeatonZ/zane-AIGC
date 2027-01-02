@@ -31,6 +31,7 @@ from backend.core.video_postproc import (
     inspect_video_postproc,
     project_video_postproc_settings,
     relay_vsr_weights,
+    upscaler_spec,
 )
 from backend.engine.tela_serve import TelaServeUnavailable
 from backend.engine.contracts import ProviderContext
@@ -679,6 +680,8 @@ class VideoPostprocessHost:
         timeout_seconds: float,
         cancel_event: asyncio.Event | None,
         idle_seconds: int,
+        upscale_interval: int | None = None,
+        upscale_detail: float | None = None,
     ) -> None:
         chunk_dir = interpolated.parent / "relayvsr-chunks"
         chunk_dir.mkdir(parents=True, exist_ok=True)
@@ -705,7 +708,7 @@ class VideoPostprocessHost:
         upscaled_chunks: list[Path] = []
         for idx, chunk_path in enumerate(chunks):
             data = await self._serve_manager.render_video(
-                fields={"upscaler": upscaler_name},
+                fields={"upscaler": upscaler_spec(upscaler_name, upscale_interval, upscale_detail)},
                 upload_field="ref",
                 upload_path=str(chunk_path),
                 timeout_seconds=timeout_seconds,
@@ -752,6 +755,8 @@ class VideoPostprocessHost:
         ffmpeg: str | None = None,
         duration_seconds: float | None = None,
         has_audio: bool = False,
+        upscale_interval: int | None = None,
+        upscale_detail: float | None = None,
     ) -> None:
         models_path = str(tela.get("modelsPath") or "")
         executable = str(tela.get("executablePath") or "")
@@ -782,10 +787,12 @@ class VideoPostprocessHost:
                 timeout_seconds=timeout_seconds,
                 cancel_event=cancel_event,
                 idle_seconds=idle_seconds,
+                upscale_interval=upscale_interval,
+                upscale_detail=upscale_detail,
             )
             return
         data = await self._serve_manager.render_video(
-            fields={"upscaler": upscaler.name},
+            fields={"upscaler": upscaler_spec(upscaler.name, upscale_interval, upscale_detail)},
             upload_field="ref", upload_path=str(interpolated),
             timeout_seconds=timeout_seconds, cancel_event=cancel_event,
             idle_seconds=idle_seconds,
@@ -1003,6 +1010,8 @@ class VideoPostprocessHost:
                     ffmpeg=ffmpeg,
                     duration_seconds=source_probe["durationSeconds"],
                     has_audio=bool(keep_audio and source_probe["hasAudio"]),
+                    upscale_interval=settings.get("upscaleInterval"),
+                    upscale_detail=settings.get("upscaleDetail"),
                 )
                 self._assert_output_file(raw_path, work_directory)
                 raw_probe = await self._probe(ffprobe, raw_path, timeout_seconds=timeout_seconds, cancel_event=ctx.cancel_event)
@@ -1145,6 +1154,8 @@ class VideoPostprocessHost:
                     ffmpeg=ffmpeg,
                     duration_seconds=expected_duration,
                     has_audio=bool(keep_audio and source_probe["hasAudio"]),
+                    upscale_interval=settings.get("upscaleInterval"),
+                    upscale_detail=settings.get("upscaleDetail"),
                 )
                 self._assert_output_file(raw_path, work_directory)
                 raw_probe = await self._probe(ffprobe, raw_path, timeout_seconds=timeout_seconds, cancel_event=ctx.cancel_event)
@@ -1276,6 +1287,8 @@ class VideoPostprocessHost:
                 ffmpeg=ffmpeg,
                 duration_seconds=source_probe["durationSeconds"],
                 has_audio=bool(keep_audio and source_probe["hasAudio"]),
+                upscale_interval=settings.get("upscaleInterval"),
+                upscale_detail=settings.get("upscaleDetail"),
             )
             self._assert_output_file(raw_path, work_directory)
             raw_probe = await self._probe(ffprobe, raw_path, timeout_seconds=timeout_seconds, cancel_event=ctx.cancel_event)

@@ -5,6 +5,7 @@ through injected fakes so the suite stays GPU-free and machine-independent.
 """
 from __future__ import annotations
 
+import ast
 import asyncio
 from contextlib import asynccontextmanager
 import json
@@ -15,17 +16,25 @@ from typing import Any
 from unittest import mock
 from uuid import UUID, uuid4
 
+from fastapi import FastAPI
+import httpx
+from pydantic import ValidationError
+
+from backend.contracts.registry import OperationRegistry
 from backend.core.errors import ApiError
+from backend.core.security import Principal, RequestContext
 from backend.core.video_postproc import (
     MIN_RELAY_VSR_VERSION,
     inspect_video_postproc,
     relay_vsr_weights,
     tela_version_supported,
+    upscaler_spec,
 )
 from backend.domains.runs.models import SubmitRunRequest
 from backend.domains.runs.service import RunService
 from backend.domains.settings.models import VideoPostprocUpdateRequest
 from backend.domains.settings.repo import MemorySettingsRepo
+from backend.domains.settings.system_routes import register_system_settings_routes
 from backend.domains.settings.system_service import SystemSettingsService
 from backend.domains.settings.video_postproc_service import VideoPostprocSettingsService
 from backend.engine.contracts import ProviderContext, ProviderRegistry, resolve_gpu_mode
@@ -156,6 +165,32 @@ class TelaVersionTests(unittest.TestCase):
         self.assertTrue(tela_version_supported(result or ""))
 
 
+class UpscalerSpecTests(unittest.TestCase):
+    def test_name_only_spec_is_byte_equivalent_to_the_legacy_payload(self) -> None:
+        self.assertEqual(upscaler_spec(DIT_NAME), DIT_NAME)
+
+    def test_default_interval_is_rendered_when_given(self) -> None:
+        self.assertEqual(upscaler_spec(DIT_NAME, 15), f"{DIT_NAME}:interval=15")
+        self.assertEqual(upscaler_spec(DIT_NAME, interval=15), f"{DIT_NAME}:interval=15")
+
+    def test_detail_zero_and_one_boundaries_are_kept(self) -> None:
+        self.assertEqual(upscaler_spec(DIT_NAME, 15, 0), f"{DIT_NAME}:interval=15:detail=0")
+        self.assertEqual(upscaler_spec(DIT_NAME, 15, 1), f"{DIT_NAME}:interval=15:detail=1")
+        self.assertEqual(upscaler_spec(DIT_NAME, 15, 0.0), f"{DIT_NAME}:interval=15:detail=0")
+        self.assertEqual(upscaler_spec(DIT_NAME, 15, 1.0), f"{DIT_NAME}:interval=15:detail=1")
+
+    def test_detail_fraction_keeps_fixed_order(self) -> None:
+        self.assertEqual(upscaler_spec(DIT_NAME, 15, 0.35), f"{DIT_NAME}:interval=15:detail=0.35")
+
+    def test_invalid_values_never_reach_the_spec(self) -> None:
+        for interval in (0, 121, -1, True, 15.0, "15"):
+            with self.subTest(interval=interval), self.assertRaises(ValueError):
+                upscaler_spec(DIT_NAME, interval, None)
+        for detail in (-0.1, 1.1, float("nan"), float("inf"), float("-inf"), True):
+            with self.subTest(detail=detail), self.assertRaises(ValueError):
+                upscaler_spec(DIT_NAME, 15, detail)
+
+
 class VideoPostprocSettingsTests(unittest.TestCase):
     def _service(self, repo: MemorySettingsRepo | None = None) -> VideoPostprocSettingsService:
         return VideoPostprocSettingsService(
@@ -171,11 +206,14 @@ class VideoPostprocSettingsTests(unittest.TestCase):
         self.assertFalse(view["enabled"])
         self.assertFalse(view["configured"])
         self.assertEqual(view["timeoutSeconds"], 3600)
+        self.assertEqual(view["upscaleInterval"], 15)
+        self.assertIsNone(view["upscaleDetail"])
         self.assertEqual(
             list(view),
             [
                 "id", "format", "revision", "enabled", "pythonPath", "runnerPath", "rifeRoot",
-                "rifeModelPath", "ffprobePath", "timeoutSeconds", "configured", "nextAction",
+                "rifeModelPath", "ffprobePath", "timeoutSeconds", "upscaleInterval", "upscaleDetail",
+                "configured", "nextAction",
             ],
         )
 
@@ -212,6 +250,153 @@ class VideoPostprocSettingsTests(unittest.TestCase):
     def test_extra_field_is_forbidden_by_the_request_model(self) -> None:
         with self.assertRaises(Exception):
             VideoPostprocUpdateRequest(revision=0, enabled=True, executablePath="/soft/tela/tela.exe")
+
+    def test_legacy_saved_row_reads_with_upscale_defaults_and_invalid_stored_values_fall_back(self) -> None:
+        async def go() -> tuple[dict[str, Any], dict[str, Any]]:
+            repo = MemorySettingsRepo()
+            await repo.put_checked(
+                "video-postproc",
+                0,
+                {
+                    "enabled": True,
+                    "pythonPath": "/opt/python",
+                    "runnerPath": "/opt/runner.py",
+                    "rifeRoot": "/opt/rife",
+                    "rifeModelPath": "/opt/rife/rife.pth",
+                    "ffprobePath": "/opt/ffprobe",
+                    "timeoutSeconds": 1800,
+                },
+            )
+            legacy = await self._service(repo).read()
+            await repo.put_checked(
+                "video-postproc",
+                1,
+                {"enabled": True, "upscaleInterval": 999, "upscaleDetail": 2.5, "timeoutSeconds": 1800},
+            )
+            corrupted = await self._service(repo).read()
+            return legacy, corrupted
+
+        legacy, corrupted = asyncio.run(go())
+        self.assertEqual((legacy["upscaleInterval"], legacy["upscaleDetail"]), (15, None))
+        self.assertEqual((corrupted["upscaleInterval"], corrupted["upscaleDetail"]), (15, None))
+
+    def test_update_round_trips_upscale_knobs_and_defaults(self) -> None:
+        base = dict(
+            enabled=True,
+            pythonPath="/opt/python",
+            runnerPath="/opt/runner.py",
+            rifeRoot="/opt/rife",
+            rifeModelPath="/opt/rife/rife.pth",
+            ffprobePath="/opt/ffprobe",
+        )
+
+        async def go() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
+            repo = MemorySettingsRepo()
+            service = self._service(repo)
+            first = await service.update(VideoPostprocUpdateRequest(revision=0, **base))
+            second = await service.update(
+                VideoPostprocUpdateRequest(
+                    revision=first["revision"], **base, upscaleInterval=30, upscaleDetail=0.35
+                )
+            )
+            third = await service.update(
+                VideoPostprocUpdateRequest(
+                    revision=second["revision"],
+                    enabled=False,
+                    upscaleInterval=120,
+                    upscaleDetail=None,
+                )
+            )
+            stored = await repo.get("video-postproc")
+            assert stored is not None
+            return first, second, stored.value, await service.read()
+
+        first, second, stored, view = asyncio.run(go())
+        self.assertEqual((first["upscaleInterval"], first["upscaleDetail"]), (15, None))
+        self.assertEqual((second["upscaleInterval"], second["upscaleDetail"]), (30, 0.35))
+        self.assertEqual(stored["upscaleInterval"], 120)
+        self.assertIsNone(stored["upscaleDetail"])
+        self.assertEqual((view["upscaleInterval"], view["upscaleDetail"]), (120, None))
+
+    def test_schema_accepts_upscale_boundaries_and_rejects_invalid_values(self) -> None:
+        base = dict(
+            revision=0,
+            enabled=True,
+            pythonPath="/opt/python",
+            runnerPath="/opt/runner.py",
+            rifeRoot="/opt/rife",
+            rifeModelPath="/opt/rife/rife.pth",
+            ffprobePath="/opt/ffprobe",
+        )
+        default = VideoPostprocUpdateRequest(**base)
+        self.assertEqual((default.upscaleInterval, default.upscaleDetail), (15, None))
+        for interval, detail in ((1, 0), (120, 1), (15, 0.35), (15, 0.0), (15, 1.0), (15, None)):
+            with self.subTest(interval=interval, detail=detail):
+                parsed = VideoPostprocUpdateRequest(**base, upscaleInterval=interval, upscaleDetail=detail)
+                self.assertEqual(parsed.upscaleInterval, interval)
+                self.assertEqual(parsed.upscaleDetail, None if detail is None else float(detail))
+        for bad in (
+            {"upscaleInterval": 0},
+            {"upscaleInterval": 121},
+            {"upscaleInterval": -1},
+            {"upscaleInterval": True},
+            {"upscaleInterval": 15.0},
+            {"upscaleInterval": "15"},
+            {"upscaleDetail": -0.1},
+            {"upscaleDetail": 1.1},
+            {"upscaleDetail": float("nan")},
+            {"upscaleDetail": float("inf")},
+            {"upscaleDetail": float("-inf")},
+            {"upscaleDetail": "nan"},
+            {"upscaleDetail": True},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValidationError):
+                VideoPostprocUpdateRequest(**base, **bad)
+
+    def test_patch_route_rejects_out_of_range_upscale_knobs_with_422(self) -> None:
+        repo = MemorySettingsRepo()
+        registry = OperationRegistry()
+        register_system_settings_routes(registry, SystemSettingsService(repo))
+        app = FastAPI()
+
+        async def context(_request: Any) -> RequestContext:
+            return RequestContext(
+                request_id="test",
+                principal=Principal(user_id="test", username="test", role="admin", enabled=True),
+            )
+
+        registry.mount_fastapi(app, context)
+        payload = {
+            "revision": 0,
+            "enabled": True,
+            "pythonPath": "/opt/python",
+            "runnerPath": "/opt/runner.py",
+            "rifeRoot": "/opt/rife",
+            "rifeModelPath": "/opt/rife/rife.pth",
+            "ffprobePath": "/opt/ffprobe",
+        }
+
+        async def go() -> list[int]:
+            statuses: list[int] = []
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                for bad in (
+                    {"upscaleInterval": 0},
+                    {"upscaleInterval": 121},
+                    {"upscaleDetail": -0.1},
+                    {"upscaleDetail": 1.1},
+                    {"upscaleDetail": "nan"},
+                    {"upscaleDetail": "inf"},
+                ):
+                    body = json.dumps({**payload, **bad})
+                    response = await client.patch(
+                        "/api/v1/settings/video-postproc",
+                        content=body,
+                        headers={"content-type": "application/json"},
+                    )
+                    statuses.append(response.status_code)
+            return statuses
+
+        self.assertEqual(asyncio.run(go()), [422] * 6)
 
     def test_readiness_fails_when_dependencies_are_missing(self) -> None:
         report = asyncio.run(self._service().check())
@@ -688,7 +873,7 @@ class HostOperationTests(unittest.TestCase):
         self.assertEqual(len(serve_calls), 1)
         call = serve_calls[0]
         self.assertEqual(call["upload_field"], "ref")
-        self.assertEqual(call["upscaler"], DIT_NAME)
+        self.assertEqual(call["upscaler"], f"{DIT_NAME}:interval=15")
         self.assertTrue(call["upload_path"].endswith("interpolated.mp4"))
         self.assertEqual(interpolated["items"][0]["filename"], upscaled["items"][0]["filename"].replace("upscaled", "interpolated"))
         for value in (interpolated, upscaled):
@@ -825,6 +1010,119 @@ class HostOperationTests(unittest.TestCase):
         filename = upscaled["items"][0]["filename"]
         self.assertTrue(filename.endswith("-upscaled.mp4"))
         self.assertTrue((media_dir / filename).is_file())
+
+    def test_host_sends_configured_upscale_interval_and_zero_detail_on_single_pass(self) -> None:
+        tmp, root, _models, settings, tela = self._fixture()
+        self.addCleanup(tmp.cleanup)
+        run_dir = root / "runs" / str(uuid4())
+        plan = {
+            "schemaVersion": 2,
+            "operation": "video_postprocess",
+            "mode": "upscale",
+            "source": "video",
+            "output": {"keepAudio": True},
+        }
+        ctx, _source = self._context(run_dir, plan=plan)
+        serve_calls: list[dict[str, str]] = []
+        probes = {
+            "input.mp4": _stream(320, 240, 10, 20, 2.0, audio=True),
+            "relayvsr-x2.mp4": _stream(640, 480, 10, 20, 2.0, audio=True),
+            "resized.mp4": _stream(1440, 1080, 10, 20, 2.0, audio=True),
+            "upscaled.mp4": _stream(1440, 1080, 10, 20, 2.0, audio=True),
+        }
+        host = self._host(
+            root,
+            settings={**settings, "upscaleInterval": 20, "upscaleDetail": 0},
+            tela=tela,
+            probes=probes,
+            serve_calls=serve_calls,
+        )
+
+        asyncio.run(host.execute(ctx, {"type": "video_postprocess", "version": 2}, plan))
+
+        self.assertEqual(len(serve_calls), 1)
+        self.assertEqual(serve_calls[0]["upscaler"], f"{DIT_NAME}:interval=20:detail=0")
+
+    def test_host_sends_configured_upscale_knobs_on_chunked_path(self) -> None:
+        tmp, root, _models, settings, tela = self._fixture()
+        self.addCleanup(tmp.cleanup)
+        run_dir = root / "runs" / str(uuid4())
+        plan = {
+            "schemaVersion": 2,
+            "operation": "video_postprocess",
+            "mode": "upscale",
+            "source": "video",
+            "output": {"keepAudio": True},
+        }
+        ctx, _source = self._context(run_dir, plan=plan)
+        serve_calls: list[dict[str, str]] = []
+        long_source = _stream(320, 240, 10, 500, 50.0, audio=True)
+        long_upscaled = _stream(1440, 1080, 10, 500, 50.0, audio=True)
+        probes = {
+            "input.mp4": long_source,
+            "resized.mp4": long_upscaled,
+            "relayvsr-x2.mp4": long_upscaled,
+            "upscaled.mp4": long_upscaled,
+        }
+        host = self._host(
+            root,
+            settings={**settings, "upscaleInterval": 30, "upscaleDetail": 0.35},
+            tela=tela,
+            probes=probes,
+            serve_calls=serve_calls,
+        )
+
+        _interpolated, upscaled = asyncio.run(
+            host.execute(ctx, {"type": "video_postprocess", "version": 2}, plan)
+        )
+
+        self.assertIsNotNone(upscaled)
+        self.assertEqual(len(serve_calls), 1)
+        self.assertTrue(serve_calls[0]["upload_path"].endswith("chunk_%04d.mp4"))
+        self.assertEqual(serve_calls[0]["upscaler"], f"{DIT_NAME}:interval=30:detail=0.35")
+
+
+class UpscalerSpecWiringTests(unittest.TestCase):
+    def test_single_pass_and_chunked_render_calls_both_use_upscaler_spec(self) -> None:
+        source = (
+            Path(__file__).resolve().parents[1]
+            / "backend" / "engine" / "providers" / "video_postproc.py"
+        ).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        functions = {
+            node.name: node
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in {"_upscale", "_upscale_chunked"}
+        }
+        self.assertEqual(set(functions), {"_upscale", "_upscale_chunked"})
+        total_render_calls = 0
+        for name, func in functions.items():
+            upscaler_spec_calls = 0
+            render_calls = 0
+            for node in ast.walk(func):
+                if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "render_video"):
+                    continue
+                render_calls += 1
+                fields = next((kw.value for kw in node.keywords if kw.arg == "fields"), None)
+                self.assertIsInstance(fields, ast.Dict, name)
+                values = [
+                    value for key, value in zip(fields.keys, fields.values)
+                    if isinstance(key, ast.Constant) and key.value == "upscaler"
+                ]
+                self.assertEqual(len(values), 1, name)
+                value = values[0]
+                self.assertTrue(
+                    isinstance(value, ast.Call)
+                    and isinstance(value.func, ast.Name)
+                    and value.func.id == "upscaler_spec",
+                    f"{name} 必须用共享的 upscaler_spec 生成 upscaler 字段",
+                )
+                upscaler_spec_calls += 1
+            self.assertEqual(render_calls, 1, name)
+            self.assertEqual(upscaler_spec_calls, 1, name)
+            total_render_calls += render_calls
+        self.assertEqual(total_render_calls, 2)
 
 class ProviderBranchTests(unittest.TestCase):
     def _ctx(self, *, declaration: Any, ports: tuple[dict[str, Any], ...] = OUTPUT_PORTS) -> ProviderContext:
@@ -1048,7 +1346,13 @@ class TelaUpscaleAndGpuGuardTests(unittest.TestCase):
                 await repo.put_checked(
                     "video-postproc",
                     0,
-                    {"enabled": True, "ffprobePath": str(ffprobe), "timeoutSeconds": 120},
+                    {
+                        "enabled": True,
+                        "ffprobePath": str(ffprobe),
+                        "timeoutSeconds": 120,
+                        "upscaleInterval": 30,
+                        "upscaleDetail": 0.6,
+                    },
                 )
                 await repo.put_checked(
                     "tela",
@@ -1134,6 +1438,7 @@ class TelaUpscaleAndGpuGuardTests(unittest.TestCase):
             self.assertEqual(outcome.status, "completed", outcome.error_message)
             self.assertIn("result", outcome.outputs)
             self.assertEqual(len(serve_calls), 1)
+            self.assertEqual(serve_calls[0]["upscaler"], f"{DIT_NAME}:interval=30:detail=0.6")
 
 
 class VideoInterpolateProviderTests(unittest.TestCase):

@@ -9,6 +9,8 @@ export interface VideoPostprocSettings {
   rifeModelPath: string;
   ffprobePath: string;
   timeoutSeconds: number;
+  upscaleInterval: number;
+  upscaleDetail: number | null;
   id: "video-postproc";
   format: "zane-studio.video-postproc/v2";
   configured: boolean;

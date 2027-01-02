@@ -1,7 +1,11 @@
 """Pydantic models for audio.cpp, video post-processing, and system settings."""
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictStr, field_validator
+
+from backend.core.video_postproc import UPSCALE_INTERVAL_DEFAULT, UPSCALE_INTERVAL_MAX, UPSCALE_INTERVAL_MIN
 
 
 class VideoPostprocUpdateRequest(BaseModel):
@@ -18,6 +22,15 @@ class VideoPostprocUpdateRequest(BaseModel):
     rifeModelPath: StrictStr = ""
     ffprobePath: StrictStr = ""
     timeoutSeconds: StrictInt = Field(default=3600, ge=1, le=21600)
+    upscaleInterval: StrictInt = Field(default=UPSCALE_INTERVAL_DEFAULT, ge=UPSCALE_INTERVAL_MIN, le=UPSCALE_INTERVAL_MAX)
+    upscaleDetail: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+
+    @field_validator("upscaleDetail", mode="before")
+    @classmethod
+    def _reject_bool_detail(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("upscaleDetail 必须是 0..1 之间的浮点数")
+        return value
 
 
 class AudioCppTtsUpdateRequest(BaseModel):
