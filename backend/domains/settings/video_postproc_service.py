@@ -70,7 +70,13 @@ class VideoPostprocSettingsService:
         paths = {field: getattr(body, field).strip(_TRIM) for field in VIDEO_POSTPROC_PATH_FIELDS}
         if not all(_valid_optional_local_path(path) for path in paths.values()):
             raise ApiError(400, "VIDEO_POSTPROC_INVALID_CONFIG", "视频后处理配置无效")
-        payload = {"enabled": body.enabled, **paths, "timeoutSeconds": int(body.timeoutSeconds)}
+        payload = {
+            "enabled": body.enabled,
+            **paths,
+            "timeoutSeconds": int(body.timeoutSeconds),
+            "upscaleInterval": int(body.upscaleInterval),
+            "upscaleDetail": None if body.upscaleDetail is None else float(body.upscaleDetail),
+        }
         stored = await self._repo.put_checked(VIDEO_POSTPROC_SETTING_KEY, body.revision, payload)
         tela = await self._tela()
         return project_video_postproc_settings(stored.value, stored.revision, tela)

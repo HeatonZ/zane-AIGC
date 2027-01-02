@@ -7,6 +7,7 @@ either side of the domains/engine boundary.
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 from pathlib import Path
 import re
@@ -21,6 +22,9 @@ VIDEO_POSTPROC_DEFAULT_SHORT_SIDE = 1080
 RELAY_VSR_SELECTOR = "relayvsr:x2"
 MAX_VIDEO_POSTPROC_INPUT_BYTES = 4 * 1024**3
 MAX_VIDEO_POSTPROC_OUTPUT_BYTES = 8 * 1024**3
+UPSCALE_INTERVAL_DEFAULT = 15
+UPSCALE_INTERVAL_MIN = 1
+UPSCALE_INTERVAL_MAX = 120
 
 # Either the quantised x2 DiT or one of the half-precision variants satisfies
 # the readiness check; the host never picks a weight file on its own.
@@ -59,16 +63,64 @@ VIDEO_POSTPROC_DEFAULTS: dict[str, Any] = {
     "rifeModelPath": "",
     "ffprobePath": "",
     "timeoutSeconds": 3600,
+    "upscaleInterval": UPSCALE_INTERVAL_DEFAULT,
+    "upscaleDetail": None,
 }
 VIDEO_POSTPROC_PATH_FIELDS: tuple[str, ...] = ("pythonPath", "runnerPath", "rifeRoot", "rifeModelPath", "ffprobePath")
 
 VersionProber = Callable[..., Awaitable[str | None]]
 
 
+def _format_upscale_detail(value: float) -> str:
+    text = repr(float(value))
+    return text[:-2] if text.endswith(".0") else text
+
+
+def upscaler_spec(name: str, interval: int | None = None, detail: float | None = None) -> str:
+    """Render the Tela `--upscaler` spec with a single fixed knob order.
+
+    With no knobs the bare weight name is returned byte-for-byte as before.
+    Invalid knobs raise instead of ever being rendered into a request.
+    """
+    if not isinstance(name, str) or not name:
+        raise ValueError("upscaler name 必须是非空字符串")
+    if interval is not None:
+        if isinstance(interval, bool) or not isinstance(interval, int) or not UPSCALE_INTERVAL_MIN <= interval <= UPSCALE_INTERVAL_MAX:
+            raise ValueError(f"upscale interval 必须是 {UPSCALE_INTERVAL_MIN}..{UPSCALE_INTERVAL_MAX} 的整数")
+    normalized_detail: float | None = None
+    if detail is not None:
+        if isinstance(detail, bool) or not isinstance(detail, (int, float)):
+            raise ValueError("upscale detail 必须是 0..1 之间的浮点数")
+        normalized_detail = float(detail)
+        if not math.isfinite(normalized_detail) or not 0.0 <= normalized_detail <= 1.0:
+            raise ValueError("upscale detail 必须是 0..1 之间的有限浮点数")
+    parts = [name]
+    if interval is not None:
+        parts.append(f"interval={interval}")
+    if normalized_detail is not None:
+        parts.append(f"detail={_format_upscale_detail(normalized_detail)}")
+    return ":".join(parts)
+
+
+def _projected_upscale_interval(value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return UPSCALE_INTERVAL_DEFAULT
+    return value if UPSCALE_INTERVAL_MIN <= value <= UPSCALE_INTERVAL_MAX else UPSCALE_INTERVAL_DEFAULT
+
+
+def _projected_upscale_detail(value: Any) -> float | None:
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+        return None
+    return number
+
+
 def project_video_postproc_settings(
     saved: dict[str, Any] | None, revision: int, tela: dict[str, Any]
 ) -> dict[str, Any]:
-    """Project the exact 11-field Node wire shape in schema key order.
+    """Project the exact Node wire shape in schema key order.
 
     `configured` spans both documents: the RIFE/ffprobe paths live here while the
     Tela executable and model root stay in the Tela settings document.
@@ -88,6 +140,8 @@ def project_video_postproc_settings(
         "rifeModelPath": str(merged["rifeModelPath"]),
         "ffprobePath": str(merged["ffprobePath"]),
         "timeoutSeconds": int(merged["timeoutSeconds"]),
+        "upscaleInterval": _projected_upscale_interval(merged.get("upscaleInterval")),
+        "upscaleDetail": _projected_upscale_detail(merged.get("upscaleDetail")),
         "configured": configured,
         "nextAction": VIDEO_POSTPROC_NEXT_ACTION,
     }
