@@ -595,11 +595,20 @@ class PackageQueriesMixin:
             else None
         )
         base = _to_run_response(row, billable=row.max_reserved_credits > 0, action_labels=self._action_labels, extensions=self._extensions)
+        snap = row.snapshot if isinstance(row.snapshot, dict) else {}
+        raw_error = snap.get("error") if isinstance(snap.get("error"), dict) else None
+        error_code = str(raw_error.get("code") or "").strip() if raw_error else ""
+        error_message = str(raw_error.get("message") or "").strip() if raw_error else ""
+        error_run_id = str(raw_error.get("runId") or "").strip() if raw_error else ""
         return SelfPackageRunDetailResponse(
             **base.model_dump(),
             title=title,
             stage=stage,
             credit=credit_info,
+            # 失败可诊断：只下发结构化的原因码 + 子运行 ID + 经过脱敏的文案。
+            error=(error_message or None) if row.status == "failed" else None,
+            errorCode=(error_code or None) if row.status == "failed" else None,
+            errorRunId=(error_run_id or None) if row.status == "failed" else None,
         )
 
     async def get_self_run_inputs(self, principal: Principal, package_run_id: str) -> SelfPackageRunInputsResponse:

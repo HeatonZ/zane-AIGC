@@ -22,7 +22,12 @@ export type ServiceRunDetail = ServiceRunSummary & {
   confirmation?: { step: number; total: number; itemId: string; actions: string[] };
   retry?: { step: number; total: number; itemId: string; action: "retry" };
   credit?: { total: number; settlement?: { charged: number; refunded: number } };
+  /** 已脱敏的失败文案（不含内部堆栈、组件名或原始输入）。 */
   error?: string;
+  /** 失败原因码，例如 CODE_EXECUTION_FAILED；与 errorRunId 一起用来定位失败子场景。 */
+  errorCode?: string;
+  /** 失败子场景的运行 ID（平台结构化下发，便于用户/支持按编号追溯）。 */
+  errorRunId?: string;
 };
 
 export type ServicePackage = {

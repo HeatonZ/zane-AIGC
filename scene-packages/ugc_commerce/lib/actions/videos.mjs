@@ -10,6 +10,7 @@ import {
   loadDoc,
   MAX_HARD_VIDEO_SECONDS,
   MAX_RECOMMENDED_VIDEO_SECONDS,
+  normalizeClipSeconds,
   normalizeId,
   normalizeVideoNo,
   productStoreKey,
@@ -33,8 +34,7 @@ function normalizeClipInput(raw, index, existing = null) {
   const clipId = String(raw.clip_id || raw.clipId || existing?.clipId || `c${String(index + 1).padStart(2, "0")}`).trim();
   const roleRaw = String(raw.role || existing?.role || (index === 0 ? "hook" : "talking_head")).trim().toLowerCase();
   const role = VALID_ROLES.has(roleRaw) ? roleRaw : "talking_head";
-  const durationRaw = Number(raw.duration_seconds ?? raw.durationSeconds ?? existing?.durationSeconds ?? 5);
-  const durationSeconds = Number.isFinite(durationRaw) ? Math.min(15, Math.max(2, durationRaw)) : 5;
+  const durationSeconds = normalizeClipSeconds(raw.duration_seconds ?? raw.durationSeconds ?? existing?.durationSeconds);
   const audioModeRaw = String(raw.audio_mode || raw.audioMode || existing?.audioMode || "auto").trim().toLowerCase();
   const audioMode = VALID_AUDIO_MODES.has(audioModeRaw) ? audioModeRaw : "auto";
   const isBRoll = role === "product_demo" || role === "comparison";

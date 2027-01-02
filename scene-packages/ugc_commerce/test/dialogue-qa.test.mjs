@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import manifest from "../package.json";
 import createPackage, { __test } from "../index.mjs";
 import { EN_VOICE_SAMPLE_TEXT, ZH_VOICE_SAMPLE_TEXT } from "../lib/actions/audio.mjs";
@@ -249,7 +250,7 @@ describe("B · native 口播 prompt 直接编译 <d> 标签与防挤压硬约束
     expect(prompt).toContain("<Audio 1>");
     expect(prompt).toContain("不添加");
     expect(prompt).toContain("不增词、不减词、不重复");
-    expect(prompt).toContain("严禁即兴添加 <d> 以外的任何台词");
+    expect(prompt).toContain("严禁即兴添加对白标签以外的任何台词");
   });
 
   test("中文台词 <d>[Chinese]；无参考音色时不含 <Audio 1>；forced / silent 分支不变", () => {
@@ -281,6 +282,133 @@ describe("B · native 口播 prompt 直接编译 <d> 标签与防挤压硬约束
     });
     expect(silent).toContain("【静音画面】");
     expect(silent).not.toContain("<d>");
+  });
+});
+
+/**
+ * 反契约测试：用与下游 `video-prompt-text` 的 tela_video_parameters 完全相同的正则跑一遍，
+ * 剥离成对 `<d>...</d>` 后残留必须为 0。
+ *
+ * 生产事故（v0.19.7 部署后约 11 小时）：native 口播 prompt 在「解释」标签时写了裸 `<d>`，
+ * 下游 `/<\s*\/?\s*d\b/i` 命中 → 抛「对白标签不完整」→ CODE_EXECUTION_FAILED，
+ * 线上所有带口播的 native 单镜全部无法出片。CI 全绿是因为旧断言把 bug 锁成了预期行为。
+ */
+const DOWNSTREAM_DIALOGUE_PAIR = /<d>([^<>]*)<\/d>/g;
+const DOWNSTREAM_LEFTOVER = /<\s*\/?\s*d\b/i;
+const RETAKE_CORRECTION =
+  "\n\n【重拍口播硬纠偏】上次原声出现了指定台词以外的多余发音或漏词。本次必须严格逐字说出对白标签内的文本，语速连贯干净，不添加任何其他词语、语气词或旁白。";
+
+function assertDialogueTagsClean(prompt) {
+  const stripped = prompt.replace(DOWNSTREAM_DIALOGUE_PAIR, "");
+  expect(DOWNSTREAM_LEFTOVER.test(stripped)).toBe(false);
+}
+
+describe("B2 · 反契约：对白标签在真实下游正则下残留必须为 0", () => {
+  const base = { creator: { creatorId: "mei", name: "Mei" }, product: { name: "Roller" }, video: {} };
+
+  test("native + 有参考音色 / native + 无参考音色 / forced / silent 四分支", () => {
+    const nativeRef = __test.buildI2vRefPrompt({
+      ...base, clip: { spokenLine: SCRIPT_EN, visualBrief: "hook" },
+      audioPlan: { effectiveMode: "native", usesAudioTag: true }, creatorRefIndex: 1, productRefIndices: [2],
+    });
+    assertDialogueTagsClean(nativeRef);
+    expect(nativeRef.match(DOWNSTREAM_DIALOGUE_PAIR)).toEqual([`<d>[English] ${SCRIPT_EN}</d>`]);
+
+    const nativeNoRef = __test.buildI2vRefPrompt({
+      ...base, clip: { spokenLine: "这款粘毛器来回滚两下就干净。", visualBrief: "演示" },
+      audioPlan: { effectiveMode: "native", usesAudioTag: false }, creatorRefIndex: 1, productRefIndices: [2],
+    });
+    assertDialogueTagsClean(nativeNoRef);
+
+    for (const [mode, spokenLine] of [["forced", SCRIPT_EN], ["silent", ""]]) {
+      const prompt = __test.buildI2vRefPrompt({
+        ...base, clip: { spokenLine }, audioPlan: { effectiveMode: mode }, creatorRefIndex: 1, productRefIndices: [2],
+      });
+      assertDialogueTagsClean(prompt);
+      expect(prompt.match(DOWNSTREAM_DIALOGUE_PAIR)).toBeNull();
+    }
+  });
+
+  test("重拍 prompt（prompt + DIALOGUE_RETAKE_CORRECTION）同样干净", () => {
+    const prompt = __test.buildI2vRefPrompt({
+      ...base, clip: { spokenLine: SCRIPT_EN }, audioPlan: { effectiveMode: "native", usesAudioTag: true },
+      creatorRefIndex: 1, productRefIndices: [2],
+    });
+    assertDialogueTagsClean(`${prompt}${RETAKE_CORRECTION}`);
+    expect(RETAKE_CORRECTION).not.toMatch(DOWNSTREAM_LEFTOVER);
+  });
+
+  test("台词自带尖括号（'Save 5 > 3 dollars'、'<Pro>'）被清洗后仍能通过", () => {
+    for (const spokenLine of ["Save 5 > 3 dollars today", "Try the new <Pro> formula", "a < b and c > d"]) {
+      const prompt = __test.buildI2vRefPrompt({
+        ...base, clip: { spokenLine }, audioPlan: { effectiveMode: "native", usesAudioTag: true },
+        creatorRefIndex: 1, productRefIndices: [2],
+      });
+      assertDialogueTagsClean(prompt);
+      expect(prompt.match(DOWNSTREAM_DIALOGUE_PAIR)).toHaveLength(1);
+      expect(prompt).toContain(spokenLine.replace(/[<>]/g, ""));
+      expect(prompt).not.toContain(spokenLine);
+    }
+  });
+
+  test("回归哨兵：旧实现（裸 <d> 说明 / 台词含尖括号）在真实下游正则下必红", () => {
+    expect(DOWNSTREAM_LEFTOVER.test("逐字说出 <d>[English] hi</d>。严禁即兴添加 <d> 以外的任何台词。".replace(DOWNSTREAM_DIALOGUE_PAIR, ""))).toBe(true);
+    expect(DOWNSTREAM_LEFTOVER.test("逐字说出 <d>[English] Save 5 > 3</d>。".replace(DOWNSTREAM_DIALOGUE_PAIR, ""))).toBe(true);
+  });
+});
+
+/**
+ * 端到端：把真实生成的 prompt 喂给 `examples/scenes/video-prompt-text.json` 里
+ * `tela_video_parameters` 的原版校验代码（就是线上抛「对白标签不完整」的那段）。
+ * 覆盖验收项：native 英文/中文台词、重拍 prompt、台词含尖括号、15s 与 30s。
+ */
+describe("B3 · 真实下游 tela_video_parameters 校验代码端到端", () => {
+  const sceneJson = JSON.parse(
+    readFileSync(new URL("../../../examples/scenes/video-prompt-text.json", import.meta.url), "utf8"),
+  );
+  const validatorCode = sceneJson.workflow.steps.find((s) => s.id === "tela_video_parameters").capabilityConfig.code;
+  const runValidator = (inputs) => new Function("inputs", validatorCode)(inputs);
+
+  const base = { creator: { creatorId: "mei", name: "Mei" }, product: { name: "Roller" }, video: {} };
+  const refsInputs = { references: [{}, {}], audio_references: [{}] };
+
+  test("native 英文台词 15s：通过真实校验并解析出对白", () => {
+    const prompt = __test.buildI2vRefPrompt({
+      ...base, clip: { spokenLine: SCRIPT_EN, visualBrief: "hook" },
+      audioPlan: { effectiveMode: "native", usesAudioTag: true }, creatorRefIndex: 1, productRefIndices: [2],
+    });
+    const out = runValidator({ mp: 1, ratio: "9:16", time: 15, prompt, ...refsInputs });
+    expect(out.frames).toBe(362);
+    expect(JSON.parse(out.request).items[0].source).toContain(`<d>[English] ${SCRIPT_EN}</d>`);
+  });
+
+  test("native 中文台词 15s：通过真实校验", () => {
+    const zh = "这款粘毛器来回滚两下就干净，不用换替换芯。";
+    const prompt = __test.buildI2vRefPrompt({
+      ...base, clip: { spokenLine: zh, visualBrief: "演示" },
+      audioPlan: { effectiveMode: "native", usesAudioTag: false }, creatorRefIndex: 1, productRefIndices: [2],
+    });
+    const out = runValidator({ mp: 1, ratio: "9:16", time: 15, prompt, references: [{}, {}] });
+    expect(out.frames).toBe(362);
+    expect(JSON.parse(out.request).items[0].source).toContain(`<d>[Chinese] ${zh}</d>`);
+  });
+
+  test("重拍 prompt 与含尖括号台词：通过真实校验", () => {
+    const prompt = __test.buildI2vRefPrompt({
+      ...base, clip: { spokenLine: "Save 5 > 3 dollars on the <Pro> formula" },
+      audioPlan: { effectiveMode: "native", usesAudioTag: true }, creatorRefIndex: 1, productRefIndices: [2],
+    });
+    expect(() => runValidator({ mp: 1, ratio: "9:16", time: 15, prompt: `${prompt}${RETAKE_CORRECTION}`, ...refsInputs })).not.toThrow();
+  });
+
+  test("30s 通过真实校验（736 帧），31s 被下游拒绝", () => {
+    const prompt = __test.buildI2vRefPrompt({
+      ...base, clip: { spokenLine: SCRIPT_EN, durationSeconds: 30 },
+      audioPlan: { effectiveMode: "native", usesAudioTag: true }, creatorRefIndex: 1, productRefIndices: [2],
+    });
+    const out = runValidator({ mp: 1, ratio: "9:16", time: 30, prompt, ...refsInputs });
+    expect(out.frames).toBe(736);
+    expect(() => runValidator({ mp: 1, ratio: "9:16", time: 31, prompt, ...refsInputs })).toThrow("请填写 1–30 秒视频时长");
   });
 });
 

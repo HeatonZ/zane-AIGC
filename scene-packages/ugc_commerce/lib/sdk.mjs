@@ -92,6 +92,12 @@ export async function runBoundScene(framework, { scene, inputValues, title, expe
     if (typeof finished?.errorCode === "string" && finished.errorCode.trim()) {
       err.code = finished.errorCode;
     }
+    // 失败可诊断：把「子运行 ID」结构化带出包层（→ worker 错误帧 → 平台回执）。
+    // 以前 code 挂在 err.code 上，但包层往上抛时丢了；前端只剩「运行未成功」。
+    if (typeof finished?.runId === "string" && finished.runId.trim()) {
+      err.sceneRunId = finished.runId;
+    }
+    err.scene = scene;
     throw err;
   }
   const media = expectType ? extractMedia(finished.outputs, expectType) : [];

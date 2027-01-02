@@ -114,9 +114,46 @@ export async function readPackageReceipt<T extends PackageReceipt>(actor: string
   return checkedRun(run, intent);
 }
 
-export function receiptStatus(run: PackageReceipt & { stage?: string }): string {
+/**
+ * 失败时把「原因码 + 子运行 ID」带给用户。
+ *
+ * 事故复盘：v0.19.7 让所有 native 口播单镜挂在 CODE_EXECUTION_FAILED，但回执只有
+ * 「运行未成功（失败不扣费）」——除非用户把后台日志贴过来，否则无从定位。这里只展示
+ * 平台已经下发的结构化诊断，不回显内部堆栈、组件名或原始输入。
+ */
+export type FailureAwareReceipt = PackageReceipt & {
+  stage?: string;
+  error?: string | null;
+  errorCode?: string | null;
+  errorRunId?: string | null;
+};
+
+/** 结构化失败诊断：「失败原因: <code> · 子运行 <id>」；没有诊断字段时返回空串。 */
+export function failureReason(run: FailureAwareReceipt): string {
+  const code = typeof run.errorCode === "string" ? run.errorCode.trim() : "";
+  const runId = typeof run.errorRunId === "string" ? run.errorRunId.trim() : "";
+  if (!code && !runId) return "";
+  return `失败原因: ${code || "未知"}${runId ? ` · 子运行 ${runId}` : ""}`;
+}
+
+export function receiptStatus(run: FailureAwareReceipt): string {
   if (run.status === "completed_with_errors") return "部分完成";
   const status = run.stage ?? run.status;
-  return ({ queued: "排队中", running: "进行中", waiting_confirm: "等你确认", completed: "已完成",
+  const base = ({ queued: "排队中", running: "进行中", waiting_confirm: "等你确认", completed: "已完成",
     failed: "运行未成功", cancelled: "已取消" } as Record<string, string>)[status] ?? "已受理";
+  if (base !== "运行未成功") return base;
+  const reason = failureReason(run);
+  return reason ? `${base}（${reason}）` : base;
+}
+
+/**
+ * 失败 banner 文案：优先展示「失败原因: <code> · 子运行 <id>」，再附上已脱敏的可读文案。
+ * 没有结构化诊断时退回原来的 error 文案 / receiptStatus。
+ */
+export function failureBanner(run: FailureAwareReceipt): string {
+  const reason = failureReason(run);
+  const message = typeof run.error === "string" ? run.error.trim() : "";
+  if (reason) return message ? `${reason}：${message}` : reason;
+  if (message) return message;
+  return receiptStatus(run);
 }

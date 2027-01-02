@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import manifest from "../package.json";
 import createPackage from "../index.mjs";
 import { videoStoreKey } from "../lib/state.mjs";
 
@@ -1214,5 +1215,149 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     expect(dryCleared.outputs.hasLastFrame).toBe(false);
     expect(dryCleared.outputs.videoInputsPreview.last_frame).toBeUndefined();
     expect(dryCleared.outputs.videoInputsPreview.prompt).not.toContain("首尾帧硬锁");
+  });
+});
+
+/**
+ * 单镜 30 秒（P2）：四处夹取必须一起放开，且越界必须报错而不是静默夹取。
+ * 历史 bug：produce.mjs 对 2–15 之外的 duration_seconds 直接忽略，传 30 被悄悄丢掉、
+ * 保留旧值 15；videos.mjs / produce.mjs 各自的 Math.min(15, ...) 也会再削一次。
+ */
+describe("单镜 30 秒上限与越界报错", () => {
+  async function setup() {
+    const mock = createMockFramework();
+    const pkg = createPackage(mock.framework);
+    await pkg.run({ action: "upsert_product", inputs: { product_id: "chair_01", product_name: "折叠椅" } });
+    await pkg.run({
+      action: "create_video",
+      inputs: {
+        product_id: "chair_01",
+        video_no: "v01",
+        clips: [{ clip_id: "c01", role: "hook", duration_seconds: 15, visual_brief: "展示折叠椅", spoken_line: "This chair folds flat." }],
+      },
+    });
+    return { ...mock, pkg };
+  }
+
+  test("create_video 接受 30 秒单镜，inspect_video 读回 30", async () => {
+    const { pkg } = await setup();
+    await pkg.run({
+      action: "update_video",
+      inputs: { product_id: "chair_01", video_no: "v01", clips: [{ clip_id: "c01", duration_seconds: 30, visual_brief: "展示折叠椅" }] },
+    });
+    const inspected = await pkg.run({ action: "inspect_video", inputs: { product_id: "chair_01", video_no: "v01" } });
+    expect(inspected.outputs.clips[0].durationSeconds).toBe(30);
+  });
+
+  test("produce_clip duration_seconds=30 真正透传到 video 场景 time（旧实现被丢成 15）", async () => {
+    const { pkg, sceneCalls } = await setup();
+    const res = await pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "chair_01", video_no: "v01", clip_id: "c01", duration_seconds: 30 },
+    });
+    const vidCall = sceneCalls.find((c) => c.scene === "video");
+    expect(vidCall.inputValues.time).toBe(30);
+    expect(res.outputs.receipt.durationSeconds).toBe(30);
+    const inspected = await pkg.run({ action: "inspect_video", inputs: { product_id: "chair_01", video_no: "v01" } });
+    const take = inspected.outputs.videoDoc.clips.c01.takes.at(-1);
+    expect(take.generationInput.params.durationSeconds).toBe(30);
+  });
+
+  test("传 31 明确报单镜上限错误，不静默变 15 或 30，且旧值不被覆盖", async () => {
+    const { pkg } = await setup();
+    await expect(pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "chair_01", video_no: "v01", clip_id: "c01", duration_seconds: 31 },
+    })).rejects.toThrow("单镜时长上限 30 秒，收到 31");
+    await expect(pkg.run({
+      action: "update_video",
+      inputs: { product_id: "chair_01", video_no: "v01", clips: [{ clip_id: "c01", duration_seconds: 31 }] },
+    })).rejects.toThrow("单镜时长上限 30 秒，收到 31");
+    const inspected = await pkg.run({ action: "inspect_video", inputs: { product_id: "chair_01", video_no: "v01" } });
+    expect(inspected.outputs.clips[0].durationSeconds).toBe(15);
+  });
+
+  test("下界与非法值同样报错：1 秒 / NaN", async () => {
+    const { pkg } = await setup();
+    await expect(pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "chair_01", video_no: "v01", clip_id: "c01", duration_seconds: 1 },
+    })).rejects.toThrow("单镜时长下限 2 秒，收到 1");
+    await expect(pkg.run({
+      action: "produce_clip",
+      inputs: { product_id: "chair_01", video_no: "v01", clip_id: "c01", duration_seconds: Number.NaN },
+    })).rejects.toThrow(/单镜时长必须是数字/);
+  });
+
+  test("老组合不回归：10s / 15s 仍能出片，时间原样传递", async () => {
+    const { pkg, sceneCalls } = await setup();
+    for (const seconds of [10, 15]) {
+      sceneCalls.length = 0;
+      const res = await pkg.run({
+        action: "produce_clip",
+        inputs: { product_id: "chair_01", video_no: "v01", clip_id: "c01", duration_seconds: seconds },
+      });
+      const vidCall = sceneCalls.find((c) => c.scene === "video");
+      expect(vidCall.inputValues.time).toBe(seconds);
+      expect(res.outputs.receipt.durationSeconds).toBe(seconds);
+    }
+  });
+
+  test("manifest 声明 2–30 秒（publish 输入 schema 不再夹到 15）", () => {
+    const field = manifest.zaneScenePackage.inputs.find((f) => f.key === "duration_seconds");
+    expect(field.minimum).toBe(2);
+    expect(field.maximum).toBe(30);
+    expect(field.label).toContain("30");
+  });
+});
+
+/**
+ * P1 失败可诊断：runBoundScene 失败时把 err.code 与失败子运行 ID 一起抛出，
+ * 包层/worker/平台回执据此显示「失败原因: <code> · 子运行 <id>」。
+ */
+describe("失败可诊断：子场景错误码与子运行 ID 透传", () => {
+  test("runBoundScene 抛出的错误带 code、sceneRunId、scene", async () => {
+    const { runBoundScene } = await import("../lib/sdk.mjs");
+    const framework = {
+      scenes: {
+        list: () => [{ key: "video" }],
+        run: async () => ({
+          runId: "run-child-7",
+          status: "failed",
+          error: "对白标签不完整",
+          errorCode: "CODE_EXECUTION_FAILED",
+          outputs: [],
+        }),
+      },
+    };
+    let caught;
+    try {
+      await runBoundScene(framework, { scene: "video", inputValues: {}, title: "t" });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught.code).toBe("CODE_EXECUTION_FAILED");
+    expect(caught.sceneRunId).toBe("run-child-7");
+    expect(caught.scene).toBe("video");
+    expect(caught.message).toContain("对白标签不完整");
+  });
+
+  test("子场景未回传 errorCode 时不伪造 code，仍可带出 runId", async () => {
+    const { runBoundScene } = await import("../lib/sdk.mjs");
+    const framework = {
+      scenes: {
+        list: () => [{ key: "video" }],
+        run: async () => ({ runId: "run-child-8", status: "failed", error: "boom", outputs: [] }),
+      },
+    };
+    let caught;
+    try {
+      await runBoundScene(framework, { scene: "video", inputValues: {}, title: "t" });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught.code).toBeUndefined();
+    expect(caught.sceneRunId).toBe("run-child-8");
   });
 });

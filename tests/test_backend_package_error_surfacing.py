@@ -31,6 +31,7 @@ from backend.js_worker.client import BunJsWorkerClient, JsWorkerError
 ROOT = Path(__file__).resolve().parents[1]
 SV_SDK_URI = (ROOT / "scene-packages" / "story_video" / "lib" / "sdk.mjs").as_uri()
 DS_SDK_URI = (ROOT / "scene-packages" / "drama_studio" / "lib" / "sdk.mjs").as_uri()
+UGC_SDK_URI = (ROOT / "scene-packages" / "ugc_commerce" / "lib" / "sdk.mjs").as_uri()
 
 # Concatenated prefixes avoid secret-scanner masking of test fixtures in tool logs.
 SK = "sk" + "-"
@@ -299,6 +300,47 @@ class PackageErrorPersistenceTests(_TempServiceMixin, unittest.IsolatedAsyncioTe
         self.assertNotIn(secret, err["message"])
         self.assertIn("[REDACTED]", err["message"])
 
+    async def _run_failed_and_self_detail(self, exc: BaseException) -> tuple[dict[str, Any], Any]:
+        root = self._tmp_dir()
+        packages_root = root / "packages"
+        _write_pkg(packages_root, "pkg_err")
+        credit_repo = MemoryCreditRepo()
+        repo = MemoryPackageRepo(credit_repo=credit_repo)
+        worker = _ScriptedWorker()
+        worker.handlers.append(exc)
+        svc = CodePackageService(repo, packages_root=packages_root, js_worker=worker)  # type: ignore[arg-type]
+        principal = Principal("u1", "Alice", "user", True, package_ids=("pkg_err",))
+        res = await asyncio.wait_for(
+            svc.start_run(
+                "pkg_err",
+                StartPackageRunRequest(packageRunId=f"prun-{uuid4().hex[:12]}", inputs={"prompt": "hi"}),
+                principal=principal,
+                enforce_package_acl=True,
+            ),
+            timeout=10,
+        )
+        self.assertEqual(res.status, "failed")
+        detail = await svc.get_self_run_by_id(principal, res.packageRunId)
+        return res.snapshot["error"], detail
+
+    async def test_child_run_id_and_error_code_reach_snapshot_and_self_detail(self) -> None:
+        err, detail = await self._run_failed_and_self_detail(
+            JsWorkerError("CODE_EXECUTION_FAILED", "工作台场景「video」执行失败：对白标签不完整", run_id="run-child-7")
+        )
+        self.assertEqual(err["code"], "CODE_EXECUTION_FAILED")
+        self.assertEqual(err["runId"], "run-child-7")
+        self.assertEqual(detail.status, "failed")
+        self.assertEqual(detail.errorCode, "CODE_EXECUTION_FAILED")
+        self.assertEqual(detail.errorRunId, "run-child-7")
+        self.assertIn("对白标签不完整", detail.error or "")
+
+    async def test_missing_run_id_keeps_error_code_only(self) -> None:
+        err, detail = await self._run_failed_and_self_detail(JsWorkerError("CODE_EXECUTION_FAILED", "boom"))
+        self.assertNotIn("runId", err)
+        self.assertEqual(detail.errorCode, "CODE_EXECUTION_FAILED")
+        self.assertIsNone(detail.errorRunId)
+        self.assertEqual(detail.error, "boom")
+
 
 class ChildSceneErrorPropagationTests(_TempServiceMixin, unittest.IsolatedAsyncioTestCase):
     async def _failed_run_detail(self, code: str, message: str) -> Any:
@@ -364,9 +406,10 @@ class ChildSceneErrorPropagationTests(_TempServiceMixin, unittest.IsolatedAsynci
 
         _write_pkg(packages_root, "pkg_sv", index_js=index_for(SV_SDK_URI), executors=executors)
         _write_pkg(packages_root, "pkg_ds", index_js=index_for(DS_SDK_URI), executors=executors)
+        _write_pkg(packages_root, "pkg_ugc", index_js=index_for(UGC_SDK_URI), executors=executors)
 
         secret = SK + "e2esecret123456789"
-        for pkg_id, sdk_label in (("pkg_sv", "story_video"), ("pkg_ds", "drama_studio")):
+        for pkg_id, sdk_label in (("pkg_sv", "story_video"), ("pkg_ds", "drama_studio"), ("pkg_ugc", "ugc_commerce")):
             with self.subTest(package=sdk_label):
                 detail = await self._failed_run_detail(
                     "TELA_MEDIA_UNVERIFIED",
@@ -385,7 +428,7 @@ class ChildSceneErrorPropagationTests(_TempServiceMixin, unittest.IsolatedAsynci
                     js_worker=BunJsWorkerClient(),
                     scene_runner=runtime.run_scene,
                 )
-                principal = Principal("u1", "Alice", "user", True, package_ids=("pkg_sv", "pkg_ds"))
+                principal = Principal("u1", "Alice", "user", True, package_ids=("pkg_sv", "pkg_ds", "pkg_ugc"))
                 res = await asyncio.wait_for(
                     svc.start_run(
                         pkg_id,
@@ -402,6 +445,12 @@ class ChildSceneErrorPropagationTests(_TempServiceMixin, unittest.IsolatedAsynci
                 self.assertIn("message:", err["message"])
                 self.assertNotIn(secret, err["message"])
                 self.assertIn("[REDACTED]", err["message"])
+                # 失败可诊断：ugc_commerce 的 sdk 把失败子运行 ID 挂在 Error.sceneRunId 上，
+                # 经 worker 错误帧带回平台回执；其它包的 sdk 未声明该字段，不应伪造。
+                if pkg_id == "pkg_ugc":
+                    self.assertEqual(err.get("runId"), detail.runId)
+                else:
+                    self.assertNotIn("runId", err)
 
 
 class PackageMcpErrorSurfacingTests(_TempServiceMixin, unittest.IsolatedAsyncioTestCase):
