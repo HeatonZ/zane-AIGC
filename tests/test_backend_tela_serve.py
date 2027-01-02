@@ -1355,7 +1355,8 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         lease_patch.start()
         self.addCleanup(lease_patch.stop)
 
-    async def _provider(self, *, serve_enabled: bool = True, manager: object | None = None) -> TelaProvider:
+    async def _provider(self, *, serve_enabled: bool = True, manager: object | None = None,
+                        vram_budget: str = "auto") -> TelaProvider:
         models = self.root / "models"
         for folder, name in (
             ("diffusion_models", "image.safetensors"), ("diffusion_models", "video.safetensors"),
@@ -1378,7 +1379,7 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
             "audioVae": "audio.safetensors",
             "imageVae": "image.safetensors",
             "device": 0,
-            "vramBudget": "auto",
+            "vramBudget": vram_budget,
             "timeoutMinutes": 1,
             "serveEnabled": serve_enabled,
             "serveIdleFreeSeconds": 1800,
@@ -1416,6 +1417,85 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(marker["sha256"], sha256(PNG).hexdigest())
         self.assertEqual(marker["size"], len(PNG))
         self.assertEqual(self.runner_calls, [])
+
+    def _serve_command(self, startup: dict[str, object]) -> list[str]:
+        """把 provider 拼出的 startup 选项绑进真实 serve 的结构化节点与命令行。"""
+        manager = TelaServeManager()
+        identity = manager._identity_for(
+            executable=self.root / "tela.exe",
+            models=self.root / "models",
+            checkpoint=self.root / "models" / "diffusion_models" / "image.safetensors",
+            preset=None,
+            startup_options=startup,
+        )
+        return manager._command_for(identity)
+
+    async def test_startup_clamps_vram_budget_to_physical_and_pins_qkv_chunk(self) -> None:
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager, vram_budget="16gb")
+        events: list[tuple[str, str, dict[str, Any]]] = []
+        with patch("backend.engine.providers.tela.async_query_total_vram_mb", return_value=16303) as probe, \
+                patch("backend.engine.providers.tela.log",
+                      side_effect=lambda level, event, **kw: events.append((level, event, kw))):
+            result = await provider.execute(self._ctx("image"))
+        self.assertEqual(result.status, "completed", result.error_message)
+        probe.assert_awaited_once_with(0)
+
+        startup = manager.calls[0][1]["startup_options"]
+        self.assertEqual(startup["vram-budget"], "14gb")
+        self.assertEqual(startup["qkv-chunk"], "auto")
+
+        # 真实 _identity_for / _command_for 输出里两个参数都实际落到命令行
+        command = self._serve_command(startup)
+        self.assertEqual(command[command.index("--vram-budget") + 1], "14gb")
+        self.assertEqual(command[command.index("--qkv-chunk") + 1], "auto")
+
+        clamp_events = [entry for entry in events if entry[1] == "tela.vram_budget.clamped"]
+        self.assertEqual(len(clamp_events), 1)
+        self.assertEqual(clamp_events[0][0], "info")
+        self.assertEqual(clamp_events[0][2]["configured"], "16gb")
+        self.assertEqual(clamp_events[0][2]["effective"], "14gb")
+        self.assertEqual(clamp_events[0][2]["totalMb"], 16303)
+
+    async def test_vram_budget_probe_failure_keeps_configured_value(self) -> None:
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager, vram_budget="16gb")
+        events: list[tuple[str, str, dict[str, Any]]] = []
+        with patch("backend.engine.providers.tela.async_query_total_vram_mb", return_value=None), \
+                patch("backend.engine.providers.tela.log",
+                      side_effect=lambda level, event, **kw: events.append((level, event, kw))):
+            result = await provider.execute(self._ctx("image"))
+        self.assertEqual(result.status, "completed", result.error_message)
+
+        startup = manager.calls[0][1]["startup_options"]
+        # 探测失败绝不改功能：保持配置原值，只留一条可 grep 的结构化日志
+        self.assertEqual(startup["vram-budget"], "16gb")
+        self.assertEqual(startup["qkv-chunk"], "auto")
+        probe_events = [entry for entry in events if entry[1] == "tela.vram_budget.probe_failed"]
+        self.assertEqual(len(probe_events), 1)
+        self.assertEqual(probe_events[0][0], "warn")
+        self.assertEqual(probe_events[0][2]["configured"], "16gb")
+
+    async def test_auto_vram_budget_skips_probe_and_keeps_auto(self) -> None:
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager)
+        with patch("backend.engine.providers.tela.async_query_total_vram_mb", return_value=16303) as probe:
+            result = await provider.execute(self._ctx("image"))
+        self.assertEqual(result.status, "completed", result.error_message)
+        probe.assert_not_awaited()
+        startup = manager.calls[0][1]["startup_options"]
+        self.assertEqual(startup["vram-budget"], "auto")
+        self.assertEqual(startup["qkv-chunk"], "auto")
+
+    async def test_lower_configured_vram_budget_is_not_raised(self) -> None:
+        manager = _FakeServeManager()
+        provider = await self._provider(manager=manager, vram_budget="6gb")
+        with patch("backend.engine.providers.tela.async_query_total_vram_mb", return_value=24576):
+            result = await provider.execute(self._ctx("image"))
+        self.assertEqual(result.status, "completed", result.error_message)
+        startup = manager.calls[0][1]["startup_options"]
+        self.assertEqual(startup["vram-budget"], "6gb")
+        self.assertEqual(startup["qkv-chunk"], "auto")
 
     async def test_missing_manager_fails_without_cli(self) -> None:
         provider = await self._provider()

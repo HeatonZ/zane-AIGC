@@ -139,6 +139,47 @@ async def async_query_free_vram_mb(device: int, *, timeout_seconds: float = 2.0)
     return await asyncio.to_thread(query_free_vram_mb, device, timeout_seconds=timeout_seconds)
 
 
+def query_total_vram_mb(device: int, *, timeout_seconds: float = 2.0) -> int | None:
+    """Query total physical VRAM in MiB via nvidia-smi; returns None on any failure."""
+    physical_index = resolve_physical_gpu_index(device)
+    if physical_index is None:
+        return None
+    try:
+        completed = subprocess.run(
+            ["nvidia-smi", "--query-gpu=index,memory.total", "--format=csv,noheader,nounits"],
+            capture_output=True,
+            text=True,
+            timeout=timeout_seconds,
+            check=False,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0 or not completed.stdout:
+        return None
+    for line in completed.stdout.splitlines():
+        parts = line.split(",")
+        if len(parts) < 2:
+            continue
+        try:
+            idx = int(parts[0].strip())
+        except ValueError:
+            continue
+        if idx != physical_index:
+            continue
+        try:
+            total_mb = int(float(parts[1].strip()))
+        except ValueError:
+            return None
+        return total_mb if total_mb >= 0 else None
+    return None
+
+
+async def async_query_total_vram_mb(device: int, *, timeout_seconds: float = 2.0) -> int | None:
+    """Run ``query_total_vram_mb`` off the event loop."""
+    return await asyncio.to_thread(query_total_vram_mb, device, timeout_seconds=timeout_seconds)
+
+
 def estimate_model_vram_mb(
     model_path: Path | str | None,
     *,

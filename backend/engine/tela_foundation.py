@@ -32,6 +32,14 @@ def is_tela_split_latent_upscaler(value: Any) -> bool:
     return bool(_SPLIT_LATENT_UPSCALER_RE.search(text))
 
 TELA_STARTUP_STEP_FLAGS = frozenset({"quant", "refiner-residency", "cuda-graph"})
+TELA_VRAM_RESERVE_MB = 1024
+TELA_VRAM_BUDGET_TIERS_MB: tuple[tuple[str, int], ...] = (
+    ("6gb", 6 * 1024),
+    ("8gb", 8 * 1024),
+    ("12gb", 12 * 1024),
+    ("14gb", 14 * 1024),
+    ("16gb", 16 * 1024),
+)
 TELA_WINDOWS_EMBED_PROMPT_LIMIT = 3000
 TELA_MIN_SUPPORTED_VERSION = (0, 5, 1)
 TELA_V0524_VERSION = (0, 5, 24)
@@ -43,6 +51,27 @@ _PROBE_CACHE: dict[tuple[str, int], tuple[float, dict[str, Any]]] = {}
 
 def clear_probe_cache() -> None:
     _PROBE_CACHE.clear()
+
+
+def clamp_tela_vram_budget(budget: str, total_vram_mb: int | None) -> str:
+    """Downscale an explicit Tela VRAM tier so it never exceeds physical VRAM.
+
+    The usable ceiling is ``total_vram_mb - TELA_VRAM_RESERVE_MB`` (1024 MiB
+    reserved for desktop/driver overhead). ``auto``, unknown values and a failed
+    probe (``None``) keep the configured value untouched. The result never goes
+    above the configured tier; when even the smallest tier exceeds the ceiling
+    the smallest supported tier is returned.
+    """
+    normalized = str(budget or "auto").strip().lower()
+    if normalized not in {name for name, _ in TELA_VRAM_BUDGET_TIERS_MB}:
+        return normalized
+    if total_vram_mb is None or total_vram_mb <= 0:
+        return normalized
+    ceiling_mb = total_vram_mb - TELA_VRAM_RESERVE_MB
+    fitting = [name for name, tier_mb in TELA_VRAM_BUDGET_TIERS_MB if tier_mb <= ceiling_mb]
+    selected = fitting[-1] if fitting else TELA_VRAM_BUDGET_TIERS_MB[0][0]
+    tier_mb = dict(TELA_VRAM_BUDGET_TIERS_MB)
+    return selected if tier_mb[selected] < tier_mb[normalized] else normalized
 
 
 def parse_tela_version(text: str | None) -> tuple[int, int, int] | None:

@@ -26,7 +26,9 @@ from backend.engine.archived_media import media_items, resolve_media_files
 from backend.engine.contracts import GpuMode, ProviderContext, ProviderOutcome
 from backend.engine.tela_foundation import (
     TELA_STARTUP_STEP_FLAGS,
+    TELA_VRAM_RESERVE_MB,
     TELA_WINDOWS_EMBED_PROMPT_LIMIT,
+    clamp_tela_vram_budget,
     is_tela_split_latent_upscaler,
     merge_reproduce_from_meta,
     preflight_tela_config,
@@ -35,6 +37,7 @@ from backend.engine.tela_foundation import (
     resolve_effective_tela_config,
     write_tela_artifact_meta,
 )
+from backend.engine.gpu_vram import async_query_total_vram_mb
 from backend.engine.tela_serve import TelaServeUnavailable
 
 from .common import _media_value, _provider_failure, _safe_provider_message
@@ -480,8 +483,20 @@ class TelaProvider:
                 raise ApiError(503, "TELA_SERVE_UNAVAILABLE", "Tela serve 管理器未装配")
             startup = {model_args[i][2:]: model_args[i + 1] for i in range(0, len(model_args), 2)}
             checkpoint = startup.pop("checkpoint")
-            startup.update({"device": int(settings.get("device") or 0),
-                            "vram-budget": str(active_config.get("vramBudget") or settings.get("vramBudget") or "auto")})
+            device = int(settings.get("device") or 0)
+            configured_budget = str(active_config.get("vramBudget") or settings.get("vramBudget") or "auto")
+            effective_budget = configured_budget
+            if configured_budget != "auto":
+                total_vram_mb = await async_query_total_vram_mb(device)
+                if total_vram_mb is None:
+                    log("warn", "tela.vram_budget.probe_failed", device=device, configured=configured_budget)
+                else:
+                    effective_budget = clamp_tela_vram_budget(configured_budget, total_vram_mb)
+                    if effective_budget != configured_budget:
+                        log("info", "tela.vram_budget.clamped", device=device, configured=configured_budget,
+                            effective=effective_budget, totalMb=total_vram_mb,
+                            limitMb=total_vram_mb - TELA_VRAM_RESERVE_MB)
+            startup.update({"device": device, "vram-budget": effective_budget, "qkv-chunk": "auto"})
             effective_config = self._resolve_effective_config(active_config, prompt_len=len(prompt))
             step_args = self._step_option_arguments(active_config, prompt_len=len(prompt))
             options = []

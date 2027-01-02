@@ -14,6 +14,7 @@ from backend.engine.contracts import ProviderContext
 from backend.engine.providers.core import TelaProvider
 from backend.engine.tela_foundation import (
     artifact_meta_path,
+    clamp_tela_vram_budget,
     clear_probe_cache,
     derive_tela_capabilities,
     is_tela_split_latent_upscaler,
@@ -277,6 +278,39 @@ class TelaFoundationTests(unittest.TestCase):
             serve.ensure_started.assert_not_awaited()
             serve.render_video.assert_not_awaited()
 
+
+
+class TelaVramBudgetClampTests(unittest.TestCase):
+    """预算档不得高于物理显存减 1024 MiB 的硬上限（只下修、不上调）。"""
+
+    def test_clamps_to_nearest_lower_tier_below_physical_headroom(self) -> None:
+        # RTX 5070 Ti 实测 16303 MiB；上限 15279 MiB -> 14gb（14336 MiB）
+        self.assertEqual(clamp_tela_vram_budget("16gb", 16303), "14gb")
+        # 恰好 16384 MiB：上限 15360 MiB，仍然低于 16gb 档 -> 14gb
+        self.assertEqual(clamp_tela_vram_budget("16gb", 16384), "14gb")
+        # 大显存不下调：上限 23552 MiB 容得下 16gb
+        self.assertEqual(clamp_tela_vram_budget("16gb", 24576), "16gb")
+        # 12gb 档在 16303 MiB 卡上安全，保持原值
+        self.assertEqual(clamp_tela_vram_budget("12gb", 16303), "12gb")
+
+    def test_tiny_gpu_falls_back_to_smallest_tier(self) -> None:
+        # 6000 MiB 卡：上限 4976 MiB，比最小枚举档 6gb 还低。
+        # 选择写死为最小可用档 "6gb"：枚举里没有更低档，不能返回不存在的值，
+        # 也不能谎报探测失败（探测本身成功）。
+        self.assertEqual(clamp_tela_vram_budget("16gb", 6000), "6gb")
+        self.assertEqual(clamp_tela_vram_budget("8gb", 6000), "6gb")
+
+    def test_never_raises_configured_budget(self) -> None:
+        # 6gb 配置在 16GB 卡上仍是 6gb（只下修不上调）
+        self.assertEqual(clamp_tela_vram_budget("6gb", 16303), "6gb")
+        # 8gb 档在 8 GiB 卡上并不安全（上限 7168 MiB），必须下修
+        self.assertEqual(clamp_tela_vram_budget("8gb", 8192), "6gb")
+
+    def test_auto_unknown_and_probe_failure_keep_configured_value(self) -> None:
+        self.assertEqual(clamp_tela_vram_budget("auto", 16303), "auto")
+        self.assertEqual(clamp_tela_vram_budget("16gb", None), "16gb")
+        self.assertEqual(clamp_tela_vram_budget("auto", None), "auto")
+        self.assertEqual(clamp_tela_vram_budget("weird", 16303), "weird")
 
 
 if __name__ == "__main__":
