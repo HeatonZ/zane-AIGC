@@ -29,6 +29,41 @@ export function stripDialogueMarkers(text) {
   return String(text ?? "").replace(/[<>]/g, "");
 }
 
+/**
+ * 时长填充类指令清洗：外部写入的 visualBrief 常带「把短台词拉满 N 秒」的从句
+ * （生产实例：`relaxed pacing with brief pauses so the short script fills 30 seconds.`）。
+ * 模型读到这句会靠重复台词去凑时长，所以拼 prompt 前必须先剥掉，但不能破坏 brief 的其他内容。
+ */
+export const DURATION_FILL_PATTERNS = [
+  /[,;，；]?\s*so\s+(?:that\s+)?the\s+(?:short\s+)?(?:script|dialogue|line|lines|speech|sentences?)\s+fill(?:s|ing)?\s+(?:up\s+)?\d+\s*(?:second|seconds?|secs?|s)\b[^.;，；]*/gi,
+  /[,;，；]?\s*fill(?:s|ing)?\s+(?:up\s+)?(?:the\s+)?\d+\s*(?:second|seconds?|secs?|s)\b[^.;，；]*/gi,
+  /[,;，；]?\s*(?:relaxed|slow|even)\s+pacing\s+with\s+brief\s+pauses\b[^.;，；]*/gi,
+  /[,;，；]?\s*(?:to\s+)?fill\s+(?:the\s+)?(?:full\s+)?(?:duration|time|airtime)\b[^.;，；]*/gi,
+];
+
+export function sanitizeDurationFillDirectives(text) {
+  let out = String(text ?? "");
+  for (const re of DURATION_FILL_PATTERNS) out = out.replace(re, "");
+  return out
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([.;,，；])/g, "$1")
+    .replace(/([.;])(?:[ \t]*[.;,，；])+/g, "$1")
+    .replace(/^[\s,;，；]+/, "")
+    .replace(/[\s,;，；]+$/, "")
+    .trim();
+}
+
+/**
+ * native 原声口播最高优先级硬约束：严禁重复/复述已说过的台词。
+ * 台词短于目标时长时只允许用自然停顿、呼吸与动作填充。
+ */
+export const NO_REPEAT_DIALOGUE_DIRECTIVE =
+  "【最高优先级 · 严禁重复台词】只允许把对白标签内的文本从第一个字说到最后一个字，一次性说完。" +
+  "严禁把任何已说过的句子、短语或词再说一遍、复述或改述；严禁念完后再从开场句重新起头；" +
+  "严禁为凑满视频时长而重复口播、加旁白、加语气填充词或加无意义音节。" +
+  "台词本身短于本镜时长时，只允许用自然停顿、呼吸、微笑与自然的肢体/商品展示动作填充剩余时间，画面继续自然进行，" +
+  "绝不允许靠重复台词来填时间。本条优先级高于画面描述里的任何时长与节奏安排。";
+
 export const MOUTH_CONTACT_AVOIDANCE_DIRECTIVE =
   "【嘴部接触防穿帮约束】严禁拍摄杯口、吸管、食物或刷头直接接触嘴唇、张嘴咬合或吞咽咀嚼的特写画面；请改为自然举杯靠近镜头、展示质感/质地、手背试色或轻拿展示等安全动作，保持面部与口型干净自然。";
 
@@ -339,7 +374,10 @@ export function buildI2vRefPrompt({
       : "【首帧硬锁 + 参考图 I2V（真人 UGC 实拍）】本镜 0.00s 起帧已硬锁为 first_frame，请 100% 顺应首帧构图、光线、人物姿态与商品位置自然起势动作，严禁开场跳切或变形。",
   );
   const dur = Number(clip.durationSeconds || 5);
-  parts.push(`【本镜动作与表演（约 ${dur} 秒）】${clip.visualBrief || "达人自然面向镜头展示并讲解商品。"}`);
+  // 外部写入的 visualBrief 可能带「把短台词拉满 N 秒」的从句，拼 prompt 前必须先清洗，
+  // 否则模型会靠重复台词填时长（生产 run f2595377 把整段台词说了两遍）。
+  const visualBrief = sanitizeDurationFillDirectives(clip.visualBrief);
+  parts.push(`【本镜动作与表演（约 ${dur} 秒）】${visualBrief || "达人自然面向镜头展示并讲解商品。"}`);
   const cameraBase = clip.cameraStyle
     ? `${clip.cameraStyle}；`
     : "手机手持轻微自然呼吸晃动；";
@@ -367,6 +405,7 @@ export function buildI2vRefPrompt({
     const voiceTag = audioPlan.usesAudioTag
       ? "说话人音色严格跟随 <Audio 1>"
       : "使用自然生活化的真人口播原声";
+    parts.push(NO_REPEAT_DIALOGUE_DIRECTIVE);
     parts.push(
       `【真人原声口播】${voiceTag}，口型、呼吸停顿与自然微表情同步逐字说出 <d>[${langTag}] ${spokenLine}</d>。` +
       "必须逐字完整说出对白标签内的全部台词，不增词、不减词、不重复；语速自然连贯，口播文本完整性优先于动作描述中的秒数分配" +

@@ -7,6 +7,7 @@
  * 无参考音色 -> audio="generate" H3 原生默认声音；B-roll 默认 audio="none" 静音出片）。
  */
 import { buildI2vRefPrompt, normalizeRefWeight, resolveClipAudioPlan } from "../prompts.mjs";
+import { buildSceneVoiceInputs } from "./audio.mjs";
 import { evaluateDialogue, extractTranscriptText } from "../dialogue_qa.mjs";
 import {
   makeTakeId,
@@ -185,12 +186,11 @@ export async function produceClip({ framework, inputs, log }) {
     if (clip.voiceTrack?.audio && clip.voiceTrack?.text === spokenText) {
       forcedAudioRef = clip.voiceTrack.audio;
     } else if (inputs.dry_run !== true) {
-      const ttsInputs = {
+      const ttsInputs = buildSceneVoiceInputs({
         text: spokenText,
-        ...(bundle.creator?.voice?.referenceAudio
-          ? { reference_audio: [bundle.creator.voice.referenceAudio] }
-          : (bundle.creator?.voice?.voiceDesign ? { voice_design: bundle.creator.voice.voiceDesign } : {})),
-      };
+        voiceDesign: bundle.creator?.voice?.voiceDesign,
+        referenceAudio: bundle.creator?.voice?.referenceAudio,
+      });
       const ttsRes = await runBoundScene(framework, {
         scene: "voice",
         inputValues: ttsInputs,
@@ -337,6 +337,7 @@ export async function produceClip({ framework, inputs, log }) {
       coverage: metrics.coverage,
       extraRatio: metrics.extraRatio,
       maxInsertionRun: metrics.maxInsertionRun,
+      wholeRepeat: metrics.wholeRepeat,
       passed: metrics.passed,
       transcript: String(asr.transcript).slice(0, 200),
     });
@@ -373,6 +374,17 @@ export async function produceClip({ framework, inputs, log }) {
       (b.metrics.coverage - a.metrics.coverage) || (a.metrics.extraRatio - b.metrics.extraRatio),
     );
     const best = sorted[0] || selected;
+    // 整段重复（台词被完整念了两遍及以上）是废片，任何模式都不交付，
+    // 否则会把「说的不是一回事」的成片当成合格候选发出去（生产 run f2595377）。
+    const wholeRepeatAttempt = candidates.find((c) => c.metrics.wholeRepeat);
+    if (wholeRepeatAttempt) {
+      const err = new Error(
+        `镜头 ${clipId} native 口播台词整段重复（同一段台词被念了多遍）：已尝试 ${attemptSummaries.length} 次仍不合格`,
+      );
+      err.code = "DIALOGUE_WHOLE_REPEAT";
+      err.sceneRunId = wholeRepeatAttempt.vidRes?.runId || null;
+      throw err;
+    }
     if (dialogueMode === "strict") {
       const err = new Error(
         `镜头 ${clipId} native 口播台词质检未通过（strict 模式拦截）：已尝试 ${attemptSummaries.length} 次仍不合格`,

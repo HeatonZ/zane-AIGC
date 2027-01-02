@@ -391,7 +391,9 @@ describe("ugc_commerce 场景包端到端闭环", () => {
     });
     expect(forcedRes.outputs.receipt.audioModeUsed).toBe("forced");
     const voiceCall = sceneCalls.find((c) => c.scene === "voice");
-    expect(voiceCall.inputValues.voice_design).toBe("24岁女生，元气自然口语感");
+    expect(voiceCall.inputValues.mode).toBe("voice_design");
+    expect(voiceCall.inputValues.voice_description).toBe("24岁女生，元气自然口语感");
+    expect(voiceCall.inputValues.voice_design).toBeUndefined();
     const videoCall = sceneCalls.find((c) => c.scene === "video");
     expect(videoCall.inputValues.audio).toBe("forced");
     expect(videoCall.inputValues.audio_input).toHaveLength(1);
