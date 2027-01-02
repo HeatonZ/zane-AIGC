@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useConfirmDialog } from "../components/ConfirmDialog";
 import { usePackageReceipts } from "../hooks/usePackageReceipts";
-import { operationLabels, packageReceiptStore, receiptStatus } from "../lib/packageSubmission";
+import { failureBanner, operationLabels, packageReceiptStore, receiptStatus } from "../lib/packageSubmission";
 import { LogOut, Settings2 } from "lucide-react";
 import { AccessApiError, accessApi, jsonBody, type Account } from "../lib/accessApi";
 import { mediaKindByType, mediaKindLabel, type ServiceDirectoryPage, uploadedBatchNotice, uploadedInput, uploadFailureMessage } from "../lib/userPortal";
@@ -997,7 +997,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                 }
                 if (["failed", "cancelled"].includes(accepted.status)) {
                   await Promise.all([loadPackageRuns().catch(() => undefined), loadCredits().catch(() => undefined)]);
-                  const errDetail = accepted.error ? `：${accepted.error}` : `：${receiptStatus(accepted)}`;
+                  const errDetail = `：${failureBanner(accepted)}`;
                   throw new Error((label || action) + "失败" + errDetail);
                 }
                 void loadPackageRuns();
@@ -1012,7 +1012,7 @@ export default function UserPortal({ user, entryPackageId, onLogout, onAdmin }: 
                     }
                     if (["failed", "cancelled"].includes(detail.status)) {
                       await Promise.all([loadPackageRuns().catch(() => undefined), loadCredits().catch(() => undefined)]);
-                      const errDetail = detail.error ? `：${detail.error}` : `：${receiptStatus(detail)}`;
+                      const errDetail = `：${failureBanner(detail)}`;
                       throw new Error((label || action) + "失败" + errDetail);
                     }
                   }

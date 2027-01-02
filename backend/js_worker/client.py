@@ -83,11 +83,16 @@ def _log_job_guard_failure(
 class JsWorkerError(RuntimeError):
     """Structured error surfaced by the restricted Bun JS Worker."""
 
-    def __init__(self, code: str, message: str, *, reason: str | None = None) -> None:
+    def __init__(
+        self, code: str, message: str, *, reason: str | None = None, run_id: str | None = None
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.reason = reason if reason is not None else message
+        # 失败子场景运行 ID。包层（runBoundScene）把它挂在 Error.sceneRunId 上，
+        # worker 在错误帧里带回；回执据此显示「失败原因码 · 子运行 ID」。
+        self.run_id = run_id
 
 
 def resolve_bun_executable(explicit: str | None = None) -> str:
@@ -585,7 +590,11 @@ class BunJsWorkerClient:
                         if msg.get("id") == "main" and ("result" in msg or "error" in msg):
                             if "error" in msg:
                                 err = msg["error"]
-                                raise JsWorkerError(str(err.get("code") or "WORKER_ERROR"), str(err.get("message") or "Worker error"))
+                                raise JsWorkerError(
+                                    str(err.get("code") or "WORKER_ERROR"),
+                                    str(err.get("message") or "Worker error"),
+                                    run_id=str(err["runId"]) if isinstance(err.get("runId"), str) and err["runId"] else None,
+                                )
                             res = msg.get("result")
                             return res if isinstance(res, dict) else {"value": res}
 

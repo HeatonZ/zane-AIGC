@@ -266,6 +266,11 @@ class SelfPackageRunDetailResponse(CodePackageRunResponse):
     title: str = ""
     stage: str = "running"
     credit: dict[str, Any] | None = None
+    # 失败可诊断：只下发「失败原因码 + 子运行 ID + 可读文案」，不含内部堆栈或组件名。
+    # 以前这里没有字段，前端只能渲染「运行未成功（失败不扣费）」，用户无从定位。
+    error: str | None = None
+    errorCode: str | None = None
+    errorRunId: str | None = None
 
 
 class SelfPackageRunInputsResponse(BaseModel):

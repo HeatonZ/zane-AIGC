@@ -1042,6 +1042,9 @@ class CodePackageService(PackageQueriesMixin):
                         "error": {
                             "code": err_code,
                             "message": err_msg,
+                            # 失败可诊断：包内失败子场景的运行 ID（runBoundScene → worker 错误帧 →
+                            # JsWorkerError.run_id）。用户回执据此显示「失败原因: <code> · 子运行 <id>」。
+                            **({"runId": exc.run_id} if getattr(exc, "run_id", None) else {}),
                             **({"details": safe_package_error_details(err_code, exc.details),
                                 "outcome": exc.outcome, "recovery": exc.recovery}
                                if isinstance(exc, ApiError) and err_code == "PACKAGE_OUTPUT_INVALID" else {}),

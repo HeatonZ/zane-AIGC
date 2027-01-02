@@ -302,10 +302,10 @@
       {
         "key": "duration_seconds",
         "type": "number",
-        "label": "单镜时长（秒，2–15 秒）",
+        "label": "单镜时长（秒，2–30 秒）",
         "required": false,
         "minimum": 2,
-        "maximum": 15
+        "maximum": 30
       },
       {
         "key": "audio_mode",

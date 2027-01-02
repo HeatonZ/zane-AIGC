@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { jest, test } from "bun:test";
 import { AccessApiError, accessApi } from "./accessApi";
-import { checkPackageSlot, ownsPackageSlot, pendingPackages, receiptStatus, rejectedPackagePost,
+import { checkPackageSlot, failureBanner, ownsPackageSlot, pendingPackages, receiptStatus, rejectedPackagePost,
   releasePackageSlot, reservePackageSlot } from "./packageSubmission";
 
 function storageFixture(): Storage {
@@ -50,6 +50,25 @@ test("accepted does not mean successful; confirmation and partial outcomes stay 
     ["completed_with_errors", "completed", "部分完成"], ["failed", "failed", "运行未成功"], ["cancelled", "cancelled", "已取消"]]) {
     assert.equal(receiptStatus({ ...base, status, stage }), label);
   }
+});
+
+test("failed runs surface the error code and child run id without leaking raw text", () => {
+  const base = { packageRunId: "id", packageId: "pkg", title: "Fixture", createdAt: "", status: "failed", stage: "failed" };
+  assert.equal(receiptStatus({ ...base, errorCode: "CODE_EXECUTION_FAILED", errorRunId: "run-child-7" }),
+    "运行未成功（失败原因: CODE_EXECUTION_FAILED · 子运行 run-child-7）");
+  assert.equal(receiptStatus({ ...base, errorCode: "CODE_EXECUTION_FAILED" }), "运行未成功（失败原因: CODE_EXECUTION_FAILED）");
+  assert.equal(receiptStatus({ ...base, errorRunId: "run-child-7" }), "运行未成功（失败原因: 未知 · 子运行 run-child-7）");
+  // 非失败状态不显示失败原因
+  assert.equal(receiptStatus({ ...base, status: "completed", stage: "completed", errorCode: "X", errorRunId: "r" }), "已完成");
+  // 没有结构化诊断时保持原样
+  assert.equal(receiptStatus(base), "运行未成功");
+  // banner 优先展示「失败原因: code · 子运行 id」，并附可读文案
+  assert.equal(
+    failureBanner({ ...base, error: "对白标签不完整", errorCode: "CODE_EXECUTION_FAILED", errorRunId: "run-child-7" }),
+    "失败原因: CODE_EXECUTION_FAILED · 子运行 run-child-7：对白标签不完整",
+  );
+  assert.equal(failureBanner({ ...base, error: "普通失败" }), "普通失败");
+  assert.equal(failureBanner(base), "运行未成功");
 });
 
 test("an unreadable stored ID is never overwritten and raw input is not displayed", async () => {

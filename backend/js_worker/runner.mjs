@@ -771,6 +771,11 @@ async function main() {
           error: {
             code: (err && err.code) || "WORKER_ERROR",
             message: err instanceof Error ? err.message : String(err),
+            // 失败可诊断：把包内失败子场景的运行 ID 带出 worker，
+            // 平台侧据此在回执里给出「失败原因码 · 子运行 ID」。
+            ...(err && typeof err.sceneRunId === "string" && err.sceneRunId
+              ? { runId: err.sceneRunId }
+              : {}),
           },
         });
         closeInput();

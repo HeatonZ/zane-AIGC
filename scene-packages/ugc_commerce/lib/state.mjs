@@ -12,6 +12,32 @@ import { mediaUrlOf } from "./sdk.mjs";
 export const SUMMARY_KEY = "summary";
 export const MAX_RECOMMENDED_VIDEO_SECONDS = 30;
 export const MAX_HARD_VIDEO_SECONDS = 35;
+/**
+ * 单镜口径（与全片硬顶解耦）：底层场景 `video-prompt-text` 写死
+ * `ensure(totalSeconds <= 30, "视频时长最多 30 秒")`，帧网格 `5 + ceil((ceil(sec*24)-5)/17)*17`
+ * 下 30s = 736 帧；31–35 会在下游再炸一次，所以单镜硬顶固定 30，超限直接报错。
+ */
+export const MIN_CLIP_SECONDS = 2;
+export const MAX_CLIP_SECONDS = 30;
+
+/**
+ * 单镜时长唯一入口：越界抛错，绝不静默夹取。
+ * 历史 bug：produce.mjs 对 2–15 之外的输入直接忽略，传 30 被悄悄丢掉、保留旧值 15。
+ */
+export function normalizeClipSeconds(raw, fallback = 5) {
+  if (raw === undefined || raw === null || raw === "") return fallback;
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds)) {
+    throw new Error(`单镜时长必须是数字，收到：${String(raw)}`);
+  }
+  if (seconds > MAX_CLIP_SECONDS) {
+    throw new Error(`单镜时长上限 ${MAX_CLIP_SECONDS} 秒，收到 ${String(raw)}`);
+  }
+  if (seconds < MIN_CLIP_SECONDS) {
+    throw new Error(`单镜时长下限 ${MIN_CLIP_SECONDS} 秒，收到 ${String(raw)}`);
+  }
+  return seconds;
+}
 
 export function normalizeId(raw, fieldName = "ID") {
   const text = String(raw ?? "").trim();
