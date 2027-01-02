@@ -1424,7 +1424,7 @@ class TelaProviderServeTests(unittest.IsolatedAsyncioTestCase):
         identity = manager._identity_for(
             executable=self.root / "tela.exe",
             models=self.root / "models",
-            checkpoint=self.checkpoint,
+            checkpoint=self.root / "models" / "diffusion_models" / "image.safetensors",
             preset=None,
             startup_options=startup,
         )
